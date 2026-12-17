@@ -1,8 +1,9 @@
 // Base independiente del chatbot.
 // No contiene precios oficiales, personalidad de IA ni expedientes de privacidad.
 generator client {
-  provider = "prisma-client-js"
-  output   = "../../lib/generated/chatbot-client"
+  provider      = "prisma-client-js"
+  output        = "../../lib/generated/chatbot-client"
+  binaryTargets = ["native", "linux-musl-openssl-3.0.x"]
 }
 
 datasource db {

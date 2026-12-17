@@ -43,6 +43,7 @@ docker compose up -d --build
 echo ""
 echo "Aplicando/verificando tablas del chatbot (aditivo, no borra datos)..."
 docker compose exec -T chatbot-worker ./node_modules/.bin/tsx scripts/apply-chatbot-sql.ts
+docker compose restart chatbot-worker
 echo ""
 echo "Estado de contenedores:"
 docker ps --filter "name=all-crm-app" --filter "name=all-crm-chatbot-worker"
