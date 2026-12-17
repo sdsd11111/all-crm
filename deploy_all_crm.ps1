@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Continue'
+$ErrorActionPreference = 'Stop'
 
 # Clave SSH segura para este VPS
 $keyDst = "$PSScriptRoot\vps-entrada\agenda_vps_nueva"
@@ -23,7 +23,8 @@ git stash
 git pull origin main
 '@
 
-& ssh -i $keyDst -o StrictHostKeyChecking=no $vpsHost $remoteGitCmd
+& ssh -i $keyDst -o StrictHostKeyChecking=no $vpsHost ($remoteGitCmd -replace "`r", "")
+if ($LASTEXITCODE -ne 0) { throw "Fallo sincronizando el repositorio en el VPS (SSH/git)." }
 
 # 2. Las variables de entorno viven SOLO en el servidor (/root/all-crm/.env.local).
 #    No se sincronizan desde local para no sobrescribir la conexión a la DB del VPS.
@@ -47,7 +48,8 @@ echo "Estado de contenedores:"
 docker ps --filter "name=all-crm-app" --filter "name=all-crm-chatbot-worker"
 '@
 
-& ssh -i $keyDst -o StrictHostKeyChecking=no $vpsHost $dockerCmd
+& ssh -i $keyDst -o StrictHostKeyChecking=no $vpsHost ($dockerCmd -replace "`r", "")
+if ($LASTEXITCODE -ne 0) { throw "Fallo reconstruyendo o migrando el chatbot en el VPS." }
 
 Write-Host "`nDespliegue completado con éxito en el puerto 3008." -ForegroundColor Green
 Write-Host "Puedes verificar en: http://178.238.238.158:3008" -ForegroundColor Green
