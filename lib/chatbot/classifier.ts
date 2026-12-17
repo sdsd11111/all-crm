@@ -20,7 +20,7 @@ export type IngressClassificationInput = {
 
 const QR_PATTERN = /^(?:hola[,.]?\s+mi\s+c[oó]digo\s+es\s+)?(MEM-[A-Z0-9-]+|RET-[A-Z0-9-]+|EVAL-[A-Z0-9-]+|MEM|RET|EVAL)$/i
 
-const PRIVACY_PATTERN = /\b(privacidad|datos personales|mis datos|retir\w*|elimin\w*|borrar\w*|foto|fotos|imagen|publicidad|consentimiento)\b/i
+const PRIVACY_PATTERN = /\b(privacidad|datos personales|mis datos|retir\w*|elimin\w*|borr\w*|borrar\w*|foto|fotos|imagen|publicidad|consentimiento)\b/i
 const HUMAN_PATTERN = /\b(hablar con|persona|humano|humana|asesor|recepcion|reclamo|queja)\b/i
 const COMMERCIAL_PATTERN = /\b(precio|precios|plan|planes|cuanto cuesta|cuanto vale|costo|tarifa|mensualidad|mensual|trimestral|semestral|anual|inscripcion|matricula|horario|horarios|abren|cierran|promo|promocion|promociones|descuento|descuentos|pase diario|sede|sedes)\b/i
 
@@ -37,6 +37,11 @@ function normalize(value: string): string {
     .toLowerCase()
     .replace(/\s+/g, ' ')
     .trim()
+}
+
+export function isResetCommand(rawText: string): boolean {
+  const normalized = normalize(rawText)
+  return /^(?:(?:quiero|por favor|quiero por favor|necesito)\s+)?(reiniciar|empezar de nuevo|nueva conversacion|nuevo chat|reset|borrar conversacion)$/.test(normalized)
 }
 
 export function isStrictQrCommand(rawText: string): boolean {
@@ -74,6 +79,8 @@ export function looksLikePersonName(rawText: string): boolean {
 export function classifyIncomingMessage(input: IngressClassificationInput): IngressRoute {
   const rawText = input.text
   const state = input.clubState
+
+  if (isResetCommand(rawText)) return 'bot'
 
   // Si una persona tomó el control, el bot no responde automáticamente.
   if (state.controlledByHuman || state.privacyHold) {

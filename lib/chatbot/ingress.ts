@@ -4,6 +4,7 @@ import { getChatbotDb } from './db'
 import { CHATBOT_POLICY } from './config'
 import {
   classifyIncomingMessage,
+  isResetCommand,
   type ClubStateSnapshot,
   type IngressRoute,
 } from './classifier'
@@ -137,9 +138,10 @@ export async function routeIncomingMessageToChatbot(
   }
 
   let route: IngressRoute = initialRoute
+  const resetRequested = isResetCommand(input.text)
   try {
     const conversation = await db.chatbotConversation.findUnique({ where: conversationWhere })
-    if (conversation && conversation.controlMode !== 'BOT') {
+    if (conversation && conversation.controlMode !== 'BOT' && !resetRequested) {
       route = conversation.controlMode === 'PRIVACY_HOLD' ? 'privacy' : 'human'
     }
   } catch (error) {
@@ -227,6 +229,7 @@ async function enqueueBotMessage(
   const maxWaitAt = new Date(now.getTime() + CHATBOT_POLICY.maxBatchWaitMs)
   const expiresAt = new Date(now.getTime() + CHATBOT_POLICY.memoryMs)
   const text = input.text.slice(0, CHATBOT_POLICY.maxIncomingTextLength)
+  const resetRequested = isResetCommand(input.text)
 
   try {
     return await db.$transaction(async (tx) => {
@@ -245,13 +248,17 @@ async function enqueueBotMessage(
 
       const conversation = await tx.chatbotConversation.findUnique({ where: conversationWhere })
       if (conversation) {
-        if (conversation.controlMode !== 'BOT') {
+        if (conversation.controlMode !== 'BOT' && !resetRequested) {
           return { stop: true, status: conversation.controlMode === 'PRIVACY_HOLD' ? 'privacy_handoff' : 'human_handoff' }
         }
         // Solo un entrante comercial válido renueva los 720 h.
         await tx.chatbotConversation.update({
           where: conversationWhere,
-          data: { lastCommercialInboundAt: now, expiresAt },
+          data: {
+            lastCommercialInboundAt: now,
+            expiresAt,
+            ...(resetRequested ? { controlMode: 'BOT' } : {}),
+          },
         })
       } else {
         await tx.chatbotConversation.create({

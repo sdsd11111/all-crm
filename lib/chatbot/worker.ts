@@ -5,6 +5,8 @@ import { CHATBOT_POLICY } from './config'
 import { buildOfficialCatalog } from './catalog'
 import { DEFAULT_CHATBOT_SETTINGS, validateChatbotSettings } from './settings'
 import { generateBotReply, type AiTurn, type BotAiContext, type BotAiResult } from './ai'
+import { isPrivacyRequest, isResetCommand } from './classifier'
+import { validateBotReply } from './guardrails'
 import { hasActiveClubStateReadOnly, lookupCustomerReadOnly } from './club-bridge'
 import { sendTextViaEvolution, type EvolutionSendResult } from './evolution-send'
 
@@ -116,22 +118,32 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
   if (!message) return drop('cancelled_empty_message')
 
   const history = Array.isArray(conversation.history) ? (conversation.history as unknown as AiTurn[]) : []
+  const resetRequested = isResetCommand(message)
   const ai = options.ai ?? generateBotReply
+  const context: BotAiContext = {
+    tenantName: tenant.name,
+    customerName: customer?.name ? customer.name.trim().split(/\s+/)[0] : null,
+    customerBranchName: customer?.branch?.name ?? null,
+    catalog,
+    settings,
+    history: resetRequested
+      ? []
+      : history.filter((turn) => turn && (turn.role === 'user' || turn.role === 'assistant') && typeof turn.content === 'string'),
+    message,
+  }
+
   let result: BotAiResult
-  try {
-    result = await ai({
-      tenantName: tenant.name,
-      customerName: customer?.name ? customer.name.trim().split(/\s+/)[0] : null,
-      customerBranchName: customer?.branch?.name ?? null,
-      catalog,
-      settings,
-      history: history.filter((turn) => turn && (turn.role === 'user' || turn.role === 'assistant') && typeof turn.content === 'string'),
-      message,
-    })
-  } catch (error) {
-    console.error('Error generando respuesta del chatbot:', (error as Error).message)
-    await db.chatbotBatch.update({ where: { id: batch.id }, data: { status: 'FAILED' } })
-    return { processed: true, status: 'ai_error' }
+  if (resetRequested) {
+    result = { reply: 'Listo, reiniciamos la conversación. ¿En qué puedo ayudarte?', handoff: false }
+  } else {
+    try {
+      const raw = await ai(context)
+      result = validateBotReply(raw, context)
+    } catch (error) {
+      console.error('Error generando respuesta del chatbot:', (error as Error).message)
+      await db.chatbotBatch.update({ where: { id: batch.id }, data: { status: 'FAILED' } })
+      return { processed: true, status: 'ai_error' }
+    }
   }
 
   const idempotencyKey = createHash('sha256').update(`chatbot-outbox:${batch.id}`).digest('hex')
@@ -193,14 +205,36 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
     }
   }
 
-  const nextHistory = [
-    ...history,
-    { role: 'user' as const, content: message },
-    { role: 'assistant' as const, content: result.reply },
-  ].slice(-12)
+  const nextHistory = resetRequested
+    ? []
+    : [
+        ...history,
+        { role: 'user' as const, content: message },
+        { role: 'assistant' as const, content: result.reply },
+      ].slice(-12)
+  const handoffMode =
+    !resetRequested && result.handoff
+      ? isPrivacyRequest(message) || isPrivacyRequest(result.reply)
+        ? 'PRIVACY_HOLD'
+        : 'HUMAN'
+      : null
 
   await db.$transaction([
-    db.chatbotConversation.update({ where: conversationWhere, data: { history: nextHistory } }),
+    db.chatbotConversation.update({
+      where: conversationWhere,
+      data: {
+        history: nextHistory,
+        ...(resetRequested
+          ? {
+              controlMode: 'BOT',
+              sessionVersion: { increment: 1 },
+              lastCommercialInboundAt: null,
+              expiresAt: null,
+            }
+          : {}),
+        ...(handoffMode ? { controlMode: handoffMode } : {}),
+      },
+    }),
     db.chatbotInboundEvent.updateMany({
       where: {
         tenantId: batch.tenantId,

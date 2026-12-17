@@ -13,10 +13,12 @@ import { generateChatbotApiKey, hashChatbotApiKey, readBearerToken } from '../..
 import { getChatbotTenantStatus, matchesChatbotFilter, type TenantChatbotSummary } from '../../lib/chatbot/status'
 import {
   classifyIncomingMessage,
+  isResetCommand,
   isStrictQrCommand,
   looksLikePersonName,
   type ClubStateSnapshot,
 } from '../../lib/chatbot/classifier'
+import { validateBotReply } from '../../lib/chatbot/guardrails'
 import { buildConversationKey } from '../../lib/chatbot/ingress'
 import { buildSystemPrompt, generateBotReply, parseAiResponse } from '../../lib/chatbot/ai'
 
@@ -349,6 +351,45 @@ test('clasificador de entrada: Club, bot, privacidad, humano y multimedia', () =
   // Multimedia fuera del piloto de texto.
   assert.equal(classify('', {}, true), 'media')
   assert.equal(classify('Retiren mi foto', {}, true), 'privacy')
+
+  // Reinicio explícito y variantes de privacidad.
+  assert.equal(isResetCommand('reiniciar'), true)
+  assert.equal(isResetCommand('Quiero empezar de nuevo'), true)
+  assert.equal(classify('reiniciar', { controlledByHuman: true }), 'bot')
+  assert.equal(classify('borren mis datos personales'), 'privacy')
+})
+
+test('guardrails del servidor: bloquea precios y enlaces inventados por la IA', () => {
+  const catalog = buildOfficialCatalog(plans, branches, 'USD')
+  const context = {
+    tenantName: 'Gimnasio Demo',
+    customerName: null,
+    customerBranchName: null,
+    catalog,
+    settings,
+    history: [],
+    message: '¿Cuánto cuesta el plan mensual?',
+  }
+
+  assert.deepEqual(
+    validateBotReply({ reply: 'En Centro el plan Mensual cuesta $30.00 USD.', handoff: false }, context),
+    { reply: 'En Centro el plan Mensual cuesta $30.00 USD.', handoff: false }
+  )
+  assert.deepEqual(
+    validateBotReply({ reply: 'El plan cuesta 75.50 USD.', handoff: false }, context),
+    { reply: 'El plan cuesta 75.50 USD.', handoff: false }
+  )
+
+  const inventedPrice = validateBotReply({ reply: 'El plan cuesta $20.00 USD.', handoff: false }, context)
+  assert.equal(inventedPrice.handoff, true)
+  assert.match(inventedPrice.reply, /No puedo confirmar esa información/)
+
+  const inventedLink = validateBotReply({ reply: 'Paga aquí: https://pago-falso.example', handoff: false }, context)
+  assert.equal(inventedLink.handoff, true)
+  assert.doesNotMatch(inventedLink.reply, /pago-falso/)
+
+  const tooLong = validateBotReply({ reply: 'x'.repeat(4001), handoff: false }, context)
+  assert.equal(tooLong.handoff, true)
 })
 
 test('clave de conversación: HMAC estable por empresa, instancia y número', () => {
