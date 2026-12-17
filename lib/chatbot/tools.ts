@@ -57,7 +57,7 @@ export const BOT_TOOL_DEFINITIONS: BotToolDefinition[] = [
       parameters: {
         type: 'object',
         properties: {
-          sede: { type: 'string', description: 'Nombre, código o id de la sede (ej. Centro, Sur, UTPL).' },
+          sede: { type: ['string', 'null'], description: 'Nombre, código o id de la sede (ej. Centro, Sur, UTPL).' },
         },
         additionalProperties: false,
       },
@@ -71,8 +71,8 @@ export const BOT_TOOL_DEFINITIONS: BotToolDefinition[] = [
       parameters: {
         type: 'object',
         properties: {
-          sede: { type: 'string', description: 'Nombre, código o id de la sede.' },
-          fecha: { type: 'string', description: 'Fecha opcional en formato YYYY-MM-DD para revisar excepción o día específico.' },
+          sede: { type: ['string', 'null'], description: 'Nombre, código o id de la sede.' },
+          fecha: { type: ['string', 'null'], description: 'Fecha opcional en formato YYYY-MM-DD para revisar excepción o día específico.' },
         },
         additionalProperties: false,
       },
@@ -86,7 +86,7 @@ export const BOT_TOOL_DEFINITIONS: BotToolDefinition[] = [
       parameters: {
         type: 'object',
         properties: {
-          sede: { type: 'string', description: 'Nombre, código o id de la sede. Opcional para consultar todas.' },
+          sede: { type: ['string', 'null'], description: 'Nombre, código o id de la sede. Opcional para consultar todas.' },
         },
         additionalProperties: false,
       },

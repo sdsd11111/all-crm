@@ -219,23 +219,38 @@ export async function generateBotReply(
     { role: 'user', content: context.message },
   ]
 
+  const providerFallback = (): BotAiResult => ({
+    reply: 'No puedo responderte automáticamente en este momento. Te derivamos con recepción para ayudarte.',
+    handoff: true,
+    controlMode: 'HUMAN',
+    serverAuthored: true,
+  })
+
   const MAX_TOOL_ROUNDS = 4
   for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
-    const response = await fetchImpl(`${config.baseUrl}/chat/completions`, {
-      method: 'POST',
-      redirect: 'error',
-      signal: AbortSignal.timeout(25000),
-      headers: { Authorization: `Bearer ${config.apiKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: config.model,
-        temperature: 0.2,
-        messages,
-        tools: BOT_TOOL_DEFINITIONS,
-        tool_choice: 'auto',
-      }),
-    })
+    let response: Response
+    try {
+      response = await fetchImpl(`${config.baseUrl}/chat/completions`, {
+        method: 'POST',
+        redirect: 'error',
+        signal: AbortSignal.timeout(25000),
+        headers: { Authorization: `Bearer ${config.apiKey}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: config.model,
+          temperature: 0.2,
+          messages,
+          tools: BOT_TOOL_DEFINITIONS,
+          tool_choice: 'auto',
+        }),
+      })
+    } catch (error) {
+      console.error(`${config.provider} falló por red:`, (error as Error).message)
+      return providerFallback()
+    }
     if (!response.ok) {
-      throw new Error(`${config.provider} respondió ${response.status}`)
+      const detail = await response.text().catch(() => '')
+      console.error(`${config.provider} respondió ${response.status}:`, detail.slice(0, 500))
+      return providerFallback()
     }
     const data = (await response.json()) as ChatCompletionResponse
     const assistant = data.choices?.[0]?.message

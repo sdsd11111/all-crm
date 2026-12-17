@@ -478,6 +478,12 @@ test('herramientas registradas: catálogo de tools sin datos de tenant en argume
     assert.equal('cliente' in properties, false)
     assert.equal('telefono' in properties, false)
   }
+  // Los parámetros opcionales aceptan null para que el proveedor no rechace tool calls con null.
+  const horariosProps = (BOT_TOOL_DEFINITIONS.find((d) => d.function.name === 'consultar_horarios')!.function.parameters as {
+    properties: Record<string, { type: unknown }>
+  }).properties
+  assert.deepEqual(horariosProps.sede.type, ['string', 'null'])
+  assert.deepEqual(horariosProps.fecha.type, ['string', 'null'])
 })
 
 test('consultar_planes: precios oficiales por sede y aislamiento multiempresa', () => {
@@ -818,6 +824,24 @@ test('IA con herramientas: loop de tool calling, respuesta sensible directa y pr
     } finally {
       restoreEnv()
     }
+  }
+
+  // Error del proveedor (p. ej. tool_use_failed 400): no dejar al usuario sin respuesta, derivar a recepción.
+  process.env.CHATBOT_AI_PROVIDER = 'groq'
+  process.env.GROQ_API_KEY = 'test-groq-key'
+  try {
+    const fakeFetch = (async () =>
+      new Response(
+        JSON.stringify({ error: { code: 'tool_use_failed', message: 'parameters did not match schema' } }),
+        { status: 400, headers: { 'Content-Type': 'application/json' } }
+      )) as typeof fetch
+    const result = await generateBotReply(makeAiContext(), fakeFetch)
+    assert.equal(result.handoff, true)
+    assert.equal(result.controlMode, 'HUMAN')
+    assert.equal(result.serverAuthored, true)
+    assert.match(result.reply, /recepción/)
+  } finally {
+    restoreEnv()
   }
 
   // Cambio futuro a OpenAI solo cambiando variables de entorno.
