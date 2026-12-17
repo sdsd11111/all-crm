@@ -1,4 +1,4 @@
-import { createHmac } from 'node:crypto'
+import { createHash, createHmac } from 'node:crypto'
 import { prisma } from '@/lib/prisma'
 import { getChatbotDb } from './db'
 import { CHATBOT_POLICY } from './config'
@@ -9,6 +9,8 @@ import {
   type IngressRoute,
 } from './classifier'
 import { getActiveClubStateTypesReadOnly, lookupCustomerReadOnly } from './club-bridge'
+import { HUMAN_REPLY, PRIVACY_REPLY } from './tools'
+import { sendTextViaEvolution } from './evolution-send'
 
 export type ChatbotIngressInput = {
   tenantId: string
@@ -178,6 +180,12 @@ async function recordHandoff(
 ): Promise<ChatbotIngressResult> {
   const status = route === 'privacy' ? 'privacy_handoff' : route === 'media' ? 'media_unsupported' : 'human_handoff'
   const controlMode = route === 'privacy' ? 'PRIVACY_HOLD' : 'HUMAN'
+  const replyText =
+    route === 'privacy'
+      ? PRIVACY_REPLY
+      : route === 'media'
+        ? 'Por ahora solo puedo atender mensajes de texto. Te derivamos con recepción para ayudarte.'
+        : HUMAN_REPLY
   try {
     await db.$transaction(async (tx) => {
       await tx.chatbotInboundEvent.create({
@@ -211,6 +219,12 @@ async function recordHandoff(
         })
       }
     })
+    // Acuse fijo del servidor (sin IA y sin contenido sensible) para que la persona no quede en silencio.
+    try {
+      await deliverHandoffReply(db, input, conversationKey, replyText)
+    } catch (error) {
+      console.error('No se pudo enviar acuse de derivación del chatbot:', (error as Error).message)
+    }
     return { stop: true, status }
   } catch (error) {
     if (isUniqueConflict(error)) return { stop: true, status: 'duplicate' }
@@ -218,6 +232,62 @@ async function recordHandoff(
     // No crear socio por defecto aunque falle la persistencia del handoff.
     return { stop: true, status }
   }
+}
+
+async function deliverHandoffReply(
+  db: ChatbotDb,
+  input: ChatbotIngressInput,
+  conversationKey: string,
+  text: string
+): Promise<void> {
+  const idempotencyKey = createHash('sha256')
+    .update(`chatbot-handoff:${input.messageId}`)
+    .digest('hex')
+  let outbox = await db.chatbotOutbox.findUnique({ where: { idempotencyKey } })
+  if (!outbox) {
+    try {
+      outbox = await db.chatbotOutbox.create({
+        data: {
+          tenantId: input.tenantId,
+          instanceName: input.instanceName!,
+          conversationKey,
+          remoteJid: input.remoteJid,
+          text,
+          status: 'PENDING',
+          idempotencyKey,
+        },
+      })
+    } catch (error) {
+      if (isUniqueConflict(error)) {
+        outbox = await db.chatbotOutbox.findUnique({ where: { idempotencyKey } })
+      } else {
+        throw error
+      }
+    }
+  }
+  if (!outbox || outbox.status !== 'PENDING' || process.env.CHATBOT_SEND_ENABLED !== 'true') return
+
+  const sent = await sendTextViaEvolution({
+    tenantId: input.tenantId,
+    instanceName: input.instanceName!,
+    phone: input.phone,
+    text: outbox.text,
+  })
+  await db.chatbotOutbox.update({
+    where: { id: outbox.id },
+    data: sent.ok
+      ? {
+          status: 'SENT',
+          evolutionMessageId: sent.messageId ?? null,
+          attempts: { increment: 1 },
+          lastError: null,
+        }
+      : {
+          status: sent.uncertain ? 'UNCERTAIN' : 'FAILED',
+          attempts: { increment: 1 },
+          lastError: sent.error ?? null,
+        },
+  })
 }
 
 async function enqueueBotMessage(

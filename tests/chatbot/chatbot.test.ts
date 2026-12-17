@@ -468,9 +468,9 @@ test('herramientas registradas: catálogo de tools sin datos de tenant en argume
     'consultar_cashback',
     'derivar_privacidad',
     'derivar_humano',
-    'reiniciar_conversacion',
   ])
-  assert.equal(BOT_TOOL_DEFINITIONS.length, 9)
+  assert.equal(BOT_TOOL_DEFINITIONS.length, 8)
+  assert.equal(BOT_TOOL_NAMES.includes('reiniciar_conversacion'), false)
   for (const definition of BOT_TOOL_DEFINITIONS) {
     assert.equal(definition.type, 'function')
     const properties = (definition.function.parameters as { properties?: Record<string, unknown> }).properties ?? {}
@@ -546,6 +546,10 @@ test('consultar_horarios: excepción por fecha antes del horario semanal', () =>
   assert.match(noBranch.publicSummary ?? '', /Indica la sede/)
   const noHours = executeBotTool('consultar_horarios', { sede: 'Jaguares' }, toolContext)
   assert.match(noHours.publicSummary ?? '', /No hay horarios cargados/)
+  assert.match(
+    String((noHours.modelResult as { mensaje?: string }).mensaje ?? ''),
+    /No hay horarios cargados/
+  )
   const badDate = executeBotTool('consultar_horarios', { sede: 'Centro', fecha: '2026-02-31' }, toolContext)
   assert.equal(badDate.ok, false)
 })
@@ -621,7 +625,7 @@ test('consultar_membresia, saldo y cashback: respuesta directa sin exponer datos
   assert.match(noWallet.directReply ?? '', /No encontramos una billetera/)
 })
 
-test('derivar_privacidad, derivar_humano y reiniciar_conversacion: control del servidor', () => {
+test('derivar_privacidad y derivar_humano: control del servidor; reinicio solo por /reset', () => {
   const privacy = executeBotTool('derivar_privacidad', {}, { ...toolContext, customer: null })
   assert.equal(privacy.handoff, true)
   assert.equal(privacy.controlMode, 'PRIVACY_HOLD')
@@ -632,9 +636,9 @@ test('derivar_privacidad, derivar_humano y reiniciar_conversacion: control del s
   assert.equal(human.handoff, true)
   assert.equal(human.controlMode, 'HUMAN')
 
-  const reset = executeBotTool('reiniciar_conversacion', {}, toolContext)
-  assert.equal(reset.reset, true)
-  assert.match(reset.directReply ?? '', /reiniciamos/)
+  // La IA ya no puede reiniciar la conversación por su cuenta; solo /reset determinista.
+  const resetTool = executeBotTool('reiniciar_conversacion', {}, toolContext)
+  assert.equal(resetTool.ok, false)
 
   const unknown = executeBotTool('borrar_todo', {}, toolContext)
   assert.equal(unknown.ok, false)
@@ -734,7 +738,7 @@ test('IA con herramientas: loop de tool calling, respuesta sensible directa y pr
     assert.equal(result.handoff, false)
     assert.equal(requests.length, 2)
     assert.match(requests[0].url, /^https:\/\/api\.groq\.com\/openai\/v1\/chat\/completions$/)
-    assert.equal((requests[0].body.tools as unknown[]).length, 9)
+    assert.equal((requests[0].body.tools as unknown[]).length, 8)
     assert.equal(requests[0].body.response_format, undefined)
 
     const firstPayload = JSON.stringify(requests[0].body)
@@ -793,7 +797,6 @@ test('IA con herramientas: loop de tool calling, respuesta sensible directa y pr
   for (const scenario of [
     { name: 'derivar_humano', handoff: true, controlMode: 'HUMAN' as const, reset: false },
     { name: 'derivar_privacidad', handoff: true, controlMode: 'PRIVACY_HOLD' as const, reset: false },
-    { name: 'reiniciar_conversacion', handoff: false, controlMode: undefined, reset: true },
   ]) {
     process.env.CHATBOT_AI_PROVIDER = 'groq'
     process.env.GROQ_API_KEY = 'test-groq-key'
@@ -883,7 +886,7 @@ test('IA con herramientas: loop de tool calling, respuesta sensible directa y pr
     const result = await generateBotReply(makeAiContext({ message: 'hola' }), fakeFetch)
     assert.match(requestedUrl, /^https:\/\/api\.deepseek\.com\/chat\/completions$/)
     assert.equal(requestBody.model, 'deepseek-chat')
-    assert.equal((requestBody.tools as unknown[]).length, 9)
+    assert.equal((requestBody.tools as unknown[]).length, 8)
     assert.equal(result.reply, 'Hola desde DeepSeek')
     assert.equal(result.handoff, false)
   } finally {

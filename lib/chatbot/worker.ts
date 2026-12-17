@@ -8,8 +8,10 @@ import { generateBotReply, type AiTurn, type BotAiContext, type BotAiResult } fr
 import { isPrivacyRequest, isResetCommand } from './classifier'
 import { validateBotReply } from './guardrails'
 import { hasActiveClubStateReadOnly, lookupCustomerReadOnly } from './club-bridge'
-import { RESET_REPLY, type BotToolContext } from './tools'
+import type { BotToolContext } from './tools'
 import { sendTextViaEvolution, type EvolutionSendResult } from './evolution-send'
+
+const RESET_REPLY = 'Listo, reiniciamos la conversación. ¿En qué puedo ayudarte?'
 
 export type WorkerOptions = {
   now?: Date

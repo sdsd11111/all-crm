@@ -132,22 +132,13 @@ export const BOT_TOOL_DEFINITIONS: BotToolDefinition[] = [
       parameters: { type: 'object', properties: {}, additionalProperties: false },
     },
   },
-  {
-    type: 'function',
-    function: {
-      name: 'reiniciar_conversacion',
-      description: 'Reinicia la conversación, limpia el contexto reciente y vuelve a modo bot.',
-      parameters: { type: 'object', properties: {}, additionalProperties: false },
-    },
-  },
 ]
 
 export const BOT_TOOL_NAMES = BOT_TOOL_DEFINITIONS.map((tool) => tool.function.name)
 
-const PRIVACY_REPLY =
+export const PRIVACY_REPLY =
   'Recibimos tu solicitud de privacidad. La derivamos a recepción para atenderla sin usar inteligencia artificial. No compartas documentos sensibles por este medio.'
-const HUMAN_REPLY = 'Te derivamos con recepción para que una persona te atienda.'
-export const RESET_REPLY = 'Listo, reiniciamos la conversación. ¿En qué puedo ayudarte?'
+export const HUMAN_REPLY = 'Te derivamos con recepción para que una persona te atienda.'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const DATE_PATTERN = /^20\d\d-\d\d-\d\d$/
@@ -339,7 +330,13 @@ function consultarHorarios(context: BotToolContext, args: Record<string, unknown
       const text = `No hay horarios cargados para ${branch.name}. Consulta el horario vigente en recepción.`
       return {
         ok: true,
-        modelResult: { ok: true, sede: branch.name, fecha, horarioSemanal: null },
+        modelResult: {
+          ok: true,
+          sede: branch.name,
+          fecha,
+          horarioSemanal: null,
+          mensaje: text,
+        },
         publicSummary: text,
       }
     }
@@ -368,7 +365,12 @@ function consultarHorarios(context: BotToolContext, args: Record<string, unknown
     const text = `No hay horarios cargados para ${branch.name}. Consulta el horario vigente en recepción.`
     return {
       ok: true,
-      modelResult: { ok: true, sede: branch.name, horarioSemanal: null },
+      modelResult: {
+        ok: true,
+        sede: branch.name,
+        horarioSemanal: null,
+        mensaje: text,
+      },
       publicSummary: text,
     }
   }
@@ -541,8 +543,6 @@ export function executeBotTool(
           handoff: true,
           controlMode: 'HUMAN',
         }
-      case 'reiniciar_conversacion':
-        return { ok: true, directReply: RESET_REPLY, reset: true }
       default:
         return {
           ok: false,
