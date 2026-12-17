@@ -387,10 +387,14 @@ test('clasificador de entrada: Club, bot, privacidad, humano y multimedia', () =
   assert.equal(classify('', {}, true), 'media')
   assert.equal(classify('Retiren mi foto', {}, true), 'privacy')
 
-  // Reinicio explícito y variantes de privacidad.
-  assert.equal(isResetCommand('reiniciar'), true)
-  assert.equal(isResetCommand('Quiero empezar de nuevo'), true)
-  assert.equal(classify('reiniciar', { controlledByHuman: true }), 'bot')
+  // /reset es el único comando de reinicio; las frases naturales ya no borran la conversación.
+  assert.equal(isResetCommand('/reset'), true)
+  assert.equal(isResetCommand(' /RESET '), true)
+  assert.equal(isResetCommand('reset'), false)
+  assert.equal(isResetCommand('reiniciar'), false)
+  assert.equal(isResetCommand('Quiero empezar de nuevo'), false)
+  assert.equal(classify('/reset', { controlledByHuman: true }), 'bot')
+  assert.equal(classify('reiniciar', { controlledByHuman: true }), 'human')
   assert.equal(classify('borren mis datos personales'), 'privacy')
 })
 

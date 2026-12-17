@@ -40,8 +40,8 @@ function normalize(value: string): string {
 }
 
 export function isResetCommand(rawText: string): boolean {
-  const normalized = normalize(rawText)
-  return /^(?:(?:quiero|por favor|quiero por favor|necesito)\s+)?(reiniciar|empezar de nuevo|nueva conversacion|nuevo chat|reset|borrar conversacion)$/.test(normalized)
+  // Único comando autorizado para reiniciar/borrar la conversación.
+  return normalize(rawText) === '/reset'
 }
 
 export function isStrictQrCommand(rawText: string): boolean {

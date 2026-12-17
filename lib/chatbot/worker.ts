@@ -234,43 +234,58 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
         { role: 'user' as const, content: message },
         { role: 'assistant' as const, content: result.reply },
       ].slice(-12)
-  const conversationUpdate = resetApplied
+  const conversationUpdate = privacyHold
     ? {
         history: nextHistory,
-        controlMode: 'BOT',
+        controlMode: 'PRIVACY_HOLD',
         sessionVersion: { increment: 1 },
         lastCommercialInboundAt: null,
         expiresAt: null,
       }
-    : privacyHold
-      ? {
-          history: nextHistory,
-          controlMode: 'PRIVACY_HOLD',
-          sessionVersion: { increment: 1 },
-          lastCommercialInboundAt: null,
-          expiresAt: null,
-        }
-      : {
-          history: nextHistory,
-          ...(handoffMode ? { controlMode: handoffMode } : {}),
-        }
+    : {
+        history: nextHistory,
+        ...(handoffMode ? { controlMode: handoffMode } : {}),
+      }
 
-  await db.$transaction([
-    db.chatbotConversation.update({
-      where: conversationWhere,
-      data: conversationUpdate,
-    }),
-    db.chatbotInboundEvent.updateMany({
-      where: {
-        tenantId: batch.tenantId,
-        instanceName: batch.instanceName,
-        conversationKey: batch.conversationKey,
-        status: 'QUEUED',
-      },
-      data: { status: 'PROCESSED', processedAt: now },
-    }),
-    db.chatbotBatch.delete({ where: { id: batch.id } }),
-  ])
+  const conversationScope = {
+    tenantId: batch.tenantId,
+    instanceName: batch.instanceName,
+    conversationKey: batch.conversationKey,
+  }
+
+  if (resetApplied) {
+    // /reset borra la conversación de ese número en la base:
+    // - elimina ChatbotConversation (historial, control y vencimiento),
+    // - elimina lotes y salidas anteriores,
+    // - limpia el texto de eventos de entrada conservando solo la clave técnica de deduplicación.
+    await db.$transaction([
+      db.chatbotConversation.deleteMany({ where: conversationScope }),
+      db.chatbotInboundEvent.updateMany({
+        // Se conservan intactas las entradas de privacidad/humano como evidencia de recepción.
+        where: { ...conversationScope, route: 'bot' },
+        data: { text: null, status: 'PROCESSED', processedAt: now },
+      }),
+      db.chatbotOutbox.deleteMany({
+        where: {
+          ...conversationScope,
+          ...(outbox ? { id: { not: outbox.id } } : {}),
+        },
+      }),
+      db.chatbotBatch.deleteMany({ where: conversationScope }),
+    ])
+  } else {
+    await db.$transaction([
+      db.chatbotConversation.update({
+        where: conversationWhere,
+        data: conversationUpdate,
+      }),
+      db.chatbotInboundEvent.updateMany({
+        where: { ...conversationScope, status: 'QUEUED' },
+        data: { status: 'PROCESSED', processedAt: now },
+      }),
+      db.chatbotBatch.delete({ where: { id: batch.id } }),
+    ])
+  }
 
   return { processed: true, status }
 }

@@ -141,8 +141,12 @@ export async function routeIncomingMessageToChatbot(
   const resetRequested = isResetCommand(input.text)
   try {
     const conversation = await db.chatbotConversation.findUnique({ where: conversationWhere })
-    if (conversation && conversation.controlMode !== 'BOT' && !resetRequested) {
-      route = conversation.controlMode === 'PRIVACY_HOLD' ? 'privacy' : 'human'
+    if (conversation && conversation.controlMode !== 'BOT') {
+      // /reset puede devolver el control desde atención humana, pero nunca
+      // borra ni sale de una retención de privacidad.
+      if (!resetRequested || conversation.controlMode === 'PRIVACY_HOLD') {
+        route = conversation.controlMode === 'PRIVACY_HOLD' ? 'privacy' : 'human'
+      }
     }
   } catch (error) {
     console.error('No se pudo leer conversación del chatbot:', (error as Error).message)
@@ -248,7 +252,7 @@ async function enqueueBotMessage(
 
       const conversation = await tx.chatbotConversation.findUnique({ where: conversationWhere })
       if (conversation) {
-        if (conversation.controlMode !== 'BOT' && !resetRequested) {
+        if (conversation.controlMode !== 'BOT' && (!resetRequested || conversation.controlMode === 'PRIVACY_HOLD')) {
           return { stop: true, status: conversation.controlMode === 'PRIVACY_HOLD' ? 'privacy_handoff' : 'human_handoff' }
         }
         // Solo un entrante comercial válido renueva los 720 h.
@@ -257,7 +261,7 @@ async function enqueueBotMessage(
           data: {
             lastCommercialInboundAt: now,
             expiresAt,
-            ...(resetRequested ? { controlMode: 'BOT' } : {}),
+            ...(resetRequested ? { controlMode: 'BOT', history: [] } : {}),
           },
         })
       } else {
@@ -276,7 +280,7 @@ async function enqueueBotMessage(
       }
 
       const batch = await tx.chatbotBatch.findUnique({ where: conversationWhere })
-      if (batch && batch.activationVersion === integration.activationVersion && batch.status === 'PENDING') {
+      if (!resetRequested && batch && batch.activationVersion === integration.activationVersion && batch.status === 'PENDING') {
         const oldParts = Array.isArray(batch.parts) ? (batch.parts as string[]) : []
         await tx.chatbotBatch.update({
           where: conversationWhere,
@@ -286,6 +290,7 @@ async function enqueueBotMessage(
           },
         })
       } else {
+        // /reset reemplaza cualquier lote pendiente para no arrastrar mensajes anteriores.
         await tx.chatbotBatch.upsert({
           where: conversationWhere,
           update: {
