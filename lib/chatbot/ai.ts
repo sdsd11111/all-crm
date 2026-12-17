@@ -79,7 +79,7 @@ function parseFinalContent(content: unknown): BotAiResult {
 }
 
 type AiProviderConfig = {
-  provider: 'groq' | 'openai'
+  provider: 'groq' | 'openai' | 'deepseek'
   apiKey: string
   baseUrl: string
   model: string
@@ -88,18 +88,21 @@ type AiProviderConfig = {
 /**
  * Proveedor configurable por entorno.
  * - Groq usa su endpoint compatible con OpenAI mientras llega la clave de OpenAI.
- * - Para cambiar a OpenAI: CHATBOT_AI_PROVIDER=openai + OPENAI_API_KEY (sin tocar código).
+ * - OpenAI: CHATBOT_AI_PROVIDER=openai + OPENAI_API_KEY.
+ * - DeepSeek (compatible con OpenAI): CHATBOT_AI_PROVIDER=deepseek + DEEPSEEK_API_KEY.
  */
 export function resolveAiConfig(env: NodeJS.ProcessEnv = process.env): AiProviderConfig | null {
   const requested = (env.CHATBOT_AI_PROVIDER || '').trim().toLowerCase()
   const provider =
-    requested === 'openai' || requested === 'groq'
+    requested === 'openai' || requested === 'groq' || requested === 'deepseek'
       ? requested
       : env.OPENAI_API_KEY?.trim()
         ? 'openai'
-        : env.GROQ_API_KEY?.trim()
-          ? 'groq'
-          : ''
+        : env.DEEPSEEK_API_KEY?.trim()
+          ? 'deepseek'
+          : env.GROQ_API_KEY?.trim()
+            ? 'groq'
+            : ''
 
   if (provider === 'openai') {
     const apiKey = (env.OPENAI_API_KEY || env.CHATBOT_AI_API_KEY || '').trim()
@@ -109,6 +112,17 @@ export function resolveAiConfig(env: NodeJS.ProcessEnv = process.env): AiProvide
       apiKey,
       baseUrl: (env.OPENAI_BASE_URL || 'https://api.openai.com/v1').trim().replace(/\/$/, ''),
       model: (env.OPENAI_MODEL || 'gpt-4o-mini').trim(),
+    }
+  }
+
+  if (provider === 'deepseek') {
+    const apiKey = (env.DEEPSEEK_API_KEY || env.CHATBOT_AI_API_KEY || '').trim()
+    if (!apiKey) return null
+    return {
+      provider: 'deepseek',
+      apiKey,
+      baseUrl: (env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com').trim().replace(/\/$/, ''),
+      model: (env.DEEPSEEK_MODEL || 'deepseek-chat').trim(),
     }
   }
 

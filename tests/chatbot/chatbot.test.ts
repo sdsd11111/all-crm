@@ -660,6 +660,7 @@ test('IA con herramientas: loop de tool calling, respuesta sensible directa y pr
   const savedEnv = {
     OPENAI_API_KEY: process.env.OPENAI_API_KEY,
     GROQ_API_KEY: process.env.GROQ_API_KEY,
+    DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY,
     CHATBOT_AI_PROVIDER: process.env.CHATBOT_AI_PROVIDER,
   }
   const restoreEnv = () => {
@@ -672,6 +673,7 @@ test('IA con herramientas: loop de tool calling, respuesta sensible directa y pr
   // Sin clave de IA: deriva a recepción sin llamar al proveedor.
   delete process.env.OPENAI_API_KEY
   delete process.env.GROQ_API_KEY
+  delete process.env.DEEPSEEK_API_KEY
   delete process.env.CHATBOT_AI_PROVIDER
   try {
     const fallback = await generateBotReply(makeAiContext({ message: 'hola' }))
@@ -859,6 +861,30 @@ test('IA con herramientas: loop de tool calling, respuesta sensible directa y pr
     const result = await generateBotReply(makeAiContext({ message: 'hola' }), fakeFetch)
     assert.match(requestedUrl, /^https:\/\/api\.openai\.com\/v1\/chat\/completions$/)
     assert.equal(result.reply, 'Hola')
+    assert.equal(result.handoff, false)
+  } finally {
+    restoreEnv()
+  }
+
+  // DeepSeek (endpoint compatible con OpenAI) con tool calling.
+  process.env.CHATBOT_AI_PROVIDER = 'deepseek'
+  process.env.DEEPSEEK_API_KEY = 'test-deepseek-key'
+  try {
+    let requestedUrl = ''
+    let requestBody: Record<string, unknown> = {}
+    const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      requestedUrl = String(input)
+      requestBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: 'Hola desde DeepSeek' } }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    }) as typeof fetch
+    const result = await generateBotReply(makeAiContext({ message: 'hola' }), fakeFetch)
+    assert.match(requestedUrl, /^https:\/\/api\.deepseek\.com\/chat\/completions$/)
+    assert.equal(requestBody.model, 'deepseek-chat')
+    assert.equal((requestBody.tools as unknown[]).length, 9)
+    assert.equal(result.reply, 'Hola desde DeepSeek')
     assert.equal(result.handoff, false)
   } finally {
     restoreEnv()
