@@ -1,63 +1,57 @@
 import type { OfficialCatalog } from './catalog'
-import { defaultBranchSettings, WEEK_DAYS, type BranchSettings, type ChatbotSettings } from './settings'
+import type { ChatbotSettings } from './settings'
+import {
+  BOT_TOOL_DEFINITIONS,
+  executeBotTool,
+  type BotToolContext,
+  type ToolExecutionResult,
+} from './tools'
 
 export type AiTurn = { role: 'user' | 'assistant'; content: string }
 
 export type BotAiContext = {
   tenantName: string
-  customerName: string | null
-  customerBranchName: string | null
+  /** Se usan en el servidor para validar guardrails; no se envían al modelo. */
   catalog: OfficialCatalog
   settings: ChatbotSettings
   history: AiTurn[]
   message: string
+  /** Datos server-side para ejecutar herramientas; nunca se serializan al modelo. */
+  toolContext: BotToolContext
 }
 
-export type BotAiResult = { reply: string; handoff: boolean }
-
-function branchInfo(settings: ChatbotSettings, branchId: string) {
-  const branch = settings.branches.find((item) => item.branchId === branchId) ?? defaultBranchSettings(branchId)
-  return {
-    hours: Object.fromEntries(WEEK_DAYS.map((day, index) => [day, branch.hours[index] || 'Cerrado'])),
-    exceptions: branch.exceptions,
-    promotions: branch.promotions.filter((promo) => promo.active),
-  }
+export type BotAiResult = {
+  reply: string
+  handoff: boolean
+  controlMode?: 'HUMAN' | 'PRIVACY_HOLD'
+  reset?: boolean
+  serverAuthored?: boolean
 }
 
+/**
+ * El prompt ya no incrusta catálogo, horarios ni datos del socio.
+ * La IA debe consultar mediante herramientas y el servidor conserva la autoridad.
+ */
 export function buildSystemPrompt(context: BotAiContext): string {
-  const branches = context.catalog.branches.map((branch) => ({
-    id: branch.id,
-    name: branch.name,
-    currency: context.catalog.currency,
-    plans: branch.plans.map((plan) => ({
-      id: plan.id,
-      name: plan.name,
-      price: plan.price,
-      durationDays: plan.durationDays,
-    })),
-    ...branchInfo(context.settings, branch.id),
-  }))
-
   return [
     `Eres el asistente comercial de ${context.tenantName} por WhatsApp.`,
     'Responde en español, claro y breve.',
+    'Para consultar datos oficiales debes usar las herramientas disponibles. Nunca inventes ni supongas precios, descuentos, promociones, horarios, condiciones, medios de pago, enlaces ni datos de cuenta.',
     'Reglas obligatorias:',
-    '- Usa únicamente los planes, precios, horarios, excepciones y promociones incluidos en DATOS_OFICIALES.',
-    '- Nunca inventes precios, descuentos, promociones, condiciones, medios de pago ni enlaces.',
-    '- No calcules precios con cashback. Los precios son los de ALLCRM.',
-    '- No tienes acceso a saldos, billeteras, pagos, evaluaciones ni datos de privacidad. Si preguntan por saldo, cuenta, pago o evaluación, responde con handoff=true.',
-    '- Si la persona pide hablar con alguien, reclama o pide privacidad/retiro de datos, responde con handoff=true.',
+    '- Usa consultar_planes antes de hablar de planes o precios. No calcules precios con cashback ni descuentos.',
+    '- Usa consultar_horarios antes de hablar de horarios, apertura, cierre, fechas o feriados.',
+    '- Usa consultar_promociones para promociones; son informativas y no cambian el precio oficial.',
+    '- No tienes acceso directo a saldos, billeteras, membresía ni datos de socio. Usa consultar_membresia, consultar_saldo o consultar_cashback; el servidor responderá directamente sin mostrarte esos datos.',
     '- Consulta general de planes: muestra primero las duraciones disponibles y luego las variantes; no mezcles precios de otra sede.',
     '- Pregunta la sede solo si el resultado cambia entre sedes. Si la persona menciona una sede, respétala.',
     '- Distingue entre plan mencionado, plan mostrado y plan elegido. Si hay ambigüedad, pregunta antes de afirmar una elección.',
-    '- Referencias como "el segundo" solo se resuelven si el historial muestra claramente las opciones en orden; si no, pregunta.',
-    '- Las promociones son informativas y no cambian el precio oficial del plan.',
-    '- Si no tienes información suficiente, handoff=true y no inventes.',
-    `Socio conocido por su número (solo nombre de trato, puede ser null): ${JSON.stringify(context.customerName)}`,
-    `Sede habitual del socio según su último pago (referencia de solo lectura, puede ser null): ${JSON.stringify(context.customerBranchName)}`,
-    'Si el socio conocido pide información de su sede y no especifica otra, puedes usar su sede habitual como referencia; si pide otra, respétala.',
-    'Devuelve SOLO JSON válido con forma {"reply":"texto","handoff":false}.',
-    `DATOS_OFICIALES=${JSON.stringify({ branches })}`,
+    '- Las referencias como "el segundo" solo se resuelven si el historial muestra claramente las opciones en orden; si no, pregunta.',
+    '- Si la persona pide hablar con alguien, un asesor o presenta un reclamo, usa derivar_humano.',
+    '- Si hay una solicitud de privacidad, retiro, oposición o baja, usa derivar_privacidad. Nunca consultes fichas ni prometas acciones.',
+    '- Si piden reiniciar o empezar de nuevo, usa reiniciar_conversacion.',
+    '- Si no tienes información suficiente o una herramienta falla, usa derivar_humano y no inventes.',
+    '- No menciones nombres de herramientas ni detalles internos.',
+    'Cuando ya tengas la información necesaria, responde directamente con el texto final para la persona.',
   ].join('\n')
 }
 
@@ -75,6 +69,15 @@ export function parseAiResponse(content: unknown): BotAiResult {
   return { reply, handoff: record.handoff === true }
 }
 
+function parseFinalContent(content: unknown): BotAiResult {
+  if (typeof content !== 'string') throw new Error('Respuesta de IA inválida')
+  const trimmed = content.trim()
+  if (!trimmed) throw new Error('Respuesta de IA vacía o demasiado larga')
+  if (trimmed.startsWith('{')) return parseAiResponse(trimmed)
+  if (trimmed.length > 4000) throw new Error('Respuesta de IA vacía o demasiado larga')
+  return { reply: trimmed, handoff: false }
+}
+
 type AiProviderConfig = {
   provider: 'groq' | 'openai'
   apiKey: string
@@ -83,7 +86,7 @@ type AiProviderConfig = {
 }
 
 /**
- * Proveedor temporal configurable por entorno.
+ * Proveedor configurable por entorno.
  * - Groq usa su endpoint compatible con OpenAI mientras llega la clave de OpenAI.
  * - Para cambiar a OpenAI: CHATBOT_AI_PROVIDER=openai + OPENAI_API_KEY (sin tocar código).
  */
@@ -123,37 +126,188 @@ export function resolveAiConfig(env: NodeJS.ProcessEnv = process.env): AiProvide
   return null
 }
 
+type ProviderToolCall = {
+  id?: string
+  type?: string
+  function?: { name?: unknown; arguments?: unknown }
+}
+
+type ProviderMessage = {
+  role: 'system' | 'user' | 'assistant' | 'tool'
+  content: string | null
+  tool_calls?: ProviderToolCall[]
+  tool_call_id?: string
+  name?: string
+}
+
+type ChatCompletionResponse = {
+  choices?: Array<{
+    message?: {
+      content?: unknown
+      tool_calls?: ProviderToolCall[]
+    }
+  }>
+}
+
+export type BotToolExecutor = (
+  name: string,
+  args: Record<string, unknown>
+) => ToolExecutionResult | Promise<ToolExecutionResult>
+
+export type GenerateBotReplyOptions = {
+  fetchImpl?: typeof fetch
+  executeTool?: BotToolExecutor
+}
+
+function parseToolArguments(
+  raw: unknown
+): { ok: true; value: Record<string, unknown> } | { ok: false; error: string } {
+  if (raw === undefined || raw === null || raw === '') return { ok: true, value: {} }
+  if (typeof raw === 'object' && !Array.isArray(raw)) {
+    return { ok: true, value: raw as Record<string, unknown> }
+  }
+  if (typeof raw !== 'string') return { ok: false, error: 'Argumentos de herramienta inválidos.' }
+  try {
+    const parsed = JSON.parse(raw)
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return { ok: true, value: parsed as Record<string, unknown> }
+    }
+  } catch {
+    // Se informa error al modelo sin ejecutar nada.
+  }
+  return { ok: false, error: 'Argumentos de herramienta inválidos.' }
+}
+
+function joinDirectReplies(parts: string[]): string {
+  const seen = new Set<string>()
+  const unique: string[] = []
+  for (const part of parts) {
+    const trimmed = part.trim()
+    if (!trimmed || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    unique.push(trimmed)
+  }
+  return unique.join('\n\n').slice(0, 4000)
+}
+
 export async function generateBotReply(
   context: BotAiContext,
-  fetchImpl: typeof fetch = fetch
+  optionsOrFetch: GenerateBotReplyOptions | typeof fetch = {}
 ): Promise<BotAiResult> {
+  const options: GenerateBotReplyOptions =
+    typeof optionsOrFetch === 'function' ? { fetchImpl: optionsOrFetch } : optionsOrFetch
+  const fetchImpl = options.fetchImpl ?? fetch
+
   const config = resolveAiConfig()
   if (!config) {
     return {
       reply: 'No puedo responderte automáticamente en este momento. Te derivamos con recepción para ayudarte.',
       handoff: true,
+      controlMode: 'HUMAN',
+      serverAuthored: true,
     }
   }
-  const history = context.history.slice(-8).map((turn) => ({ role: turn.role, content: turn.content }))
-  const response = await fetchImpl(`${config.baseUrl}/chat/completions`, {
-    method: 'POST',
-    redirect: 'error',
-    signal: AbortSignal.timeout(25000),
-    headers: { Authorization: `Bearer ${config.apiKey}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      model: config.model,
-      temperature: 0.2,
-      response_format: { type: 'json_object' },
-      messages: [
-        { role: 'system', content: buildSystemPrompt(context) },
-        ...history,
-        { role: 'user', content: context.message },
-      ],
-    }),
-  })
-  if (!response.ok) {
-    throw new Error(`${config.provider} respondió ${response.status}`)
+
+  const executeTool: BotToolExecutor =
+    options.executeTool ?? ((name, args) => executeBotTool(name, args, context.toolContext))
+
+  const messages: ProviderMessage[] = [
+    { role: 'system', content: buildSystemPrompt(context) },
+    ...context.history
+      .slice(-8)
+      .map((turn) => ({ role: turn.role, content: turn.content }) satisfies ProviderMessage),
+    { role: 'user', content: context.message },
+  ]
+
+  const MAX_TOOL_ROUNDS = 4
+  for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
+    const response = await fetchImpl(`${config.baseUrl}/chat/completions`, {
+      method: 'POST',
+      redirect: 'error',
+      signal: AbortSignal.timeout(25000),
+      headers: { Authorization: `Bearer ${config.apiKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: config.model,
+        temperature: 0.2,
+        messages,
+        tools: BOT_TOOL_DEFINITIONS,
+        tool_choice: 'auto',
+      }),
+    })
+    if (!response.ok) {
+      throw new Error(`${config.provider} respondió ${response.status}`)
+    }
+    const data = (await response.json()) as ChatCompletionResponse
+    const assistant = data.choices?.[0]?.message
+    if (!assistant) throw new Error('Respuesta de IA vacía o demasiado larga')
+
+    const toolCalls = Array.isArray(assistant.tool_calls)
+      ? assistant.tool_calls.filter((call) => call && typeof call === 'object')
+      : []
+
+    if (toolCalls.length > 0) {
+      messages.push({
+        role: 'assistant',
+        content: typeof assistant.content === 'string' ? assistant.content : null,
+        tool_calls: toolCalls,
+      })
+
+      const executed: Array<{ call: ProviderToolCall; result: ToolExecutionResult }> = []
+      for (const call of toolCalls) {
+        const name = typeof call.function?.name === 'string' ? call.function.name : ''
+        const parsedArgs = parseToolArguments(call.function?.arguments)
+        const result = parsedArgs.ok
+          ? await executeTool(name, parsedArgs.value)
+          : {
+              ok: false,
+              modelResult: { ok: false, error: parsedArgs.error },
+              publicSummary: parsedArgs.error,
+            }
+        executed.push({ call, result })
+      }
+
+      // Las herramientas sensibles/derivaciones responden directo sin devolver datos al modelo.
+      const hasDirectReply = executed.some(({ result }) => typeof result.directReply === 'string')
+      if (hasDirectReply) {
+        const directParts: string[] = []
+        for (const { result } of executed) {
+          if (result.directReply) directParts.push(result.directReply)
+          else if (result.publicSummary) directParts.push(result.publicSummary)
+        }
+        const controlMode = executed.find(({ result }) => result.controlMode)?.result.controlMode
+        const handoff = executed.some(({ result }) => result.handoff === true) || Boolean(controlMode)
+        const reset = executed.some(({ result }) => result.reset === true)
+        const reply = joinDirectReplies(directParts)
+        return {
+          reply: reply || 'No pude completar la consulta. Te derivamos con recepción para ayudarte.',
+          handoff,
+          ...(controlMode ? { controlMode } : {}),
+          ...(reset ? { reset: true } : {}),
+          serverAuthored: true,
+        }
+      }
+
+      for (const { call, result } of executed) {
+        const toolName = typeof call.function?.name === 'string' ? call.function.name : ''
+        messages.push({
+          role: 'tool',
+          tool_call_id: call.id || `call_${round}_${messages.length}`,
+          name: toolName || undefined,
+          content: JSON.stringify(
+            result.modelResult ?? { ok: result.ok, resumen: result.publicSummary ?? '' }
+          ),
+        })
+      }
+      continue
+    }
+
+    return parseFinalContent(assistant.content)
   }
-  const data = (await response.json()) as { choices?: Array<{ message?: { content?: unknown } }> }
-  return parseAiResponse(data.choices?.[0]?.message?.content)
+
+  return {
+    reply: 'No pude completar la consulta. Te derivamos con recepción para ayudarte.',
+    handoff: true,
+    controlMode: 'HUMAN',
+    serverAuthored: true,
+  }
 }

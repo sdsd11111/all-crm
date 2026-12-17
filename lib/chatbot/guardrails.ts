@@ -31,8 +31,20 @@ function urlsIn(text: string): string[] {
 export function validateBotReply(result: BotAiResult, context: BotAiContext): BotAiResult {
   const reply = result.reply.trim()
   if (!reply || reply.length > 4000) {
-    return { reply: FALLBACK_REPLY, handoff: true }
+    return { reply: FALLBACK_REPLY, handoff: true, controlMode: 'HUMAN', serverAuthored: true }
   }
+
+  const passThrough = {
+    reply,
+    handoff: result.handoff === true,
+    ...(result.controlMode ? { controlMode: result.controlMode } : {}),
+    ...(result.reset ? { reset: true } : {}),
+    ...(result.serverAuthored ? { serverAuthored: true } : {}),
+  }
+
+  // Las respuestas factuales generadas por herramientas del servidor no pasan
+  // por validación de precios de planes (p. ej. saldo de billetera).
+  if (result.serverAuthored) return passThrough
 
   const allowedPrices = new Set<number>()
   for (const branch of context.catalog.branches) {
@@ -43,16 +55,16 @@ export function validateBotReply(result: BotAiResult, context: BotAiContext): Bo
   }
   for (const amount of moneyAmounts(reply)) {
     if (!allowedPrices.has(Number(amount.toFixed(2)))) {
-      return { reply: FALLBACK_REPLY, handoff: true }
+      return { reply: FALLBACK_REPLY, handoff: true, controlMode: 'HUMAN', serverAuthored: true }
     }
   }
 
   const officialText = JSON.stringify({ catalog: context.catalog, settings: context.settings })
   for (const url of urlsIn(reply)) {
     if (!officialText.includes(url)) {
-      return { reply: FALLBACK_REPLY, handoff: true }
+      return { reply: FALLBACK_REPLY, handoff: true, controlMode: 'HUMAN', serverAuthored: true }
     }
   }
 
-  return { reply, handoff: result.handoff === true }
+  return passThrough
 }

@@ -4,6 +4,9 @@ export type ReadOnlyCustomer = {
   id: string
   name: string
   branch: { id: string; name: string; code: string } | null
+  membershipActive: boolean
+  membershipExpiry: Date | null
+  wallet: { balance: number; frozen: boolean } | null
 }
 
 /**
@@ -19,6 +22,13 @@ export async function lookupCustomerReadOnly(tenantId: string, phone: string): P
     select: {
       id: true,
       name: true,
+      membershipActive: true,
+      membershipExpiry: true,
+      wallets: {
+        where: { tenantId },
+        take: 1,
+        select: { balance: true, cashbackFrozenAt: true },
+      },
       payments: {
         where: { branchId: { not: null } },
         orderBy: { createdAt: 'desc' },
@@ -32,10 +42,17 @@ export async function lookupCustomerReadOnly(tenantId: string, phone: string): P
   })
   if (!customer) return null
   const payment = customer.payments.find((item) => item.status === 'APPROVED') ?? customer.payments[0]
+  const walletRow = customer.wallets[0]
+  const balance = walletRow ? Number(walletRow.balance) : 0
   return {
     id: customer.id,
     name: customer.name,
     branch: payment?.branch ?? null,
+    membershipActive: customer.membershipActive,
+    membershipExpiry: customer.membershipExpiry,
+    wallet: walletRow
+      ? { balance: Number.isFinite(balance) ? balance : 0, frozen: Boolean(walletRow.cashbackFrozenAt) }
+      : null,
   }
 }
 

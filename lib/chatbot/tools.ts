@@ -1,0 +1,561 @@
+import type { OfficialBranchCatalog, OfficialCatalog } from './catalog'
+import { defaultBranchSettings, WEEK_DAYS, type BranchSettings, type ChatbotSettings } from './settings'
+
+export type ToolWalletAccount = {
+  balance: number
+  frozen: boolean
+}
+
+export type ToolCustomerAccount = {
+  membershipActive: boolean
+  membershipExpiry: Date | null
+  wallet: ToolWalletAccount | null
+}
+
+/**
+ * Contexto server-side de herramientas. Se construye por petición con datos
+ * filtrados por `tenantId`; el modelo nunca recibe este objeto ni el cliente.
+ */
+export type BotToolContext = {
+  tenantId: string
+  now: Date
+  catalog: OfficialCatalog
+  settings: ChatbotSettings
+  customer: ToolCustomerAccount | null
+}
+
+export type BotToolControlMode = 'HUMAN' | 'PRIVACY_HOLD'
+
+export type ToolExecutionResult = {
+  ok: boolean
+  /** Datos públicos aptos para devolver al modelo (nunca datos de socio). */
+  modelResult?: unknown
+  /** Resumen factual que el servidor puede usar sin volver a llamar al modelo. */
+  publicSummary?: string
+  /** Respuesta factual del servidor para herramientas sensibles o derivaciones. */
+  directReply?: string
+  handoff?: boolean
+  controlMode?: BotToolControlMode
+  reset?: boolean
+}
+
+export type BotToolDefinition = {
+  type: 'function'
+  function: {
+    name: string
+    description: string
+    parameters: Record<string, unknown>
+  }
+}
+
+export const BOT_TOOL_DEFINITIONS: BotToolDefinition[] = [
+  {
+    type: 'function',
+    function: {
+      name: 'consultar_planes',
+      description: 'Consulta los planes y precios oficiales vigentes de una sede. Es la única fuente para precios.',
+      parameters: {
+        type: 'object',
+        properties: {
+          sede: { type: 'string', description: 'Nombre, código o id de la sede (ej. Centro, Sur, UTPL).' },
+        },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'consultar_horarios',
+      description: 'Consulta horarios semanales y excepciones por fecha/feriado de una sede.',
+      parameters: {
+        type: 'object',
+        properties: {
+          sede: { type: 'string', description: 'Nombre, código o id de la sede.' },
+          fecha: { type: 'string', description: 'Fecha opcional en formato YYYY-MM-DD para revisar excepción o día específico.' },
+        },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'consultar_promociones',
+      description: 'Consulta promociones informativas activas y vigentes por sede. No modifican precios oficiales.',
+      parameters: {
+        type: 'object',
+        properties: {
+          sede: { type: 'string', description: 'Nombre, código o id de la sede. Opcional para consultar todas.' },
+        },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'consultar_membresia',
+      description: 'Consulta el estado y vencimiento de la membresía del socio actual. El servidor responde directamente.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'consultar_saldo',
+      description: 'Consulta el saldo disponible de la billetera del socio actual. El servidor responde directamente.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'consultar_cashback',
+      description: 'Consulta el cashback disponible del socio actual. El servidor responde directamente.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'derivar_privacidad',
+      description: 'Deriva una solicitud de privacidad, retiro, oposición o baja a recepción sin IA ni memoria comercial.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'derivar_humano',
+      description: 'Deriva la conversación a recepción humana.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'reiniciar_conversacion',
+      description: 'Reinicia la conversación, limpia el contexto reciente y vuelve a modo bot.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+    },
+  },
+]
+
+export const BOT_TOOL_NAMES = BOT_TOOL_DEFINITIONS.map((tool) => tool.function.name)
+
+const PRIVACY_REPLY =
+  'Recibimos tu solicitud de privacidad. La derivamos a recepción para atenderla sin usar inteligencia artificial. No compartas documentos sensibles por este medio.'
+const HUMAN_REPLY = 'Te derivamos con recepción para que una persona te atienda.'
+export const RESET_REPLY = 'Listo, reiniciamos la conversación. ¿En qué puedo ayudarte?'
+
+const DAY_MS = 24 * 60 * 60 * 1000
+const DATE_PATTERN = /^20\d\d-\d\d-\d\d$/
+const GENERIC_BRANCH_TERMS = ['sede', 'sedes', 'sucursal', 'gimnasio', 'club', 'demo', 'prueba', 'local']
+
+class ToolArgumentError extends Error {}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value)
+}
+
+function normalize(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function readOptionalString(args: Record<string, unknown>, key: string): string | undefined {
+  const value = args[key]
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'string') throw new ToolArgumentError(`El campo ${key} debe ser texto`)
+  const trimmed = value.trim()
+  return trimmed ? trimmed.slice(0, 120) : undefined
+}
+
+function resolveBranch(
+  catalog: OfficialCatalog,
+  query: string | undefined
+): { branch: OfficialBranchCatalog } | { error: string; sedes: string[] } {
+  const branches = catalog.branches
+  const sedes = branches.map((branch) => branch.name)
+  if (!query) {
+    if (branches.length === 1) return { branch: branches[0] }
+    return { error: `Indica la sede (${sedes.join(', ')}).`, sedes }
+  }
+
+  const trimmed = query.trim()
+  const byId = branches.find((branch) => branch.id === trimmed)
+  if (byId) return { branch: byId }
+
+  const normalizedQuery = normalize(trimmed)
+  const paddedQuery = ` ${normalizedQuery} `
+  const fullMatches = branches.filter((branch) => {
+    const name = normalize(branch.name)
+    const code = normalize(branch.code)
+    return (!!name && paddedQuery.includes(` ${name} `)) || (!!code && paddedQuery.includes(` ${code} `))
+  })
+  if (fullMatches.length === 1) return { branch: fullMatches[0] }
+  if (fullMatches.length > 1) {
+    return { error: `Mencionaste más de una sede. ¿En cuál quieres consultar: ${sedes.join(', ')}?`, sedes }
+  }
+
+  const partialMatches = branches.filter((branch) => {
+    const terms = [normalize(branch.name), normalize(branch.code)]
+      .flatMap((term) => term.split(' '))
+      .filter((term) => term.length >= 3 && !GENERIC_BRANCH_TERMS.includes(term))
+    return terms.some((term) => paddedQuery.includes(` ${term} `))
+  })
+  if (partialMatches.length === 1) return { branch: partialMatches[0] }
+  if (partialMatches.length > 1) {
+    return { error: `Mencionaste más de una sede. ¿En cuál quieres consultar: ${sedes.join(', ')}?`, sedes }
+  }
+
+  return {
+    error: `No encontré la sede "${trimmed}". Sedes disponibles: ${sedes.join(', ')}.`,
+    sedes,
+  }
+}
+
+function settingsForBranch(settings: ChatbotSettings, branchId: string): BranchSettings {
+  return settings.branches.find((branch) => branch.branchId === branchId) ?? defaultBranchSettings(branchId)
+}
+
+function isValidDate(value: string): boolean {
+  if (!DATE_PATTERN.test(value)) return false
+  const date = new Date(`${value}T00:00:00Z`)
+  return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(value)
+}
+
+function todayInGuayaquil(now: Date): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Guayaquil',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(now)
+  const part = (type: string) => parts.find((item) => item.type === type)?.value ?? ''
+  return `${part('year')}-${part('month')}-${part('day')}`
+}
+
+function weekdayIndex(date: string): number {
+  const day = new Date(`${date}T12:00:00Z`).getUTCDay()
+  return (day + 6) % 7
+}
+
+function formatDateEs(date: Date): string {
+  return date.toLocaleDateString('es-EC', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'America/Guayaquil',
+  })
+}
+
+function consultarPlanes(context: BotToolContext, args: Record<string, unknown>): ToolExecutionResult {
+  const resolved = resolveBranch(context.catalog, readOptionalString(args, 'sede'))
+  if ('error' in resolved) {
+    return {
+      ok: false,
+      modelResult: { ok: false, error: resolved.error, sedes: resolved.sedes },
+      publicSummary: resolved.error,
+    }
+  }
+
+  const branch = resolved.branch
+  const currency = context.catalog.currency
+  if (branch.plans.length === 0) {
+    const text = `No hay planes oficiales activos para ${branch.name}. Consulta en recepción.`
+    return {
+      ok: true,
+      modelResult: { ok: true, sede: branch.name, moneda: currency, planes: [] },
+      publicSummary: text,
+    }
+  }
+
+  const planes = branch.plans.map((plan) => ({
+    nombre: plan.name,
+    precio: plan.price,
+    moneda: currency,
+    duracionDias: plan.durationDays,
+  }))
+  const listado = branch.plans
+    .map((plan) => `• ${plan.name} — ${currency} ${plan.price} (${plan.durationDays} días)`)
+    .join('\n')
+  return {
+    ok: true,
+    modelResult: { ok: true, sede: branch.name, moneda: currency, planes },
+    publicSummary: `Planes oficiales de ${branch.name} (${currency}):\n${listado}`,
+  }
+}
+
+function consultarHorarios(context: BotToolContext, args: Record<string, unknown>): ToolExecutionResult {
+  const resolved = resolveBranch(context.catalog, readOptionalString(args, 'sede'))
+  if ('error' in resolved) {
+    return {
+      ok: false,
+      modelResult: { ok: false, error: resolved.error, sedes: resolved.sedes },
+      publicSummary: resolved.error,
+    }
+  }
+
+  const branch = resolved.branch
+  const fecha = readOptionalString(args, 'fecha')
+  if (fecha && !isValidDate(fecha)) {
+    const text = 'La fecha debe tener formato YYYY-MM-DD.'
+    return { ok: false, modelResult: { ok: false, error: text }, publicSummary: text }
+  }
+
+  const branchSettings = settingsForBranch(context.settings, branch.id)
+  const hasWeeklyHours = branchSettings.hours.some(Boolean)
+
+  if (fecha) {
+    const exception = branchSettings.exceptions.find((item) => item.date === fecha)
+    if (exception) {
+      const note = exception.note ? ` (${exception.note})` : ''
+      const text = exception.closed
+        ? `${branch.name} estará cerrado el ${fecha}${note}.`
+        : `${branch.name} el ${fecha} tendrá horario especial: ${exception.hours}${note}.`
+      return {
+        ok: true,
+        modelResult: {
+          ok: true,
+          sede: branch.name,
+          fecha,
+          tipo: 'excepcion',
+          cerrado: exception.closed,
+          horario: exception.closed ? null : exception.hours,
+          nota: exception.note,
+        },
+        publicSummary: text,
+      }
+    }
+
+    if (!hasWeeklyHours) {
+      const text = `No hay horarios cargados para ${branch.name}. Consulta el horario vigente en recepción.`
+      return {
+        ok: true,
+        modelResult: { ok: true, sede: branch.name, fecha, horarioSemanal: null },
+        publicSummary: text,
+      }
+    }
+
+    const index = weekdayIndex(fecha)
+    const range = branchSettings.hours[index] || ''
+    const day = WEEK_DAYS[index]
+    const text = range
+      ? `${branch.name} el ${day.toLowerCase()} ${fecha} atiende de ${range}.`
+      : `${branch.name} el ${day.toLowerCase()} ${fecha} estará cerrado.`
+    return {
+      ok: true,
+      modelResult: {
+        ok: true,
+        sede: branch.name,
+        fecha,
+        tipo: 'dia_semana',
+        dia: day,
+        horario: range || null,
+      },
+      publicSummary: text,
+    }
+  }
+
+  if (!hasWeeklyHours) {
+    const text = `No hay horarios cargados para ${branch.name}. Consulta el horario vigente en recepción.`
+    return {
+      ok: true,
+      modelResult: { ok: true, sede: branch.name, horarioSemanal: null },
+      publicSummary: text,
+    }
+  }
+
+  const weekly = Object.fromEntries(
+    WEEK_DAYS.map((day, index) => [day, branchSettings.hours[index] || 'Cerrado'])
+  )
+  const exceptions = branchSettings.exceptions.map((item) => ({
+    fecha: item.date,
+    cerrado: item.closed,
+    horario: item.closed ? null : item.hours,
+    nota: item.note,
+  }))
+  const scheduleText = WEEK_DAYS.map((day, index) => `${day}: ${branchSettings.hours[index] || 'Cerrado'}`).join('\n')
+  const exceptionsText = exceptions.length
+    ? `\nExcepciones:\n${exceptions
+        .map((item) =>
+          item.cerrado
+            ? `• ${item.fecha}: Cerrado${item.nota ? ` (${item.nota})` : ''}`
+            : `• ${item.fecha}: ${item.horario}${item.nota ? ` (${item.nota})` : ''}`
+        )
+        .join('\n')}`
+    : ''
+  return {
+    ok: true,
+    modelResult: { ok: true, sede: branch.name, horarioSemanal: weekly, excepciones: exceptions },
+    publicSummary: `Horarios de ${branch.name}:\n${scheduleText}${exceptionsText}`,
+  }
+}
+
+function consultarPromociones(context: BotToolContext, args: Record<string, unknown>): ToolExecutionResult {
+  const sede = readOptionalString(args, 'sede')
+  const today = todayInGuayaquil(context.now)
+  const branches: OfficialBranchCatalog[] = []
+  if (sede) {
+    const resolved = resolveBranch(context.catalog, sede)
+    if ('error' in resolved) {
+      return {
+        ok: false,
+        modelResult: { ok: false, error: resolved.error, sedes: resolved.sedes },
+        publicSummary: resolved.error,
+      }
+    }
+    branches.push(resolved.branch)
+  } else {
+    branches.push(...context.catalog.branches)
+  }
+
+  const note = 'Las promociones son informativas y no modifican el precio oficial del plan.'
+  const promociones = branches.flatMap((branch) => {
+    const branchSettings = settingsForBranch(context.settings, branch.id)
+    return branchSettings.promotions
+      .filter((promo) => promo.active && promo.startDate <= today && promo.endDate >= today)
+      .map((promo) => ({
+        sede: branch.name,
+        titulo: promo.title,
+        detalle: promo.description,
+        vigenteHasta: promo.endDate,
+      }))
+  })
+
+  if (promociones.length === 0) {
+    const text = `No hay promociones activas vigentes${sede ? ` para ${branches[0].name}` : ''}. ${note}`
+    return {
+      ok: true,
+      modelResult: { ok: true, fecha: today, promociones: [], nota: note },
+      publicSummary: text,
+    }
+  }
+
+  const listado = promociones
+    .map((promo) => `• ${promo.sede}: ${promo.titulo} — ${promo.detalle} (vigente hasta ${promo.vigenteHasta})`)
+    .join('\n')
+  return {
+    ok: true,
+    modelResult: { ok: true, fecha: today, promociones, nota: note },
+    publicSummary: `${listado}\n${note}`,
+  }
+}
+
+function consultarMembresia(context: BotToolContext): ToolExecutionResult {
+  const customer = context.customer
+  if (!customer) {
+    return {
+      ok: true,
+      directReply:
+        'No encontramos una membresía registrada con este número. Si crees que es un error, consulta en recepción.',
+    }
+  }
+
+  const expiry = customer.membershipExpiry ? new Date(customer.membershipExpiry) : null
+  let text: string
+  if (!expiry) {
+    text = 'No registras una mensualidad activa en este momento.'
+  } else {
+    const expiryText = formatDateEs(expiry)
+    const cashbackDeadline = new Date(expiry.getTime() + 30 * DAY_MS)
+    const daysExpiryRemaining = Math.ceil((expiry.getTime() - context.now.getTime()) / DAY_MS)
+    const daysCbRemaining = Math.ceil((cashbackDeadline.getTime() - context.now.getTime()) / DAY_MS)
+    if (daysExpiryRemaining > 0) {
+      text = `Tu membresía está activa. Vence el ${expiryText} (${daysExpiryRemaining} días restantes). La vigencia de tu cashback es hasta el ${formatDateEs(cashbackDeadline)}.`
+    } else if (daysCbRemaining > 0) {
+      text = `Tu membresía finalizó el ${expiryText}. Tienes período de gracia para tu cashback hasta el ${formatDateEs(cashbackDeadline)} (${daysCbRemaining} días restantes).`
+    } else {
+      text = `Tu membresía está inactiva (finalizó el ${expiryText}). Renueva tu membresía en recepción para reactivar beneficios.`
+    }
+  }
+  return { ok: true, directReply: text }
+}
+
+function consultarBilletera(context: BotToolContext, kind: 'saldo' | 'cashback'): ToolExecutionResult {
+  const wallet = context.customer?.wallet ?? null
+  if (!context.customer || !wallet) {
+    return {
+      ok: true,
+      directReply:
+        'No encontramos una billetera registrada con este número. Si crees que es un error, consulta en recepción.',
+    }
+  }
+
+  // Misma regla de visualización de Club: si está congelado, el saldo efectivo es 0.
+  const effectiveBalance = wallet.frozen ? 0 : wallet.balance
+  const amount = `$${effectiveBalance.toFixed(2)} USD`
+  let text =
+    kind === 'saldo'
+      ? `Tu saldo disponible es ${amount}.`
+      : `Tu cashback disponible es ${amount}.`
+  if (wallet.frozen) {
+    text += ' Tu cashback está congelado. Renueva tu membresía en recepción para reactivarlo.'
+  }
+  return { ok: true, directReply: text }
+}
+
+/**
+ * Ejecuta una herramienta con autoridad server-side.
+ * Los argumentos del modelo solo pueden elegir sede/fecha; nunca tenant, cliente
+ * ni datos de cuenta. Los datos de cuenta se responden directamente al usuario.
+ */
+export function executeBotTool(
+  name: string,
+  rawArgs: unknown,
+  context: BotToolContext
+): ToolExecutionResult {
+  try {
+    const args = isPlainObject(rawArgs) ? rawArgs : {}
+    switch (name) {
+      case 'consultar_planes':
+        return consultarPlanes(context, args)
+      case 'consultar_horarios':
+        return consultarHorarios(context, args)
+      case 'consultar_promociones':
+        return consultarPromociones(context, args)
+      case 'consultar_membresia':
+        return consultarMembresia(context)
+      case 'consultar_saldo':
+        return consultarBilletera(context, 'saldo')
+      case 'consultar_cashback':
+        return consultarBilletera(context, 'cashback')
+      case 'derivar_privacidad':
+        return {
+          ok: true,
+          directReply: PRIVACY_REPLY,
+          handoff: true,
+          controlMode: 'PRIVACY_HOLD',
+        }
+      case 'derivar_humano':
+        return {
+          ok: true,
+          directReply: HUMAN_REPLY,
+          handoff: true,
+          controlMode: 'HUMAN',
+        }
+      case 'reiniciar_conversacion':
+        return { ok: true, directReply: RESET_REPLY, reset: true }
+      default:
+        return {
+          ok: false,
+          modelResult: { ok: false, error: 'Herramienta no permitida.' },
+          publicSummary: 'No puedo usar esa herramienta.',
+        }
+    }
+  } catch (error) {
+    const message = error instanceof ToolArgumentError ? error.message : 'No se pudo consultar la información.'
+    return {
+      ok: false,
+      modelResult: { ok: false, error: message },
+      publicSummary: 'No pude consultar esa información. Te derivo con recepción.',
+    }
+  }
+}

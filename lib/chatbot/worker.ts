@@ -8,6 +8,7 @@ import { generateBotReply, type AiTurn, type BotAiContext, type BotAiResult } fr
 import { isPrivacyRequest, isResetCommand } from './classifier'
 import { validateBotReply } from './guardrails'
 import { hasActiveClubStateReadOnly, lookupCustomerReadOnly } from './club-bridge'
+import { RESET_REPLY, type BotToolContext } from './tools'
 import { sendTextViaEvolution, type EvolutionSendResult } from './evolution-send'
 
 export type WorkerOptions = {
@@ -120,12 +121,26 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
   const history = Array.isArray(conversation.history) ? (conversation.history as unknown as AiTurn[]) : []
   const resetRequested = isResetCommand(message)
   const ai = options.ai ?? generateBotReply
-  const context: BotAiContext = {
-    tenantName: tenant.name,
-    customerName: customer?.name ? customer.name.trim().split(/\s+/)[0] : null,
-    customerBranchName: customer?.branch?.name ?? null,
+  // Solo se pasa al modelo contexto reciente y datos públicos a través de tools.
+  // Nombre, teléfono, saldo y membresía se quedan en toolContext server-side.
+  const toolContext: BotToolContext = {
+    tenantId: batch.tenantId,
+    now,
     catalog,
     settings,
+    customer: customer
+      ? {
+          membershipActive: customer.membershipActive,
+          membershipExpiry: customer.membershipExpiry,
+          wallet: customer.wallet,
+        }
+      : null,
+  }
+  const context: BotAiContext = {
+    tenantName: tenant.name,
+    catalog,
+    settings,
+    toolContext,
     history: resetRequested
       ? []
       : history.filter((turn) => turn && (turn.role === 'user' || turn.role === 'assistant') && typeof turn.content === 'string'),
@@ -134,7 +149,7 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
 
   let result: BotAiResult
   if (resetRequested) {
-    result = { reply: 'Listo, reiniciamos la conversación. ¿En qué puedo ayudarte?', handoff: false }
+    result = { reply: RESET_REPLY, handoff: false, reset: true, serverAuthored: true }
   } else {
     try {
       const raw = await ai(context)
@@ -205,35 +220,45 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
     }
   }
 
-  const nextHistory = resetRequested
+  const resetApplied = resetRequested || result.reset === true
+  const handoffMode =
+    !resetApplied && result.handoff
+      ? result.controlMode ??
+        (isPrivacyRequest(message) || isPrivacyRequest(result.reply) ? 'PRIVACY_HOLD' : 'HUMAN')
+      : null
+  const privacyHold = handoffMode === 'PRIVACY_HOLD'
+  const nextHistory = resetApplied || privacyHold
     ? []
     : [
         ...history,
         { role: 'user' as const, content: message },
         { role: 'assistant' as const, content: result.reply },
       ].slice(-12)
-  const handoffMode =
-    !resetRequested && result.handoff
-      ? isPrivacyRequest(message) || isPrivacyRequest(result.reply)
-        ? 'PRIVACY_HOLD'
-        : 'HUMAN'
-      : null
+  const conversationUpdate = resetApplied
+    ? {
+        history: nextHistory,
+        controlMode: 'BOT',
+        sessionVersion: { increment: 1 },
+        lastCommercialInboundAt: null,
+        expiresAt: null,
+      }
+    : privacyHold
+      ? {
+          history: nextHistory,
+          controlMode: 'PRIVACY_HOLD',
+          sessionVersion: { increment: 1 },
+          lastCommercialInboundAt: null,
+          expiresAt: null,
+        }
+      : {
+          history: nextHistory,
+          ...(handoffMode ? { controlMode: handoffMode } : {}),
+        }
 
   await db.$transaction([
     db.chatbotConversation.update({
       where: conversationWhere,
-      data: {
-        history: nextHistory,
-        ...(resetRequested
-          ? {
-              controlMode: 'BOT',
-              sessionVersion: { increment: 1 },
-              lastCommercialInboundAt: null,
-              expiresAt: null,
-            }
-          : {}),
-        ...(handoffMode ? { controlMode: handoffMode } : {}),
-      },
+      data: conversationUpdate,
     }),
     db.chatbotInboundEvent.updateMany({
       where: {

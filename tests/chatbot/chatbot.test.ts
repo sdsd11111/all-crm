@@ -20,7 +20,18 @@ import {
 } from '../../lib/chatbot/classifier'
 import { validateBotReply } from '../../lib/chatbot/guardrails'
 import { buildConversationKey } from '../../lib/chatbot/ingress'
-import { buildSystemPrompt, generateBotReply, parseAiResponse } from '../../lib/chatbot/ai'
+import {
+  buildSystemPrompt,
+  generateBotReply,
+  parseAiResponse,
+  type BotAiContext,
+} from '../../lib/chatbot/ai'
+import {
+  BOT_TOOL_DEFINITIONS,
+  BOT_TOOL_NAMES,
+  executeBotTool,
+  type BotToolContext,
+} from '../../lib/chatbot/tools'
 
 const branches = [
   { id: 'b-centro', name: 'Centro', code: 'CENTRO', isMain: true, isActive: true },
@@ -65,6 +76,30 @@ const settings: ChatbotSettings = {
     },
   ],
 }
+
+const baseCatalog = buildOfficialCatalog(plans, branches, 'USD')
+
+const toolContext: BotToolContext = {
+  tenantId: 'tenant-demo',
+  now: new Date('2026-12-17T15:00:00Z'),
+  catalog: baseCatalog,
+  settings,
+  customer: {
+    membershipActive: true,
+    membershipExpiry: new Date('2026-12-31T15:00:00Z'),
+    wallet: { balance: 42.5, frozen: false },
+  },
+}
+
+const makeAiContext = (overrides: Partial<BotAiContext> = {}): BotAiContext => ({
+  tenantName: 'Gimnasio Demo',
+  catalog: baseCatalog,
+  settings,
+  history: [],
+  message: '¿Cuánto cuesta el plan mensual en Centro?',
+  toolContext,
+  ...overrides,
+})
 
 test('política fija de memoria: 720 horas', () => {
   assert.equal(CHATBOT_POLICY.memoryHours, 720)
@@ -360,16 +395,7 @@ test('clasificador de entrada: Club, bot, privacidad, humano y multimedia', () =
 })
 
 test('guardrails del servidor: bloquea precios y enlaces inventados por la IA', () => {
-  const catalog = buildOfficialCatalog(plans, branches, 'USD')
-  const context = {
-    tenantName: 'Gimnasio Demo',
-    customerName: null,
-    customerBranchName: null,
-    catalog,
-    settings,
-    history: [],
-    message: '¿Cuánto cuesta el plan mensual?',
-  }
+  const context = makeAiContext({ message: '¿Cuánto cuesta el plan mensual?' })
 
   assert.deepEqual(
     validateBotReply({ reply: 'En Centro el plan Mensual cuesta $30.00 USD.', handoff: false }, context),
@@ -382,6 +408,7 @@ test('guardrails del servidor: bloquea precios y enlaces inventados por la IA', 
 
   const inventedPrice = validateBotReply({ reply: 'El plan cuesta $20.00 USD.', handoff: false }, context)
   assert.equal(inventedPrice.handoff, true)
+  assert.equal(inventedPrice.controlMode, 'HUMAN')
   assert.match(inventedPrice.reply, /No puedo confirmar esa información/)
 
   const inventedLink = validateBotReply({ reply: 'Paga aquí: https://pago-falso.example', handoff: false }, context)
@@ -390,6 +417,22 @@ test('guardrails del servidor: bloquea precios y enlaces inventados por la IA', 
 
   const tooLong = validateBotReply({ reply: 'x'.repeat(4001), handoff: false }, context)
   assert.equal(tooLong.handoff, true)
+
+  // Respuestas factuales del servidor (p. ej. saldo) no se bloquean como precio de plan.
+  const serverBalance = validateBotReply(
+    { reply: 'Tu saldo disponible es $42.50 USD.', handoff: false, serverAuthored: true },
+    context
+  )
+  assert.equal(serverBalance.reply, 'Tu saldo disponible es $42.50 USD.')
+  assert.equal(serverBalance.serverAuthored, true)
+  assert.equal(serverBalance.handoff, false)
+
+  const directControl = validateBotReply(
+    { reply: 'Te derivo con recepción.', handoff: true, controlMode: 'HUMAN', serverAuthored: true },
+    context
+  )
+  assert.equal(directControl.controlMode, 'HUMAN')
+  assert.equal(directControl.handoff, true)
 })
 
 test('clave de conversación: HMAC estable por empresa, instancia y número', () => {
@@ -411,29 +454,199 @@ test('clave de conversación: HMAC estable por empresa, instancia y número', ()
   }
 })
 
-test('IA de texto: prompt con datos oficiales, sin saldos, y parseo estricto', async () => {
-  const catalog = buildOfficialCatalog(plans, branches, 'USD')
-  const prompt = buildSystemPrompt({
-    tenantName: 'Gimnasio Demo',
-    customerName: 'Ana',
-    customerBranchName: 'Matriz',
-    catalog,
-    settings,
-    history: [],
-    message: '¿Cuánto cuesta el plan mensual en Centro?',
-  })
-  assert.match(prompt, /Nunca inventes precios/)
-  assert.match(prompt, /No tienes acceso a saldos/)
-  assert.match(prompt, /"price":"30\.00"/)
-  assert.match(prompt, /"name":"Centro"/)
-  assert.match(prompt, /"hours"/)
-  assert.match(prompt, /"promotions"/)
+test('herramientas registradas: catálogo de tools sin datos de tenant en argumentos', () => {
+  assert.deepEqual(BOT_TOOL_NAMES, [
+    'consultar_planes',
+    'consultar_horarios',
+    'consultar_promociones',
+    'consultar_membresia',
+    'consultar_saldo',
+    'consultar_cashback',
+    'derivar_privacidad',
+    'derivar_humano',
+    'reiniciar_conversacion',
+  ])
+  assert.equal(BOT_TOOL_DEFINITIONS.length, 9)
+  for (const definition of BOT_TOOL_DEFINITIONS) {
+    assert.equal(definition.type, 'function')
+    const properties = (definition.function.parameters as { properties?: Record<string, unknown> }).properties ?? {}
+    assert.equal('tenantId' in properties, false)
+    assert.equal('cliente' in properties, false)
+    assert.equal('telefono' in properties, false)
+  }
+})
+
+test('consultar_planes: precios oficiales por sede y aislamiento multiempresa', () => {
+  const centro = executeBotTool('consultar_planes', { sede: 'Centro' }, toolContext)
+  assert.equal(centro.ok, true)
+  const centroData = centro.modelResult as { sede: string; planes: Array<{ precio: string }> }
+  assert.equal(centroData.sede, 'Centro')
+  assert.deepEqual(centroData.planes.map((plan) => plan.precio), ['30.00', '75.50', '160.00', '300.00'])
+  assert.match(centro.publicSummary ?? '', /USD 30\.00/)
+  assert.doesNotMatch(centro.publicSummary ?? '', /USD 35\.00/)
+
+  const sur = executeBotTool('consultar_planes', { sede: 'Sur' }, toolContext)
+  const surData = sur.modelResult as { planes: Array<{ precio: string }> }
+  assert.ok(surData.planes.some((plan) => plan.precio === '35.00'))
+  assert.ok(!surData.planes.some((plan) => plan.precio === '30.00'))
+
+  const unknown = executeBotTool('consultar_planes', { sede: 'Sede Fantasma' }, toolContext)
+  assert.equal(unknown.ok, false)
+  assert.match(unknown.publicSummary ?? '', /No encontré la sede/)
+
+  const otherCatalog = buildOfficialCatalog(
+    [{ id: 'p-otra', name: 'Mensual Otra', price: '99', durationDays: 30, isActive: true, branchId: 'b-otra' }],
+    [{ id: 'b-otra', name: 'Otra Sede', code: 'OTRA', isMain: true, isActive: true }],
+    'USD'
+  )
+  const otherContext: BotToolContext = {
+    tenantId: 'tenant-otro',
+    now: toolContext.now,
+    catalog: otherCatalog,
+    settings: { branches: [] },
+    customer: null,
+  }
+  // Aunque el modelo intente inyectar otro tenantId, el ejecutor usa solo su contexto.
+  const leaked = executeBotTool('consultar_planes', { sede: 'Otra Sede', tenantId: 'tenant-demo' }, toolContext)
+  assert.equal(leaked.ok, false)
+  const own = executeBotTool('consultar_planes', { sede: 'Otra Sede' }, otherContext)
+  assert.equal(own.ok, true)
+  assert.match(own.publicSummary ?? '', /USD 99\.00/)
+  assert.doesNotMatch(own.publicSummary ?? '', /30\.00/)
+})
+
+test('consultar_horarios: excepción por fecha antes del horario semanal', () => {
+  const closed = executeBotTool('consultar_horarios', { sede: 'Centro', fecha: '2026-12-25' }, toolContext)
+  assert.equal(closed.ok, true)
+  const closedData = closed.modelResult as { cerrado: boolean; horario: string | null; nota: string }
+  assert.equal(closedData.cerrado, true)
+  assert.equal(closedData.horario, null)
+  assert.match(closed.publicSummary ?? '', /cerrado el 2026-12-25/)
+  assert.match(closed.publicSummary ?? '', /Navidad/)
+
+  const regular = executeBotTool('consultar_horarios', { sede: 'Centro', fecha: '2026-12-24' }, toolContext)
+  assert.match(regular.publicSummary ?? '', /06:00-21:00/)
+  const sunday = executeBotTool('consultar_horarios', { sede: 'Centro', fecha: '2026-12-20' }, toolContext)
+  assert.match(sunday.publicSummary ?? '', /cerrado/)
+
+  const weekly = executeBotTool('consultar_horarios', { sede: 'Sur' }, toolContext)
+  assert.match(weekly.publicSummary ?? '', /Lunes: 07:00-20:00/)
+  const noBranch = executeBotTool('consultar_horarios', {}, toolContext)
+  assert.equal(noBranch.ok, false)
+  assert.match(noBranch.publicSummary ?? '', /Indica la sede/)
+  const noHours = executeBotTool('consultar_horarios', { sede: 'Jaguares' }, toolContext)
+  assert.match(noHours.publicSummary ?? '', /No hay horarios cargados/)
+  const badDate = executeBotTool('consultar_horarios', { sede: 'Centro', fecha: '2026-02-31' }, toolContext)
+  assert.equal(badDate.ok, false)
+})
+
+test('consultar_promociones: solo activas y vigentes en America/Guayaquil', () => {
+  const out = executeBotTool('consultar_promociones', { sede: 'Centro' }, toolContext)
+  assert.equal(out.ok, true)
+  const outData = out.modelResult as { fecha: string; promociones: unknown[]; nota: string }
+  assert.equal(outData.fecha, '2026-12-17')
+  assert.equal(outData.promociones.length, 0)
+  assert.match(outData.nota, /no modifican el precio oficial/)
+
+  const duringSettings: ChatbotSettings = {
+    branches: [
+      {
+        ...settings.branches[0],
+        promotions: [
+          { title: 'Semana demo', description: 'Promo info', startDate: '2026-12-01', endDate: '2026-12-07', active: true },
+          { title: 'Vencida', description: 'Vieja', startDate: '2026-11-01', endDate: '2026-11-30', active: true },
+          { title: 'Apagada', description: 'No', startDate: '2026-12-01', endDate: '2026-12-31', active: false },
+        ],
+      },
+    ],
+  }
+  const duringContext: BotToolContext = {
+    ...toolContext,
+    now: new Date('2026-12-05T15:00:00Z'),
+    settings: duringSettings,
+  }
+  const during = executeBotTool('consultar_promociones', { sede: 'Centro' }, duringContext)
+  const data = during.modelResult as { promociones: Array<{ titulo: string }> }
+  assert.deepEqual(data.promociones.map((promo) => promo.titulo), ['Semana demo'])
+  assert.match(during.publicSummary ?? '', /no modifican el precio oficial/)
+
+  // 2026-12-08 02:00 UTC todavía es 2026-12-07 en Ecuador: la promoción sigue vigente.
+  const lateUtc: BotToolContext = { ...duringContext, now: new Date('2026-12-08T02:00:00Z') }
+  const stillActive = executeBotTool('consultar_promociones', { sede: 'Centro' }, lateUtc)
+  const stillData = stillActive.modelResult as { fecha: string; promociones: unknown[] }
+  assert.equal(stillData.fecha, '2026-12-07')
+  assert.equal(stillData.promociones.length, 1)
+})
+
+test('consultar_membresia, saldo y cashback: respuesta directa sin exponer datos al modelo', () => {
+  const membership = executeBotTool('consultar_membresia', {}, toolContext)
+  assert.equal(membership.ok, true)
+  assert.match(membership.directReply ?? '', /activa/)
+  assert.match(membership.directReply ?? '', /Vence el/)
+  assert.equal(membership.modelResult, undefined)
+
+  const saldo = executeBotTool('consultar_saldo', {}, toolContext)
+  assert.equal(saldo.directReply, 'Tu saldo disponible es $42.50 USD.')
+  assert.equal(saldo.modelResult, undefined)
+  const cashback = executeBotTool('consultar_cashback', {}, toolContext)
+  assert.equal(cashback.directReply, 'Tu cashback disponible es $42.50 USD.')
+
+  const frozenContext: BotToolContext = {
+    ...toolContext,
+    customer: { ...toolContext.customer!, wallet: { balance: 42.5, frozen: true } },
+  }
+  const frozen = executeBotTool('consultar_saldo', {}, frozenContext)
+  assert.match(frozen.directReply ?? '', /\$0\.00 USD/)
+  assert.match(frozen.directReply ?? '', /congelado/)
+
+  const grace = executeBotTool('consultar_membresia', {}, { ...toolContext, now: new Date('2027-01-10T15:00:00Z') })
+  assert.match(grace.directReply ?? '', /período de gracia/)
+  const expired = executeBotTool('consultar_membresia', {}, { ...toolContext, now: new Date('2027-03-10T15:00:00Z') })
+  assert.match(expired.directReply ?? '', /inactiva/)
+
+  const noCustomerContext: BotToolContext = { ...toolContext, customer: null }
+  const noMembership = executeBotTool('consultar_membresia', {}, noCustomerContext)
+  assert.match(noMembership.directReply ?? '', /No encontramos una membresía/)
+  const noWallet = executeBotTool('consultar_saldo', {}, noCustomerContext)
+  assert.match(noWallet.directReply ?? '', /No encontramos una billetera/)
+})
+
+test('derivar_privacidad, derivar_humano y reiniciar_conversacion: control del servidor', () => {
+  const privacy = executeBotTool('derivar_privacidad', {}, { ...toolContext, customer: null })
+  assert.equal(privacy.handoff, true)
+  assert.equal(privacy.controlMode, 'PRIVACY_HOLD')
+  assert.match(privacy.directReply ?? '', /sin usar inteligencia artificial/)
+  assert.equal(privacy.modelResult, undefined)
+
+  const human = executeBotTool('derivar_humano', {}, toolContext)
+  assert.equal(human.handoff, true)
+  assert.equal(human.controlMode, 'HUMAN')
+
+  const reset = executeBotTool('reiniciar_conversacion', {}, toolContext)
+  assert.equal(reset.reset, true)
+  assert.match(reset.directReply ?? '', /reiniciamos/)
+
+  const unknown = executeBotTool('borrar_todo', {}, toolContext)
+  assert.equal(unknown.ok, false)
+})
+
+test('IA con herramientas: prompt sin catálogo ni datos de socio y parseo compatible', () => {
+  const prompt = buildSystemPrompt(makeAiContext())
+  assert.match(prompt, /consultar_planes/)
+  assert.match(prompt, /No tienes acceso directo a saldos/)
+  assert.match(prompt, /Nunca inventes/)
+  assert.doesNotMatch(prompt, /"price":"30\.00"/)
+  assert.doesNotMatch(prompt, /\bCentro\b/)
+  assert.doesNotMatch(prompt, /42\.50/)
+  assert.doesNotMatch(prompt, /Ana García/)
 
   assert.deepEqual(parseAiResponse('{"reply":"Hola","handoff":false}'), { reply: 'Hola', handoff: false })
   assert.deepEqual(parseAiResponse('{"reply":"Te derivo","handoff":true}'), { reply: 'Te derivo', handoff: true })
   assert.throws(() => parseAiResponse('no es json'))
   assert.throws(() => parseAiResponse('{"reply":""}'))
+})
 
+test('IA con herramientas: loop de tool calling, respuesta sensible directa y proveedores', async () => {
   const savedEnv = {
     OPENAI_API_KEY: process.env.OPENAI_API_KEY,
     GROQ_API_KEY: process.env.GROQ_API_KEY,
@@ -445,48 +658,162 @@ test('IA de texto: prompt con datos oficiales, sin saldos, y parseo estricto', a
       else process.env[key] = value
     }
   }
+
+  // Sin clave de IA: deriva a recepción sin llamar al proveedor.
   delete process.env.OPENAI_API_KEY
   delete process.env.GROQ_API_KEY
   delete process.env.CHATBOT_AI_PROVIDER
   try {
-    const fallback = await generateBotReply({
-      tenantName: 'Gimnasio Demo',
-      customerName: null,
-      customerBranchName: null,
-      catalog,
-      settings,
-      history: [],
-      message: 'hola',
-    })
+    const fallback = await generateBotReply(makeAiContext({ message: 'hola' }))
     assert.equal(fallback.handoff, true)
+    assert.equal(fallback.controlMode, 'HUMAN')
     assert.match(fallback.reply, /recepción/)
   } finally {
     restoreEnv()
   }
 
-  // Proveedor temporal Groq (endpoint compatible con OpenAI).
+  // Groq con tools: el modelo llama consultar_planes, recibe datos oficiales y responde.
   process.env.CHATBOT_AI_PROVIDER = 'groq'
   process.env.GROQ_API_KEY = 'test-groq-key'
   try {
-    let requestedUrl = ''
-    const fakeFetch = (async (input: RequestInfo | URL) => {
-      requestedUrl = String(input)
-      return new Response(JSON.stringify({ choices: [{ message: { content: '{"reply":"USD 30.00 en Centro","handoff":false}' } }] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    const requests: Array<{ url: string; body: Record<string, unknown> }> = []
+    let call = 0
+    const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+      requests.push({ url: String(input), body })
+      call += 1
+      if (call === 1) {
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: null,
+                  tool_calls: [
+                    {
+                      id: 'call_1',
+                      type: 'function',
+                      function: { name: 'consultar_planes', arguments: '{"sede":"Centro"}' },
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: 'En Centro el plan Mensual cuesta USD 30.00 y el Trimestral USD 75.50.',
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
     }) as typeof fetch
-    const result = await generateBotReply({
-      tenantName: 'Gimnasio Demo',
-      customerName: null,
-      customerBranchName: null,
-      catalog,
-      settings,
-      history: [],
-      message: 'precio mensual en Centro',
-    }, fakeFetch)
-    assert.match(requestedUrl, /^https:\/\/api\.groq\.com\/openai\/v1\/chat\/completions$/)
-    assert.equal(result.reply, 'USD 30.00 en Centro')
+
+    const result = await generateBotReply(makeAiContext(), fakeFetch)
+    assert.equal(result.reply, 'En Centro el plan Mensual cuesta USD 30.00 y el Trimestral USD 75.50.')
+    assert.equal(result.handoff, false)
+    assert.equal(requests.length, 2)
+    assert.match(requests[0].url, /^https:\/\/api\.groq\.com\/openai\/v1\/chat\/completions$/)
+    assert.equal((requests[0].body.tools as unknown[]).length, 9)
+    assert.equal(requests[0].body.response_format, undefined)
+
+    const firstPayload = JSON.stringify(requests[0].body)
+    assert.equal(firstPayload.includes('30.00'), false)
+    assert.equal(firstPayload.includes('42.50'), false)
+    assert.equal(firstPayload.includes('Ana García'), false)
+    assert.equal(firstPayload.includes('customerName'), false)
+    assert.equal(firstPayload.includes('membershipExpiry'), false)
+    assert.equal(JSON.stringify(requests[1].body).includes('Ana García'), false)
+
+    const secondMessages = requests[1].body.messages as Array<{ role: string; content?: string | null }>
+    const toolMessage = secondMessages.find((message) => message.role === 'tool')
+    assert.ok(toolMessage)
+    assert.match(toolMessage.content ?? '', /"precio":"30\.00"/)
+    assert.match(toolMessage.content ?? '', /"sede":"Centro"/)
+  } finally {
+    restoreEnv()
+  }
+
+  // Herramienta sensible: el saldo se responde en el servidor y no vuelve al modelo.
+  process.env.CHATBOT_AI_PROVIDER = 'groq'
+  process.env.GROQ_API_KEY = 'test-groq-key'
+  try {
+    let calls = 0
+    const fakeFetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      calls += 1
+      const payload = String(init?.body ?? '{}')
+      assert.equal(payload.includes('42.50'), false)
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: null,
+                tool_calls: [
+                  { id: 'call_saldo', type: 'function', function: { name: 'consultar_saldo', arguments: '{}' } },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    }) as typeof fetch
+
+    const result = await generateBotReply(makeAiContext({ message: '¿Cuánto saldo tengo?' }), fakeFetch)
+    assert.equal(calls, 1)
+    assert.equal(result.reply, 'Tu saldo disponible es $42.50 USD.')
+    assert.equal(result.serverAuthored, true)
     assert.equal(result.handoff, false)
   } finally {
     restoreEnv()
+  }
+
+  // Derivaciones y reinicio por herramienta: una sola llamada y control determinista.
+  for (const scenario of [
+    { name: 'derivar_humano', handoff: true, controlMode: 'HUMAN' as const, reset: false },
+    { name: 'derivar_privacidad', handoff: true, controlMode: 'PRIVACY_HOLD' as const, reset: false },
+    { name: 'reiniciar_conversacion', handoff: false, controlMode: undefined, reset: true },
+  ]) {
+    process.env.CHATBOT_AI_PROVIDER = 'groq'
+    process.env.GROQ_API_KEY = 'test-groq-key'
+    try {
+      let calls = 0
+      const fakeFetch = (async () => {
+        calls += 1
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: null,
+                  tool_calls: [
+                    { id: `call_${scenario.name}`, type: 'function', function: { name: scenario.name, arguments: '{}' } },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      }) as typeof fetch
+      const result = await generateBotReply(makeAiContext(), fakeFetch)
+      assert.equal(calls, 1)
+      assert.equal(result.handoff, scenario.handoff)
+      assert.equal(result.controlMode, scenario.controlMode)
+      assert.equal(result.reset === true, scenario.reset)
+      assert.equal(result.serverAuthored, true)
+    } finally {
+      restoreEnv()
+    }
   }
 
   // Cambio futuro a OpenAI solo cambiando variables de entorno.
@@ -496,19 +823,15 @@ test('IA de texto: prompt con datos oficiales, sin saldos, y parseo estricto', a
     let requestedUrl = ''
     const fakeFetch = (async (input: RequestInfo | URL) => {
       requestedUrl = String(input)
-      return new Response(JSON.stringify({ choices: [{ message: { content: '{"reply":"Hola","handoff":false}' } }] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: '{"reply":"Hola","handoff":false}' } }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
     }) as typeof fetch
-    const result = await generateBotReply({
-      tenantName: 'Gimnasio Demo',
-      customerName: null,
-      customerBranchName: null,
-      catalog,
-      settings,
-      history: [],
-      message: 'hola',
-    }, fakeFetch)
+    const result = await generateBotReply(makeAiContext({ message: 'hola' }), fakeFetch)
     assert.match(requestedUrl, /^https:\/\/api\.openai\.com\/v1\/chat\/completions$/)
     assert.equal(result.reply, 'Hola')
+    assert.equal(result.handoff, false)
   } finally {
     restoreEnv()
   }

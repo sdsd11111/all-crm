@@ -1,6 +1,6 @@
 # Chatbot SaaS en ALLCRM · fase demo conectada
 
-Rama local: `feat/chatbot-saas-demo`. Sin despliegue y sin cambios en producción.
+Rama local: `main`. Los cambios de IA con herramientas están en local, sin push ni despliegue.
 
 ## Qué quedó implementado
 
@@ -18,8 +18,8 @@ Rama local: `feat/chatbot-saas-demo`. Sin despliegue y sin cambios en producció
   - `GET|PUT /api/internal/chatbot/settings`: configuración complementaria por sede con versión optimista. Rechaza personalidad, instrucciones, precios, promociones o cualquier campo no permitido; valida que cada `branchId` pertenezca a la empresa.
   - `POST /api/internal/chatbot/simulate`: simulación interna en seco, sin IA, sin Evolution, sin alta de socio y sin memoria. La interfaz de simulador fue retirada de `/admin` por indicación del propietario; el endpoint interno se conserva para pruebas de backend.
   - `GET|POST|PATCH /api/superadmin/tenants/[id]/chatbot`: consulta, configuración y rotación de credencial.
-- **Simulador demo:** responde precios exclusivamente desde planes oficiales de ALLCRM, horarios desde la configuración por sede y deriva privacidad o atención humana sin IA.
-- **Pruebas:** `npm run test:chatbot` (6 pruebas). `npx tsc --noEmit` correcto tras `npm run generate`.
+- **Simulador demo:** responde precios exclusivamente desde planes oficiales de ALLCRM, horarios desde la configuración por sede y deriva privacidad o atención humana sin IA. Es solo una herramienta interna de pruebas en seco; el chat real de WhatsApp usa IA con herramientas.
+- **Pruebas:** `npm run test:chatbot` (18 pruebas). `npx tsc --noEmit` correcto.
 
 ## Motor SaaS · base implementada
 
@@ -32,13 +32,26 @@ Rama local: `feat/chatbot-saas-demo`. Sin despliegue y sin cambios en producció
 - Envío real por Evolution solo con `CHATBOT_SEND_ENABLED=true`; si se activa, los fallos de red quedan `UNCERTAIN` sin reintento ciego. En la demo actual permanece apagado y las respuestas quedan en outbox `PENDING`.
 - Variables nuevas: `CHATBOT_CONVERSATION_SECRET` (32+), `CHATBOT_AI_PROVIDER`, `GROQ_API_KEY`/`OPENAI_API_KEY`, `GROQ_MODEL`/`OPENAI_MODEL` (opcional), `CHATBOT_SEND_ENABLED` (por defecto apagado).
 
+## IA con herramientas (tool calling)
+
+- `lib/chatbot/tools.ts` registra 9 herramientas server-side: `consultar_planes`, `consultar_horarios`, `consultar_promociones`, `consultar_membresia`, `consultar_saldo`, `consultar_cashback`, `derivar_privacidad`, `derivar_humano`, `reiniciar_conversacion`.
+- La IA interpreta lenguaje natural, mantiene contexto reciente recortado (últimos 8 turnos) y decide qué herramienta llamar. El prompt ya no incrusta catálogo, horarios, promociones, nombre ni datos de socio.
+- Las herramientas usan únicamente el contexto del tenant cargado por el servidor (planes/sedes de `MembershipPlan`/`Branch`, configuración de sede, lectura de `Customer`/`Wallet` por `tenantId + phone`). El modelo no puede elegir `tenantId` ni cliente en los argumentos.
+- `consultar_membresia`, `consultar_saldo` y `consultar_cashback` devuelven una respuesta factual formateada directamente desde el servidor; el saldo/membresía no se envía al modelo. La billetera congelada muestra saldo efectivo `$0.00` con aviso, igual que la regla de visualización de Club.
+- `consultar_horarios` revisa excepciones por fecha antes que el horario semanal; las fechas de promociones se evalúan en `America/Guayaquil`.
+- `derivar_privacidad`, `derivar_humano` y `reiniciar_conversacion` son control determinista: cambian `controlMode` (`PRIVACY_HOLD`/`HUMAN`/`BOT`), limpian contexto según corresponda y no acceden a expedientes.
+- Coordinación con Club intacta: QR, comandos y estados pendientes `MEM`/`RET`/`EVAL` siguen decidiéndose antes de la IA en el webhook; al no haber estado pendiente, el bot retoma. No se copió ni modificó el controlador de Club.
+- Guardrails del servidor: las respuestas del modelo se validan contra precios oficiales y enlaces permitidos; una invención deriva a recepción. Las respuestas factuales del servidor se marcan `serverAuthored` y solo se valida longitud.
+- `consultar_informacion_general` queda pendiente porque aún no existe una fuente aprobada de información general por empresa; nunca se usarán `.md` para precios u horarios oficiales.
+
 ## Qué NO está todavía
 
-- Pruebas de regresión completas del webhook original de Club con todos sus flujos simulados.
+- Pruebas de regresión completas del webhook original de Club con todos sus flujos simulados (las pruebas actuales son unitarias/sintéticas).
 - Resumen estructurado con segunda IA y purga programada de contexto vencido.
 - Audios, imágenes, estadísticas y módulo de privacidad M3–M5.
-- Contenedor/servicio worker separado en Docker Compose y despliegue.
-- Migraciones aplicadas a producción. Los SQL son manuales y aditivos.
+- `consultar_informacion_general` y promociones oficiales con modelo propio en ALLCRM.
+- Push/deploy de los cambios locales de IA con herramientas (requiere autorización del propietario).
+- Migraciones Prisma formales; los SQL del chatbot siguen siendo manuales y aditivos.
 
 ## Nota de la demo local actual
 
