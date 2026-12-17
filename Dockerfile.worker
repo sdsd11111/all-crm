@@ -1,0 +1,15 @@
+FROM node:20-alpine
+RUN apk add --no-cache libc6-compat openssl
+WORKDIR /app
+
+COPY package.json package-lock.json ./
+COPY prisma ./prisma/
+RUN npm ci
+
+COPY . .
+RUN npx prisma generate && npx prisma generate --schema prisma/chatbot/schema.prisma \
+  && chown -R node:node /app/node_modules/.prisma /app/lib/generated 2>/dev/null || true
+
+ENV NODE_ENV=production
+USER node
+CMD ["./node_modules/.bin/tsx", "scripts/chatbot-worker.ts"]

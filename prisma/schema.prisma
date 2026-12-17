@@ -295,3 +295,41 @@ model Branch {
   @@unique([tenantId, code])
   @@index([tenantId])
 }
+
+// -------------------------------------------------------------
+// CHATBOT SAAS · PLANO DE CONTROL
+// Tablas nuevas e independientes. No modifican las reglas de Club.
+// -------------------------------------------------------------
+
+model ChatbotIntegration {
+  id                    String    @id @default(uuid())
+  tenantId              String
+  evolutionInstanceName String    @unique @db.VarChar(100)
+  enabled               Boolean   @default(false)
+  textEnabled           Boolean   @default(false)
+  audioEnabled          Boolean   @default(false)
+  imageEnabled          Boolean   @default(false)
+  activationVersion     Int       @default(1)
+  apiKeyHash            String?   @unique @db.VarChar(64)
+  apiKeyLast4           String?   @db.VarChar(4)
+  apiKeyRotatedAt       DateTime?
+  activatedAt           DateTime?
+  activatedBy           String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@unique([tenantId, evolutionInstanceName])
+  @@index([tenantId])
+}
+
+model ChatbotAuditEvent {
+  id           String   @id @default(uuid())
+  tenantId     String
+  actorAdminId String?
+  action       String   @db.VarChar(100)
+  detail       Json?
+  createdAt    DateTime @default(now())
+
+  @@index([tenantId])
+  @@index([createdAt])
+}

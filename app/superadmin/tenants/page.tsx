@@ -13,7 +13,15 @@ import {
   MessageSquare,
   AlertCircle,
   MapPin,
+  Bot,
 } from 'lucide-react'
+import {
+  CHATBOT_FILTERS,
+  getChatbotTenantStatus,
+  matchesChatbotFilter,
+  type ChatbotFilterId,
+  type TenantChatbotSummary,
+} from '@/lib/chatbot/status'
 
 interface TenantItem {
   id: string
@@ -27,6 +35,7 @@ interface TenantItem {
   primaryColor: string | null
   logoUrl?: string | null
   evolutionInstanceName: string | null
+  chatbot: TenantChatbotSummary | null
   createdAt: string
   branches?: Array<{ id: string; name: string; code: string; isMain: boolean }>
   _count: {
@@ -40,6 +49,7 @@ export default function SuperAdminTenantsPage() {
   const [tenants, setTenants] = useState<TenantItem[]>([])
   const [loading, setLoading] = useState(true)
   const [searchTerm, setSearchTerm] = useState('')
+  const [chatbotFilter, setChatbotFilter] = useState<ChatbotFilterId>('all')
   const [actionError, setActionError] = useState('')
   const [togglingId, setTogglingId] = useState<string | null>(null)
 
@@ -124,12 +134,13 @@ export default function SuperAdminTenantsPage() {
     }
   }
 
-  const filtered = tenants.filter(
-    (t) =>
+  const filtered = tenants.filter((t) => {
+    const matchesSearch =
       t.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
       t.slug.toLowerCase().includes(searchTerm.toLowerCase()) ||
       (t.ownerEmail && t.ownerEmail.toLowerCase().includes(searchTerm.toLowerCase()))
-  )
+    return matchesSearch && matchesChatbotFilter(t.evolutionInstanceName, t.chatbot, chatbotFilter)
+  })
 
   return (
     <div className="space-y-6">
@@ -178,6 +189,23 @@ export default function SuperAdminTenantsPage() {
           />
         </div>
 
+        <div className="flex flex-wrap items-center gap-2">
+          {CHATBOT_FILTERS.map((filter) => (
+            <button
+              key={filter.id}
+              type="button"
+              onClick={() => setChatbotFilter(filter.id)}
+              className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border transition-colors ${
+                chatbotFilter === filter.id
+                  ? 'bg-[#00F5D4] text-black border-[#00F5D4]'
+                  : 'bg-zinc-900 text-zinc-300 border-zinc-800 hover:border-[#00F5D4]/40'
+              }`}
+            >
+              {filter.label}
+            </button>
+          ))}
+        </div>
+
         <div className="text-xs text-zinc-500 font-mono self-end sm:self-center">
           Mostrando {filtered.length} de {tenants.length} cuentas
         </div>
@@ -192,6 +220,7 @@ export default function SuperAdminTenantsPage() {
                 <th className="px-6 py-4">Gimnasio</th>
                 <th className="px-6 py-4">Slug / Instancia</th>
                 <th className="px-6 py-4">Plan</th>
+                <th className="px-6 py-4">Chatbot</th>
                 <th className="px-6 py-4">Fidelización</th>
                 <th className="px-6 py-4">Mensajería</th>
                 <th className="px-6 py-4">Estado</th>
@@ -201,14 +230,14 @@ export default function SuperAdminTenantsPage() {
             <tbody className="divide-y divide-zinc-800/60">
               {loading ? (
                 <tr>
-                  <td colSpan={7} className="px-6 py-12 text-center text-zinc-500">
+                  <td colSpan={8} className="px-6 py-12 text-center text-zinc-500">
                     Cargando cuentas de gimnasios...
                   </td>
                 </tr>
               ) : filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-6 py-12 text-center text-zinc-500">
-                    No se encontraron gimnasios con el término &ldquo;{searchTerm}&rdquo;.
+                  <td colSpan={8} className="px-6 py-12 text-center text-zinc-500">
+                    No se encontraron gimnasios con el término &ldquo;{searchTerm}&rdquo; y el filtro seleccionado.
                   </td>
                 </tr>
               ) : (
@@ -319,6 +348,28 @@ export default function SuperAdminTenantsPage() {
                         <MessageSquare className="w-3 h-3" />
                         <span>{t.moduleMensajeria ? 'Activo' : 'Inactivo'}</span>
                       </button>
+                    </td>
+
+                    {/* Estado Chatbot IA */}
+                    <td className="px-6 py-4">
+                      {(() => {
+                        const status = getChatbotTenantStatus(t.evolutionInstanceName, t.chatbot)
+                        return (
+                          <span
+                            title={status.detail}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
+                              status.key === 'enabled'
+                                ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                                : status.key === 'disabled' || status.key === 'review'
+                                  ? 'bg-amber-500/10 text-amber-300 border-amber-500/30'
+                                  : 'bg-zinc-900 text-zinc-500 border-zinc-700'
+                            }`}
+                          >
+                            <Bot className="w-3 h-3" />
+                            {status.label}
+                          </span>
+                        )
+                      })()}
                     </td>
 
                     {/* Toggle Status Activo */}

@@ -1,0 +1,9 @@
+node_modules
+.next
+.git
+.env
+.env.*
+vps-entrada
+temp_test_prepare.js
+*.log
+lib/generated

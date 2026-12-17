@@ -1,0 +1,97 @@
+// Base independiente del chatbot.
+// No contiene precios oficiales, personalidad de IA ni expedientes de privacidad.
+generator client {
+  provider = "prisma-client-js"
+  output   = "../../lib/generated/chatbot-client"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("CHATBOT_DATABASE_URL")
+}
+
+model ChatbotSettings {
+  id        String   @id @default(uuid())
+  tenantId  String   @unique
+  branches  Json
+  version   Int      @default(1)
+  updatedBy String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([tenantId])
+}
+
+model ChatbotInboundEvent {
+  id              String    @id @default(uuid())
+  tenantId        String    @db.VarChar(191)
+  instanceName    String    @db.VarChar(100)
+  messageId       String    @db.VarChar(191)
+  conversationKey String    @db.VarChar(64)
+  remoteJid       String    @db.VarChar(191)
+  route           String    @db.VarChar(30)
+  text            String?   @db.Text
+  status          String    @default("RECEIVED") @db.VarChar(20)
+  receivedAt      DateTime  @default(now())
+  processedAt     DateTime?
+
+  @@unique([tenantId, instanceName, messageId])
+  @@index([tenantId, conversationKey, receivedAt])
+}
+
+model ChatbotBatch {
+  id                String    @id @default(uuid())
+  tenantId          String    @db.VarChar(191)
+  instanceName      String    @db.VarChar(100)
+  conversationKey   String    @db.VarChar(64)
+  remoteJid         String    @db.VarChar(191)
+  parts             Json
+  status            String    @default("PENDING") @db.VarChar(20)
+  activationVersion Int
+  startedAt         DateTime
+  dueAt             DateTime
+  maxWaitAt         DateTime
+  lockedAt          DateTime?
+  lockedBy          String?   @db.VarChar(100)
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@unique([tenantId, instanceName, conversationKey])
+  @@index([status, dueAt])
+}
+
+model ChatbotConversation {
+  id                     String    @id @default(uuid())
+  tenantId               String    @db.VarChar(191)
+  instanceName           String    @db.VarChar(100)
+  conversationKey        String    @db.VarChar(64)
+  remoteJid              String    @db.VarChar(191)
+  controlMode            String    @default("BOT") @db.VarChar(20)
+  sessionVersion         Int       @default(1)
+  history                Json
+  lastCommercialInboundAt DateTime?
+  expiresAt              DateTime?
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
+
+  @@unique([tenantId, instanceName, conversationKey])
+  @@index([expiresAt])
+}
+
+model ChatbotOutbox {
+  id                 String    @id @default(uuid())
+  tenantId           String    @db.VarChar(191)
+  instanceName       String    @db.VarChar(100)
+  conversationKey    String    @db.VarChar(64)
+  remoteJid          String    @db.VarChar(191)
+  text               String    @db.Text
+  status             String    @default("PENDING") @db.VarChar(20)
+  idempotencyKey     String    @unique @db.VarChar(64)
+  evolutionMessageId String?   @db.VarChar(191)
+  attempts           Int       @default(0)
+  lastError          String?   @db.Text
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  @@index([status, createdAt])
+}

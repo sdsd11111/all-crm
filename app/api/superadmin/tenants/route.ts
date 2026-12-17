@@ -56,6 +56,24 @@ export async function GET(req: Request) {
       }),
     ])
 
+    const integrations = tenants.length
+      ? await prisma.chatbotIntegration.findMany({
+          where: { tenantId: { in: tenants.map((tenant) => tenant.id) } },
+          select: {
+            tenantId: true,
+            evolutionInstanceName: true,
+            enabled: true,
+            textEnabled: true,
+            audioEnabled: true,
+            imageEnabled: true,
+            activationVersion: true,
+            apiKeyLast4: true,
+            activatedAt: true,
+          },
+        })
+      : []
+    const integrationByTenant = new Map(integrations.map((integration) => [integration.tenantId, integration]))
+
     return NextResponse.json({
       success: true,
       stats: {
@@ -63,8 +81,13 @@ export async function GET(req: Request) {
         activeTenants,
         moduleFidelizacionCount,
         moduleMensajeriaCount,
+        chatbotsConfiguredCount: integrations.length,
+        chatbotsEnabledCount: integrations.filter((integration) => integration.enabled).length,
       },
-      tenants,
+      tenants: tenants.map((tenant) => ({
+        ...tenant,
+        chatbot: integrationByTenant.get(tenant.id) ?? null,
+      })),
     })
   } catch (error: any) {
     return NextResponse.json(

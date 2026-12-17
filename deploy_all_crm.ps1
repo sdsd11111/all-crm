@@ -27,16 +27,24 @@ git pull origin main
 
 # 2. Las variables de entorno viven SOLO en el servidor (/root/all-crm/.env.local).
 #    No se sincronizan desde local para no sobrescribir la conexión a la DB del VPS.
+#    Antes de desplegar el chatbot, agregar en el VPS:
+#    CHATBOT_DATABASE_URL, CHATBOT_CONVERSATION_SECRET, CHATBOT_AI_PROVIDER,
+#    GROQ_API_KEY (u OPENAI_API_KEY), CHATBOT_INGRESS_TENANT_SLUGS=fitzone-demo,
+#    CHATBOT_SEND_ENABLED=false (true solo cuando se pruebe envío real).
 Write-Host "`n[2/3] Usando .env.local existente en el VPS (no se sobrescribe)..." -ForegroundColor Yellow
 
 # 3. Levantar Docker
 Write-Host "`n[3/3] Reconstruyendo contenedor Docker all-crm-app..." -ForegroundColor Yellow
 $dockerCmd = @'
+set -e
 cd /root/all-crm
 docker compose up -d --build
 echo ""
-echo "Estado del contenedor:"
-docker ps --filter "name=all-crm-app"
+echo "Aplicando/verificando tablas del chatbot (aditivo, no borra datos)..."
+docker compose exec -T chatbot-worker ./node_modules/.bin/tsx scripts/apply-chatbot-sql.ts
+echo ""
+echo "Estado de contenedores:"
+docker ps --filter "name=all-crm-app" --filter "name=all-crm-chatbot-worker"
 '@
 
 & ssh -i $keyDst -o StrictHostKeyChecking=no $vpsHost $dockerCmd

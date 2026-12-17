@@ -35,6 +35,7 @@ yarn-error.log*
 next-env.d.ts
 
 /lib/generated/prisma
+/lib/generated/chatbot-client
 
 # vps keys y credenciales privadas
 /vps-entrada/

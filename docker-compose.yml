@@ -16,6 +16,20 @@ services:
       - PORT=3000
       - NODE_ENV=production
 
+  chatbot-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    container_name: all-crm-chatbot-worker
+    restart: always
+    depends_on:
+      titanus-db:
+        condition: service_healthy
+    env_file:
+      - .env.local
+    environment:
+      - NODE_ENV=production
+
   # Base de datos dedicada de Titanus (UTC, aislada del MySQL del host).
   # Credenciales en .env.db (no versionado) en el servidor.
   titanus-db:

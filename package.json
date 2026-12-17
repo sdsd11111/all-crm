@@ -4,10 +4,14 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "prisma generate && next build",
+    "generate": "prisma generate && prisma generate --schema prisma/chatbot/schema.prisma",
+    "build": "npm run generate && next build",
     "start": "next start",
     "lint": "eslint",
-    "postinstall": "prisma generate"
+    "postinstall": "npm run generate",
+    "test:chatbot": "tsx --test tests/chatbot/*.test.ts",
+    "chatbot:worker": "tsx scripts/chatbot-worker.ts",
+    "chatbot:migrate": "tsx scripts/apply-chatbot-sql.ts"
   },
   "dependencies": {
     "@prisma/client": "^5.22.0",
@@ -41,6 +45,7 @@
     "eslint": "^9",
     "eslint-config-next": "16.1.1",
     "tailwindcss": "^4",
+    "tsx": "^4.23.16",
     "typescript": "^5"
   },
   "prisma": {

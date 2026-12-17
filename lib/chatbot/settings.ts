@@ -1,0 +1,247 @@
+export const WEEK_DAYS = [
+  'Lunes',
+  'Martes',
+  'Miércoles',
+  'Jueves',
+  'Viernes',
+  'Sábado',
+  'Domingo',
+] as const
+
+export type ScheduleException = {
+  date: string
+  closed: boolean
+  hours: string
+  note: string
+}
+
+export type BranchPromotion = {
+  title: string
+  description: string
+  startDate: string
+  endDate: string
+  active: boolean
+}
+
+export type BranchSettings = {
+  branchId: string
+  hours: string[]
+  exceptions: ScheduleException[]
+  promotions: BranchPromotion[]
+}
+
+/**
+ * La landing administra información operativa/comercial complementaria por sede:
+ * horarios, excepciones por día/feriado y promociones informativas.
+ * No edita precios oficiales, personalidad ni instrucciones de IA.
+ */
+export type ChatbotSettings = {
+  branches: BranchSettings[]
+}
+
+export type ValidationResult<T> =
+  | { ok: true; value: T }
+  | { ok: false; errors: string[] }
+
+export const DEFAULT_CHATBOT_SETTINGS: ChatbotSettings = { branches: [] }
+
+const HOURS_PATTERN = /^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$/
+const DATE_PATTERN = /^20\d\d-\d\d-\d\d$/
+const MAX_BRANCHES = 50
+const MAX_EXCEPTIONS = 50
+const MAX_PROMOTIONS = 20
+
+export function defaultBranchSettings(branchId: string): BranchSettings {
+  return {
+    branchId,
+    hours: WEEK_DAYS.map(() => ''),
+    exceptions: [],
+    promotions: [],
+  }
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value)
+}
+
+function hasOnlyKeys(obj: Record<string, unknown>, allowed: readonly string[]): boolean {
+  return Object.keys(obj).every((key) => allowed.includes(key))
+}
+
+function isValidDate(value: string): boolean {
+  if (!DATE_PATTERN.test(value)) return false
+  const date = new Date(`${value}T00:00:00Z`)
+  return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(value)
+}
+
+function isValidRange(value: string): boolean {
+  if (!HOURS_PATTERN.test(value)) return false
+  const [start, end] = value.split('-')
+  return start < end
+}
+
+function validateHours(value: unknown, label: string, errors: string[]): string[] {
+  const hoursInput = Array.isArray(value) ? value : null
+  const invalidHourType = hoursInput ? hoursInput.some((h) => typeof h !== 'string') : true
+  const hours = hoursInput ? hoursInput.map((h) => (typeof h === 'string' ? h.trim() : '')) : []
+  if (
+    !hoursInput ||
+    invalidHourType ||
+    hours.length !== 7 ||
+    hours.some((range) => range !== '' && !isValidRange(range))
+  ) {
+    errors.push(`${label}: se requieren 7 días con formato HH:MM-HH:MM o vacío`)
+  }
+  return hours
+}
+
+function validateBranchSettings(
+  input: unknown,
+  allowedBranchIds: Set<string> | null,
+  seenBranchIds: Set<string>,
+  errors: string[]
+): BranchSettings {
+  const branchId = isPlainObject(input) && typeof input.branchId === 'string' ? input.branchId.trim() : ''
+  if (!isPlainObject(input) || !hasOnlyKeys(input, ['branchId', 'hours', 'exceptions', 'promotions'])) {
+    errors.push('Sede: la configuración contiene campos no permitidos')
+  }
+  if (!branchId || branchId.length > 100) {
+    errors.push('Sede: identificador inválido')
+  } else if (seenBranchIds.has(branchId)) {
+    errors.push('Sede: no se puede repetir la misma sede')
+  } else {
+    seenBranchIds.add(branchId)
+    if (allowedBranchIds && !allowedBranchIds.has(branchId)) {
+      errors.push('Sede: la sede no pertenece a la empresa o está inactiva')
+    }
+  }
+
+  const record = isPlainObject(input) ? input : {}
+  const hours = validateHours(record.hours, 'Horarios', errors)
+
+  const exceptions: ScheduleException[] = []
+  const seenDates = new Set<string>()
+  if (!Array.isArray(record.exceptions) || record.exceptions.length > MAX_EXCEPTIONS) {
+    errors.push(`Excepciones: máximo ${MAX_EXCEPTIONS} fechas por sede`)
+  } else {
+    for (const item of record.exceptions) {
+      if (!isPlainObject(item) || !hasOnlyKeys(item, ['date', 'closed', 'hours', 'note'])) {
+        errors.push('Excepciones: cada fecha solo admite fecha, cerrado, horario y nota')
+        continue
+      }
+      const date = typeof item.date === 'string' ? item.date.trim() : ''
+      const closed = item.closed === true
+      const specialHours = typeof item.hours === 'string' ? item.hours.trim() : ''
+      const note = typeof item.note === 'string' ? item.note.trim() : ''
+      if (!isValidDate(date)) {
+        errors.push('Excepciones: fecha inválida (usar YYYY-MM-DD)')
+        continue
+      }
+      if (seenDates.has(date)) {
+        errors.push(`Excepciones: la fecha ${date} está repetida`)
+        continue
+      }
+      if (typeof item.closed !== 'boolean' || typeof item.note !== 'string' || note.length > 100) {
+        errors.push('Excepciones: revisa el estado de cierre y la nota (máximo 100 caracteres)')
+        continue
+      }
+      if (closed && specialHours !== '') {
+        errors.push('Excepciones: si está cerrado, el horario especial debe quedar vacío')
+        continue
+      }
+      if (!closed && !isValidRange(specialHours)) {
+        errors.push('Excepciones: si está abierto, indica un horario especial válido')
+        continue
+      }
+      seenDates.add(date)
+      exceptions.push({ date, closed, hours: closed ? '' : specialHours, note })
+    }
+  }
+
+  const promotions: BranchPromotion[] = []
+  if (!Array.isArray(record.promotions) || record.promotions.length > MAX_PROMOTIONS) {
+    errors.push(`Promociones: máximo ${MAX_PROMOTIONS} por sede`)
+  } else {
+    for (const item of record.promotions) {
+      if (!isPlainObject(item) || !hasOnlyKeys(item, ['title', 'description', 'startDate', 'endDate', 'active'])) {
+        errors.push('Promociones: cada promoción solo admite título, descripción, fechas y estado')
+        continue
+      }
+      const title = typeof item.title === 'string' ? item.title.trim() : ''
+      const description = typeof item.description === 'string' ? item.description.trim() : ''
+      const startDate = typeof item.startDate === 'string' ? item.startDate.trim() : ''
+      const endDate = typeof item.endDate === 'string' ? item.endDate.trim() : ''
+      const active = item.active === true
+      if (!title || title.length > 100 || description.length > 300) {
+        errors.push('Promociones: título de 1 a 100 y descripción de hasta 300 caracteres')
+        continue
+      }
+      if (!isValidDate(startDate) || !isValidDate(endDate) || startDate > endDate) {
+        errors.push('Promociones: fechas inválidas o fecha de inicio posterior al fin')
+        continue
+      }
+      if (typeof item.active !== 'boolean') {
+        errors.push('Promociones: estado activo inválido')
+        continue
+      }
+      promotions.push({ title, description, startDate, endDate, active })
+    }
+  }
+
+  return { branchId, hours, exceptions, promotions }
+}
+
+export function validateChatbotSettings(
+  input: unknown,
+  allowedBranchIds?: Iterable<string>
+): ValidationResult<ChatbotSettings> {
+  if (!isPlainObject(input)) return { ok: false, errors: ['Configuración inválida'] }
+
+  const errors: string[] = []
+  if (!hasOnlyKeys(input, ['branches'])) {
+    errors.push('La configuración contiene campos no permitidos. Precios oficiales, personalidad e instrucciones no se editan desde la landing.')
+  }
+
+  const allowed = allowedBranchIds ? new Set(allowedBranchIds) : null
+  const seenBranchIds = new Set<string>()
+  const branches: BranchSettings[] = []
+
+  if (!Array.isArray(input.branches) || input.branches.length > MAX_BRANCHES) {
+    errors.push(`Configuración por sede inválida: máximo ${MAX_BRANCHES} sedes`)
+  } else {
+    for (const branch of input.branches) {
+      branches.push(validateBranchSettings(branch, allowed, seenBranchIds, errors))
+    }
+  }
+
+  if (errors.length > 0) return { ok: false, errors }
+  return { ok: true, value: { branches } }
+}
+
+export function parseChatbotSettingsUpdate(
+  input: unknown,
+  allowedBranchIds?: Iterable<string>
+): ValidationResult<{ expectedVersion: number; settings: ChatbotSettings }> {
+  if (!isPlainObject(input)) return { ok: false, errors: ['Solicitud inválida'] }
+
+  const errors: string[] = []
+  if (!Number.isInteger(input.version) || (input.version as number) < 0) {
+    errors.push('Versión de configuración inválida')
+  }
+  if (!hasOnlyKeys(input, ['version', 'branches'])) {
+    errors.push('La solicitud contiene campos no permitidos')
+  }
+
+  const { version: _version, ...settingsInput } = input
+  const settingsResult = validateChatbotSettings(settingsInput, allowedBranchIds)
+  if (!settingsResult.ok) errors.push(...settingsResult.errors)
+  if (errors.length > 0 || !settingsResult.ok) return { ok: false, errors }
+
+  return {
+    ok: true,
+    value: {
+      expectedVersion: input.version as number,
+      settings: settingsResult.value,
+    },
+  }
+}

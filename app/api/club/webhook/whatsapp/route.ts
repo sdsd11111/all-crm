@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { sendWhatsAppMessage, sendWhatsAppMedia } from '@/lib/evolution'
+import { routeIncomingMessageToChatbot } from '@/lib/chatbot/ingress'
 
 export async function POST(req: Request) {
   try {
@@ -58,6 +59,38 @@ export async function POST(req: Request) {
     }
 
     const evoInstance = tenant.evolutionInstanceName || 'gym_bot'
+
+    // Punto de decisión del chatbot ANTES de crear cliente o billetera.
+    // Si el módulo no está activado para esta empresa/instancia, continúa Club sin cambios.
+    const chatbotMessageId =
+      typeof message.key?.id === 'string' && message.key.id.trim() ? message.key.id.trim() : null
+    const hasMedia = Boolean(
+      message.message?.audio ||
+      message.message?.image ||
+      message.message?.video ||
+      message.message?.document ||
+      message.message?.sticker ||
+      message.message?.ptv ||
+      message.message?.location ||
+      message.message?.contacts
+    )
+    try {
+      const chatbotRouting = await routeIncomingMessageToChatbot({
+        tenantId: tenant.id,
+        tenantSlug: tenant.slug,
+        instanceName,
+        phone,
+        remoteJid,
+        messageId: chatbotMessageId,
+        text: rawText,
+        hasMedia,
+      })
+      if (chatbotRouting.stop) {
+        return NextResponse.json({ status: chatbotRouting.status || 'chatbot_handled' })
+      }
+    } catch (error) {
+      console.error('Error en enrutamiento de chatbot; continúa Club:', error)
+    }
 
     // 2. Obtener o registrar cliente en este tenant
     let customer = await prisma.customer.findFirst({

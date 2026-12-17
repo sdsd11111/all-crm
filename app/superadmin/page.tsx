@@ -12,7 +12,15 @@ import {
   Plus,
   RefreshCw,
   Users,
+  Bot,
 } from 'lucide-react'
+import {
+  CHATBOT_FILTERS,
+  getChatbotTenantStatus,
+  matchesChatbotFilter,
+  type ChatbotFilterId,
+  type TenantChatbotSummary,
+} from '@/lib/chatbot/status'
 
 interface TenantItem {
   id: string
@@ -25,6 +33,8 @@ interface TenantItem {
   ownerEmail: string | null
   primaryColor: string | null
   logoUrl?: string | null
+  evolutionInstanceName: string | null
+  chatbot: TenantChatbotSummary | null
   createdAt: string
   _count: {
     customers: number
@@ -38,6 +48,8 @@ interface StatsData {
   activeTenants: number
   moduleFidelizacionCount: number
   moduleMensajeriaCount: number
+  chatbotsConfiguredCount: number
+  chatbotsEnabledCount: number
 }
 
 export default function SuperAdminDashboard() {
@@ -46,8 +58,11 @@ export default function SuperAdminDashboard() {
     activeTenants: 0,
     moduleFidelizacionCount: 0,
     moduleMensajeriaCount: 0,
+    chatbotsConfiguredCount: 0,
+    chatbotsEnabledCount: 0,
   })
   const [tenants, setTenants] = useState<TenantItem[]>([])
+  const [chatbotFilter, setChatbotFilter] = useState<ChatbotFilterId>('all')
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
 
@@ -71,6 +86,18 @@ export default function SuperAdminDashboard() {
   useEffect(() => {
     fetchData()
   }, [])
+
+  const filteredTenants = tenants.filter((tenant) =>
+    matchesChatbotFilter(tenant.evolutionInstanceName, tenant.chatbot, chatbotFilter)
+  )
+
+  const filterCounts: Record<ChatbotFilterId, number> = {
+    all: tenants.length,
+    enabled: tenants.filter((tenant) => tenant.chatbot?.enabled).length,
+    disabled: tenants.filter((tenant) => tenant.chatbot && !tenant.chatbot.enabled).length,
+    without: tenants.filter((tenant) => !tenant.chatbot).length,
+    with: tenants.filter((tenant) => Boolean(tenant.chatbot)).length,
+  }
 
   return (
     <div className="space-y-8">
@@ -106,7 +133,7 @@ export default function SuperAdminDashboard() {
       </div>
 
       {/* KPI Stats Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
         {/* Total Gyms */}
         <div className="bg-[var(--bg-card,#05101C)] border border-[var(--border-card,rgba(0,245,212,0.15))] p-5 rounded-2xl relative overflow-hidden group hover:border-[#00F5D4]/40 transition-all">
           <div className="flex items-center justify-between">
@@ -175,7 +202,25 @@ export default function SuperAdminDashboard() {
             <span className="text-3xl font-black text-cyan-400">
               {loading ? '...' : stats.moduleMensajeriaCount}
             </span>
-            <span className="text-xs text-zinc-500 block mt-1">Bots WhatsApp activos</span>
+            <span className="text-xs text-zinc-500 block mt-1">Campañas y recordatorios</span>
+          </div>
+        </div>
+
+        {/* Module Chatbot IA */}
+        <div className="bg-[var(--bg-card,#05101C)] border border-[var(--border-card,rgba(0,245,212,0.15))] p-5 rounded-2xl relative overflow-hidden group hover:border-fuchsia-500/30 transition-all">
+          <div className="flex items-center justify-between">
+            <span className="text-xs uppercase tracking-wider font-bold text-zinc-400">
+              Chatbot IA
+            </span>
+            <div className="w-8 h-8 rounded-lg bg-fuchsia-500/10 text-fuchsia-400 flex items-center justify-center">
+              <Bot className="w-4 h-4" />
+            </div>
+          </div>
+          <div className="mt-4">
+            <span className="text-3xl font-black text-fuchsia-400">
+              {loading ? '...' : stats.chatbotsEnabledCount}
+            </span>
+            <span className="text-xs text-zinc-500 block mt-1">Empresas con bot activo</span>
           </div>
         </div>
       </div>
@@ -196,6 +241,23 @@ export default function SuperAdminDashboard() {
           </Link>
         </div>
 
+        <div className="px-5 py-3 border-b border-[var(--border-card,rgba(0,245,212,0.15))] flex flex-wrap gap-2">
+          {CHATBOT_FILTERS.map((filter) => (
+            <button
+              key={filter.id}
+              type="button"
+              onClick={() => setChatbotFilter(filter.id)}
+              className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border transition-colors ${
+                chatbotFilter === filter.id
+                  ? 'bg-[#00F5D4] text-black border-[#00F5D4]'
+                  : 'bg-black/30 text-zinc-300 border-white/10 hover:border-[#00F5D4]/40'
+              }`}
+            >
+              {filter.label} ({filterCounts[filter.id]})
+            </button>
+          ))}
+        </div>
+
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm text-zinc-400">
             <thead className="bg-black/30 text-[11px] uppercase tracking-wider text-zinc-400 border-b border-[var(--border-card,rgba(0,245,212,0.15))]">
@@ -204,6 +266,7 @@ export default function SuperAdminDashboard() {
                 <th className="px-6 py-3.5">Slug</th>
                 <th className="px-6 py-3.5">Plan</th>
                 <th className="px-6 py-3.5">Módulos</th>
+                <th className="px-6 py-3.5">Chatbot</th>
                 <th className="px-6 py-3.5">Socios</th>
                 <th className="px-6 py-3.5">Estado</th>
                 <th className="px-6 py-3.5 text-right">Acción</th>
@@ -212,18 +275,22 @@ export default function SuperAdminDashboard() {
             <tbody className="divide-y divide-zinc-800/60">
               {loading ? (
                 <tr>
-                  <td colSpan={7} className="px-6 py-12 text-center text-zinc-500">
+                  <td colSpan={8} className="px-6 py-12 text-center text-zinc-500">
                     Cargando inquilinos...
                   </td>
                 </tr>
-              ) : tenants.length === 0 ? (
+              ) : filteredTenants.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-6 py-12 text-center text-zinc-500">
-                    No hay gimnasios registrados. Crea el primero con el botón superior.
+                  <td colSpan={8} className="px-6 py-12 text-center text-zinc-500">
+                    {tenants.length === 0
+                      ? 'No hay gimnasios registrados. Crea el primero con el botón superior.'
+                      : 'No hay gimnasios con el filtro seleccionado.'}
                   </td>
                 </tr>
               ) : (
-                tenants.map((t) => (
+                filteredTenants.map((t) => {
+                  const chatbotStatus = getChatbotTenantStatus(t.evolutionInstanceName, t.chatbot)
+                  return (
                   <tr key={t.id} className="hover:bg-white/5 transition-colors">
                     <td className="px-6 py-4 font-bold text-white">
                       <div className="flex items-center gap-3">
@@ -285,6 +352,21 @@ export default function SuperAdminDashboard() {
                         )}
                       </div>
                     </td>
+                    <td className="px-6 py-4">
+                      <span
+                        title={chatbotStatus.detail}
+                        className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                          chatbotStatus.key === 'enabled'
+                            ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                            : chatbotStatus.key === 'disabled' || chatbotStatus.key === 'review'
+                              ? 'bg-amber-500/10 text-amber-300 border-amber-500/30'
+                              : 'bg-zinc-900 text-zinc-500 border-zinc-700'
+                        }`}
+                      >
+                        <Bot className="w-3 h-3" />
+                        {chatbotStatus.label}
+                      </span>
+                    </td>
                     <td className="px-6 py-4 text-xs text-zinc-300">
                       <div className="flex items-center gap-1.5">
                         <Users className="w-3.5 h-3.5 text-zinc-500" />
@@ -316,7 +398,8 @@ export default function SuperAdminDashboard() {
                       </Link>
                     </td>
                   </tr>
-                ))
+                  )
+                })
               )}
             </tbody>
           </table>

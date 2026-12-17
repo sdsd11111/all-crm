@@ -21,6 +21,7 @@ import {
   Crown,
   Download,
 } from 'lucide-react'
+import { ChatbotActivation } from '@/components/ChatbotActivation'
 
 interface BranchItem {
   id: string
@@ -619,7 +620,7 @@ export default function EditTenantPage() {
               <div>
                 <span className="text-sm font-bold text-white block">Módulo Mensajería</span>
                 <span className="text-xs text-zinc-400 block mt-1">
-                  Campañas masivas, bot IA y recordatorios de vencimiento.
+                  Campañas masivas y recordatorios de vencimiento. El chatbot IA es un módulo independiente.
                 </span>
               </div>
             </label>
@@ -695,7 +696,9 @@ export default function EditTenantPage() {
           </div>
         </div>
 
-        {/* 6. SUCURSALES / SEDES FÍSICAS */}
+        <ChatbotActivation tenantId={tenantId} />
+
+        {/* 7. SUCURSALES / SEDES FÍSICAS */}
         <div className="p-6 rounded-2xl bg-[var(--bg-card,#05101C)] border border-[var(--border-card,rgba(0,245,212,0.15))] space-y-5">
           <div className="flex items-center justify-between border-b border-white/5 pb-4">
             <div className="flex items-center gap-3">
@@ -703,7 +706,7 @@ export default function EditTenantPage() {
                 <MapPin className="w-5 h-5" />
               </div>
               <div>
-                <h3 className="text-base font-bold text-white">6. Sucursales / Sedes Físicas</h3>
+                <h3 className="text-base font-bold text-white">7. Sucursales / Sedes Físicas</h3>
                 <p className="text-xs text-zinc-400">
                   Sedes que pertenecen a esta cuenta. Cada una tiene su propio código e identificación.
                 </p>
