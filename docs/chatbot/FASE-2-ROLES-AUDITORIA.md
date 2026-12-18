@@ -25,8 +25,10 @@ deploy y sin tocar el VPS. No contiene credenciales.
 - **Módulos por usuario:** el Admin elige en `/club/usuarios` qué módulos puede
   usar cada usuario (Recepción & Caja, Podio Coaches, Billetera & Canjes). Se
   valida en el token, middleware/rutas, menú lateral y APIs del servidor; el
-  Admin conserva todos los módulos. El dashboard muestra primero “Solicitudes
-  Pendientes en Mostrador”.
+  Admin conserva todos los módulos. En la lista de `/club/usuarios` los módulos
+  son botones clicables para activar/desactivar por usuario (sin entrar a editar).
+  El dashboard muestra primero “Solicitudes Pendientes en Mostrador” y ya no
+  muestra el resumen global de monedero (ese resumen queda en Billetera).
 - Nueva tabla `StaffBranch`: asigna una o varias sedes a un usuario del panel
   (`tenantId`, `staffId`, `branchId`, único por staff+sede).
 - Nueva tabla `AuditLog`: auditoría administrativa (`tenantId`, `actorType`,

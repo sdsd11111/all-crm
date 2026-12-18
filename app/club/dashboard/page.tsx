@@ -36,11 +36,6 @@ export default function ReceptionDashboard() {
   const [tenantConfig, setTenantConfig] = useState<any>(null)
   const [selectedCustomer, setSelectedCustomer] = useState<any>(null)
   const [isDrawerOpen, setIsDrawerOpen] = useState(false)
-  const [globalStats, setGlobalStats] = useState<{ totalBalance: number; redeemed: number; totalCustomers: number }>({
-    totalBalance: 0,
-    redeemed: 0,
-    totalCustomers: 0,
-  })
   const [searchResults, setSearchResults] = useState<any[]>([])
   const [searching, setSearching] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
@@ -128,31 +123,14 @@ export default function ReceptionDashboard() {
     }
   }
 
-  const fetchGlobalStats = async () => {
-    try {
-      const res = await axios.get('/api/club/wallet/audit')
-      if (res.data) {
-        setGlobalStats({
-          totalBalance: Number(res.data.totalBalance || 0),
-          redeemed: Number(res.data.redeemed || 0),
-          totalCustomers: Array.isArray(res.data.customers) ? res.data.customers.length : 0,
-        })
-      }
-    } catch (e) {
-      console.error('Error fetching global wallet stats:', e)
-    }
-  }
-
-  // Cargar estadísticas globales, configuración del gimnasio y pagos pendientes al montar y en intervalo
+  // Cargar configuración del gimnasio y pagos pendientes al montar y en intervalo
   useEffect(() => {
-    fetchGlobalStats()
     fetchTenantConfig()
     fetchPendingPayments()
 
     // Polling continuo cada 3 segundos para detectar en tiempo real cuando llega una compra de WhatsApp
     const pollInterval = setInterval(() => {
       fetchPendingPayments()
-      fetchGlobalStats()
     }, 3000)
 
     return () => clearInterval(pollInterval)
@@ -742,33 +720,27 @@ export default function ReceptionDashboard() {
         )}
       </div>
 
-      {/* SECCIÓN RESUMEN GENERAL (Modo Dual: Global por defecto / Socio Enfocado al buscar) */}
-      <div className="space-y-3">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div>
-            <h2 className="text-xl font-black tracking-tight text-white flex items-center gap-2">
-              {selectedCustomer ? 'SOCIO EN MOSTRADOR' : 'RESUMEN GENERAL DEL CLUB'}
-            </h2>
-            <p className="text-xs text-zinc-400">
-              {selectedCustomer
-                ? `Operando sobre el socio ${selectedCustomer.name}. Puedes canjearle saldo o revisar su historial.`
-                : 'Métricas financieras en tiempo real: cashback acumulado y canjeado en todo el gimnasio.'}
-            </p>
-          </div>
-
-          {selectedCustomer && (
+      {/* Tarjeta del socio buscado en mostrador (los totales globales de monedero viven en Billetera) */}
+      {selectedCustomer && (
+        <div className="space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h2 className="text-xl font-black tracking-tight text-white flex items-center gap-2">
+                SOCIO EN MOSTRADOR
+              </h2>
+              <p className="text-xs text-zinc-400">
+                Operando sobre el socio {selectedCustomer.name}. Puedes canjearle saldo o revisar su historial.
+              </p>
+            </div>
             <button
               onClick={() => setSelectedCustomer(null)}
               className="text-xs font-bold px-3 py-1.5 rounded-xl border border-white/10 hover:bg-white/5 transition-all self-start sm:self-auto flex items-center gap-1.5"
               style={{ color: 'var(--color-primary, #00F5D4)' }}
             >
-              <span>✕</span> Volver a Métricas Globales
+              <span>✕</span> Quitar socio
             </button>
-          )}
-        </div>
+          </div>
 
-        {/* Tarjeta Visual: Si hay un socio seleccionado (o buscado), muestra sus datos y botones de canje */}
-        {selectedCustomer ? (
           <div className="rounded-3xl bg-[var(--bg-card,#05101C)] border border-[var(--border-card,rgba(0,245,212,0.2))] relative overflow-hidden p-6 sm:p-8 shadow-2xl animate-in fade-in">
             {/* Fondo fotográfico B&W con opacidad */}
             <div className="absolute inset-0 z-0 opacity-15">
@@ -874,106 +846,8 @@ export default function ReceptionDashboard() {
               </div>
             </div>
           </div>
-        ) : (
-          /* MODO POR DEFECTO: Tarjeta Táctica de Resumen General de Todo el Gimnasio */
-          <div className="rounded-3xl bg-[var(--bg-card,#05101C)] border border-[var(--border-card,rgba(0,245,212,0.2))] relative overflow-hidden p-6 sm:p-8 shadow-2xl animate-in fade-in">
-            {/* Fondo fotográfico B&W con opacidad */}
-            <div className="absolute inset-0 z-0 opacity-15">
-              <Image
-                src={action_membership_jpg}
-                alt="Background"
-                fill
-                unoptimized
-                className="object-cover"
-              />
-              <div className="absolute inset-0 bg-gradient-to-r from-[var(--bg-card,#05101C)] via-[var(--bg-card,#05101C)]/90 to-transparent" />
-            </div>
-
-            <div className="relative z-10 space-y-6">
-              {/* Header General del Gimnasio */}
-              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-                <div>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <h3 className="text-2xl sm:text-3xl font-black text-white tracking-tight">
-                      {tenantConfig?.name || theme?.tenantName || 'ALL-CRM'}
-                      {theme?.branchName ? ` · Sede ${theme.branchName}` : ''}
-                    </h3>
-                    <span className="text-xs text-zinc-400 font-mono">
-                      {theme?.branchName ? `(Monedero & Cashback Sede ${theme.branchName})` : '(Monedero & Cashback Global)'}
-                    </span>
-                  </div>
-                  <div className="mt-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-wider border"
-                    style={{
-                      backgroundColor: 'color-mix(in srgb, var(--color-primary, #00F5D4) 15%, transparent)',
-                      color: 'var(--color-primary, #00F5D4)',
-                      borderColor: 'color-mix(in srgb, var(--color-primary, #00F5D4) 30%, transparent)'
-                    }}
-                  >
-                    <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: 'var(--color-primary, #00F5D4)' }}></span>
-                    SISTEMA ACTIVO EN MOSTRADOR
-                  </div>
-                </div>
-
-                {/* Badge VIP GOLD */}
-                <div
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full border text-xs font-black backdrop-blur-md self-start"
-                  style={{
-                    color: 'var(--accent-gold, #F59E0B)',
-                    backgroundColor: 'color-mix(in srgb, var(--accent-gold, #F59E0B) 10%, black)',
-                    borderColor: 'color-mix(in srgb, var(--accent-gold, #F59E0B) 40%, transparent)'
-                  }}
-                >
-                  <Sparkles className="w-3.5 h-3.5" style={{ color: 'var(--accent-gold, #F59E0B)' }} />
-                  <span>FIDELIZACIÓN 360°</span>
-                </div>
-              </div>
-
-              {/* Saldo Grande en Monederos Circulantes Globales */}
-              <div className="space-y-1">
-                <div className="text-4xl sm:text-5xl font-black tracking-tight flex items-baseline gap-2">
-                  <span style={{ color: 'var(--color-primary, #00F5D4)' }}>
-                    ${globalStats.totalBalance.toFixed(2)}
-                  </span>
-                  <span className="text-2xl sm:text-3xl text-white font-bold font-mono">USD</span>
-                </div>
-                <span className="text-xs uppercase font-bold text-zinc-400 tracking-wider block">
-                  TOTAL EN MONEDEROS CIRCULANTES DE TODOS LOS SOCIOS
-                </span>
-              </div>
-
-              {/* Footer de la Tarjeta Global: Métricas Clave */}
-              <div className="pt-6 border-t border-white/10 grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div className="p-3.5 rounded-2xl bg-black/40 border border-white/5">
-                  <span className="text-[10px] uppercase font-bold tracking-widest text-zinc-500 block">
-                    TOTAL CANJEADO EN CAJA
-                  </span>
-                  <span className="text-lg font-black text-emerald-400">
-                    ${globalStats.redeemed.toFixed(2)} USD
-                  </span>
-                </div>
-
-                <div className="p-3.5 rounded-2xl bg-black/40 border border-white/5">
-                  <span className="text-[10px] uppercase font-bold tracking-widest text-zinc-500 block">
-                    SOCIOS CON BILLETERA
-                  </span>
-                  <span className="text-lg font-black text-white">
-                    {globalStats.totalCustomers} socios registrados
-                  </span>
-                </div>
-
-                <div className="p-3.5 rounded-2xl bg-black/40 border border-white/5 flex flex-col justify-center">
-                  <span className="text-[10px] uppercase font-bold tracking-widest text-zinc-500 block">
-                    ACCESO RÁPIDO
-                  </span>
-                  <span className="text-xs text-zinc-400">
-                    Usa el buscador para enfocar y canjear a un socio específico
-                  </span>
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
+        </div>
+      )}
 
       {/* 3 Botones de Proyección QR Estilo Táctico Visual */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">

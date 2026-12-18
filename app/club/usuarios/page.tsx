@@ -34,6 +34,10 @@ interface StaffOption {
   hasUser: boolean
 }
 
+function modulesOfUser(user: PanelUser): string[] {
+  return user.modules && user.modules.length > 0 ? user.modules : [...ALL_PANEL_MODULES]
+}
+
 export default function UsersPage() {
   const [users, setUsers] = useState<PanelUser[]>([])
   const [branches, setBranches] = useState<BranchOption[]>([])
@@ -110,7 +114,7 @@ export default function UsersPage() {
     setUsername(user.username || '')
     setPassword('')
     setBranchIds(user.branchIds || [])
-    setModules(user.modules && user.modules.length > 0 ? user.modules : [...ALL_PANEL_MODULES])
+    setModules(modulesOfUser(user))
     setMessage('')
     setError('')
   }
@@ -176,6 +180,26 @@ export default function UsersPage() {
       setError(e.response?.data?.error || 'No se pudo guardar el usuario')
     } finally {
       setSaving(false)
+    }
+  }
+
+  async function toggleUserModule(user: PanelUser, moduleKey: string) {
+    const current = modulesOfUser(user)
+    const next = current.includes(moduleKey)
+      ? current.filter((key) => key !== moduleKey)
+      : [...current, moduleKey]
+    if (next.length === 0) {
+      setError('El usuario debe tener al menos un módulo activo')
+      return
+    }
+    try {
+      setError('')
+      setMessage('')
+      await axios.put('/api/club/staff-users', { id: user.id, modules: next })
+      setMessage(`Módulos de ${user.name} actualizados.`)
+      await loadData()
+    } catch (e: any) {
+      setError(e.response?.data?.error || 'No se pudieron actualizar los módulos')
     }
   }
 
@@ -480,12 +504,31 @@ export default function UsersPage() {
                       .map((id) => branches.find((b) => b.id === id)?.name || id)
                       .join(', ') || 'Sin sedes'}
                   </p>
-                  <p className="text-[11px] text-zinc-500">
-                    Módulos:{' '}
-                    {(user.modules && user.modules.length > 0 ? user.modules : [...ALL_PANEL_MODULES])
-                      .map((key) => PANEL_MODULES.find((m) => m.key === key)?.label || key)
-                      .join(', ') || 'Sin módulos'}
-                  </p>
+                  <div className="pt-1">
+                    <span className="text-[10px] uppercase tracking-wider text-zinc-500 font-bold block mb-1">
+                      Módulos (clic para activar/desactivar)
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {PANEL_MODULES.map((mod) => {
+                        const active = modulesOfUser(user).includes(mod.key)
+                        return (
+                          <button
+                            key={mod.key}
+                            type="button"
+                            onClick={() => toggleUserModule(user, mod.key)}
+                            title={active ? `Desactivar ${mod.label}` : `Activar ${mod.label}`}
+                            className={`px-2.5 py-1 rounded-lg border text-[10px] font-bold transition-all ${
+                              active
+                                ? 'bg-[var(--color-primary,#00F5D4)]/15 border-[var(--color-primary,#00F5D4)] text-white'
+                                : 'bg-black border-white/10 text-zinc-500 hover:text-zinc-300 hover:border-white/30'
+                            }`}
+                          >
+                            {active ? '✓ ' : ''}{mod.label}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
                   <button
