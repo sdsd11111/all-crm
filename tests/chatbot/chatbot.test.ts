@@ -34,10 +34,26 @@ import {
 } from '../../lib/chatbot/tools'
 
 const branches = [
-  { id: 'b-centro', name: 'Centro', code: 'CENTRO', isMain: true, isActive: true },
-  { id: 'b-sur', name: 'Sur', code: 'SUR', isMain: false, isActive: true },
-  { id: 'b-jag', name: 'Jaguares', code: 'JAGUARES', isMain: false, isActive: true },
-  { id: 'b-off', name: 'Inactiva', code: 'OFF', isMain: false, isActive: false },
+  {
+    id: 'b-centro',
+    name: 'Centro',
+    code: 'CENTRO',
+    isMain: true,
+    isActive: true,
+    address: 'Av. Orillas del Zamora y Segundo Puertas Moreno, Loja',
+    phone: '+593 98 523 4389',
+  },
+  {
+    id: 'b-sur',
+    name: 'Sur',
+    code: 'SUR',
+    isMain: false,
+    isActive: true,
+    address: 'Av. Pío Jaramillo Alvarado y Av. Reinaldo Espinosa, Loja',
+    phone: null,
+  },
+  { id: 'b-jag', name: 'Jaguares', code: 'JAGUARES', isMain: false, isActive: true, address: null, phone: null },
+  { id: 'b-off', name: 'Inactiva', code: 'OFF', isMain: false, isActive: false, address: null, phone: null },
 ]
 
 const plans = [
@@ -462,6 +478,7 @@ test('herramientas registradas: catálogo de tools sin datos de tenant en argume
   assert.deepEqual(BOT_TOOL_NAMES, [
     'consultar_planes',
     'consultar_horarios',
+    'consultar_sedes',
     'consultar_promociones',
     'consultar_membresia',
     'consultar_saldo',
@@ -469,7 +486,7 @@ test('herramientas registradas: catálogo de tools sin datos de tenant en argume
     'derivar_privacidad',
     'derivar_humano',
   ])
-  assert.equal(BOT_TOOL_DEFINITIONS.length, 8)
+  assert.equal(BOT_TOOL_DEFINITIONS.length, 9)
   assert.equal(BOT_TOOL_NAMES.includes('reiniciar_conversacion'), false)
   for (const definition of BOT_TOOL_DEFINITIONS) {
     assert.equal(definition.type, 'function')
@@ -552,6 +569,30 @@ test('consultar_horarios: excepción por fecha antes del horario semanal', () =>
   )
   const badDate = executeBotTool('consultar_horarios', { sede: 'Centro', fecha: '2026-02-31' }, toolContext)
   assert.equal(badDate.ok, false)
+})
+
+test('consultar_sedes: dirección y teléfono oficiales por sede, sin precios ni horarios', () => {
+  const centro = executeBotTool('consultar_sedes', { sede: 'Centro' }, toolContext)
+  assert.equal(centro.ok, true)
+  const centroData = centro.modelResult as {
+    sedes: Array<{ nombre: string; direccion: string | null; telefono: string | null }>
+    nota: string
+  }
+  assert.equal(centroData.sedes.length, 1)
+  assert.equal(centroData.sedes[0].direccion, 'Av. Orillas del Zamora y Segundo Puertas Moreno, Loja')
+  assert.equal(centroData.sedes[0].telefono, '+593 98 523 4389')
+  assert.match(centro.publicSummary ?? '', /Dirección:/)
+  assert.doesNotMatch(centro.publicSummary ?? '', /\$30/)
+
+  const suro = executeBotTool('consultar_sedes', { sede: 'Sur' }, toolContext)
+  assert.match(suro.publicSummary ?? '', /Av\. Pío Jaramillo/)
+  assert.doesNotMatch(suro.publicSummary ?? '', /Teléfono:/)
+
+  const jag = executeBotTool('consultar_sedes', { sede: 'Jaguares' }, toolContext)
+  assert.match(jag.publicSummary ?? '', /Sin dirección ni teléfono publicados/)
+
+  const all = executeBotTool('consultar_sedes', {}, toolContext)
+  assert.equal((all.modelResult as { sedes: unknown[] }).sedes.length, 3)
 })
 
 test('consultar_promociones: solo activas y vigentes en America/Guayaquil', () => {
@@ -738,7 +779,7 @@ test('IA con herramientas: loop de tool calling, respuesta sensible directa y pr
     assert.equal(result.handoff, false)
     assert.equal(requests.length, 2)
     assert.match(requests[0].url, /^https:\/\/api\.groq\.com\/openai\/v1\/chat\/completions$/)
-    assert.equal((requests[0].body.tools as unknown[]).length, 8)
+    assert.equal((requests[0].body.tools as unknown[]).length, 9)
     assert.equal(requests[0].body.response_format, undefined)
 
     const firstPayload = JSON.stringify(requests[0].body)
@@ -886,7 +927,7 @@ test('IA con herramientas: loop de tool calling, respuesta sensible directa y pr
     const result = await generateBotReply(makeAiContext({ message: 'hola' }), fakeFetch)
     assert.match(requestedUrl, /^https:\/\/api\.deepseek\.com\/chat\/completions$/)
     assert.equal(requestBody.model, 'deepseek-chat')
-    assert.equal((requestBody.tools as unknown[]).length, 8)
+    assert.equal((requestBody.tools as unknown[]).length, 9)
     assert.equal(result.reply, 'Hola desde DeepSeek')
     assert.equal(result.handoff, false)
   } finally {

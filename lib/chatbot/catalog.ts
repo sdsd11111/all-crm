@@ -13,6 +13,8 @@ export type BranchSource = {
   code: string
   isMain: boolean
   isActive: boolean
+  address?: string | null
+  phone?: string | null
 }
 
 export type OfficialPlan = {
@@ -27,6 +29,8 @@ export type OfficialBranchCatalog = {
   name: string
   code: string
   isMain: boolean
+  address: string | null
+  phone: string | null
   plans: OfficialPlan[]
 }
 
@@ -86,6 +90,8 @@ export function buildOfficialCatalog(
         name: branch.name,
         code: branch.code,
         isMain: branch.isMain,
+        address: branch.address?.trim() || null,
+        phone: branch.phone?.trim() || null,
         plans: branchPlans,
       }
     }),

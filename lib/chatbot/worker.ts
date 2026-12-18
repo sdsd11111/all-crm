@@ -95,7 +95,7 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
     prisma.branch.findMany({
       where: { tenantId: batch.tenantId, isActive: true },
       orderBy: [{ isMain: 'desc' }, { createdAt: 'asc' }],
-      select: { id: true, name: true, code: true, isMain: true, isActive: true },
+      select: { id: true, name: true, code: true, isMain: true, isActive: true, address: true, phone: true },
     }),
     prisma.membershipPlan.findMany({
       where: { tenantId: batch.tenantId, isActive: true },

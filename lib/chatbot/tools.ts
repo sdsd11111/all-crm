@@ -81,6 +81,20 @@ export const BOT_TOOL_DEFINITIONS: BotToolDefinition[] = [
   {
     type: 'function',
     function: {
+      name: 'consultar_sedes',
+      description: 'Consulta las sedes oficiales, su dirección y teléfono publicado. No incluye precios ni horarios.',
+      parameters: {
+        type: 'object',
+        properties: {
+          sede: { type: ['string', 'null'], description: 'Nombre, código o id de la sede. Opcional para listar todas.' },
+        },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'consultar_promociones',
       description: 'Consulta promociones informativas activas y vigentes por sede. No modifican precios oficiales.',
       parameters: {
@@ -401,6 +415,44 @@ function consultarHorarios(context: BotToolContext, args: Record<string, unknown
   }
 }
 
+function consultarSedes(context: BotToolContext, args: Record<string, unknown>): ToolExecutionResult {
+  const sede = readOptionalString(args, 'sede')
+  let branches: OfficialBranchCatalog[]
+  if (sede) {
+    const resolved = resolveBranch(context.catalog, sede)
+    if ('error' in resolved) {
+      return {
+        ok: false,
+        modelResult: { ok: false, error: resolved.error, sedes: resolved.sedes },
+        publicSummary: resolved.error,
+      }
+    }
+    branches = [resolved.branch]
+  } else {
+    branches = context.catalog.branches
+  }
+
+  const sedes = branches.map((branch) => ({
+    nombre: branch.name,
+    direccion: branch.address,
+    telefono: branch.phone,
+    esPrincipal: branch.isMain,
+  }))
+  const lines = branches.map((branch) => {
+    const parts = [`• ${branch.name}${branch.isMain ? ' (principal)' : ''}`]
+    if (branch.address) parts.push(`  Dirección: ${branch.address}`)
+    if (branch.phone) parts.push(`  Teléfono: ${branch.phone}`)
+    if (!branch.address && !branch.phone) parts.push('  Sin dirección ni teléfono publicados en el sistema.')
+    return parts.join('\n')
+  })
+  const card = 'Para precios consulta los planes oficiales y para horarios consulta los horarios de la sede.'
+  return {
+    ok: true,
+    modelResult: { ok: true, sedes, nota: card },
+    publicSummary: `Sedes oficiales:\n${lines.join('\n')}\n${card}`,
+  }
+}
+
 function consultarPromociones(context: BotToolContext, args: Record<string, unknown>): ToolExecutionResult {
   const sede = readOptionalString(args, 'sede')
   const today = todayInGuayaquil(context.now)
@@ -521,6 +573,8 @@ export function executeBotTool(
         return consultarPlanes(context, args)
       case 'consultar_horarios':
         return consultarHorarios(context, args)
+      case 'consultar_sedes':
+        return consultarSedes(context, args)
       case 'consultar_promociones':
         return consultarPromociones(context, args)
       case 'consultar_membresia':
