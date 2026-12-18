@@ -26,6 +26,7 @@ import axios from 'axios'
 import { QRCodeSVG } from 'qrcode.react'
 import { action_membership_jpg, action_bar_jpg, action_coach_jpg } from '@/lib/brandingImages'
 import { useTheme } from '@/components/ThemeProvider'
+import { isCouplePlanName } from '@/lib/couple-plan'
 
 export default function ReceptionDashboard() {
   const theme = useTheme()
@@ -82,6 +83,13 @@ export default function ReceptionDashboard() {
   const [referralQuery, setReferralQuery] = useState('')
   const [referralResults, setReferralResults] = useState<any[]>([])
   const [referralSearching, setReferralSearching] = useState(false)
+
+  // Pareja (segundo socio) en aprobación de plan pareja
+  const [partnerSelected, setPartnerSelected] = useState<Record<string, any>>({})
+  const [partnerSearchPaymentId, setPartnerSearchPaymentId] = useState<string | null>(null)
+  const [partnerQuery, setPartnerQuery] = useState('')
+  const [partnerResults, setPartnerResults] = useState<any[]>([])
+  const [partnerSearching, setPartnerSearching] = useState(false)
 
   // Sondeo automático del estado del QR proyectado (cambia automáticamente cuando el socio lo consume)
   useEffect(() => {
@@ -191,6 +199,25 @@ export default function ReceptionDashboard() {
     return () => clearTimeout(delay)
   }, [referralQuery, referralSearchPaymentId])
 
+  useEffect(() => {
+    if (!partnerSearchPaymentId) {
+      setPartnerResults([])
+      return
+    }
+    const delay = setTimeout(async () => {
+      try {
+        setPartnerSearching(true)
+        const res = await axios.get(`/api/club/customers/search?q=${encodeURIComponent(partnerQuery)}`)
+        setPartnerResults(res.data.customers || [])
+      } catch (e) {
+        console.error('Error buscando pareja:', e)
+      } finally {
+        setPartnerSearching(false)
+      }
+    }, 250)
+    return () => clearTimeout(delay)
+  }, [partnerQuery, partnerSearchPaymentId])
+
   const handleApprove = async (id: string, type: string, currentAmount: number) => {
     // Para compras en Tienda/Barra, mostrar modal con producto + monto + cashback
     if (type === 'RETAIL') {
@@ -206,17 +233,32 @@ export default function ReceptionDashboard() {
       return
     }
 
+    const paymentItem = payments.find((p) => p.id === id)
+    if (isCouplePlanName(paymentItem?.description) && !partnerSelected[id]) {
+      alert('Este plan de pareja requiere seleccionar a la pareja (segundo socio) antes de aprobar.')
+      setPartnerSearchPaymentId(id)
+      setPartnerQuery('')
+      return
+    }
+
     try {
       setLoading(true)
       const referrerCustomerId = referralSelected[id]?.id || null
+      const partnerCustomerId = partnerSelected[id]?.id || null
       await axios.post('/api/club/payments', {
         paymentId: id,
         action: 'APPROVE',
         finalAmount: currentAmount,
         referrerCustomerId,
+        partnerCustomerId,
       })
-      // Limpiar selección de referido para este pago
+      // Limpiar selección de referido y pareja para este pago
       setReferralSelected(prev => {
+        const next = { ...prev }
+        delete next[id]
+        return next
+      })
+      setPartnerSelected(prev => {
         const next = { ...prev }
         delete next[id]
         return next
@@ -425,6 +467,10 @@ export default function ReceptionDashboard() {
   }
 
   const tenantName = tenantConfig?.name || theme?.tenantName || 'ALL-CRM'
+  const partnerSearchPayment = partnerSearchPaymentId
+    ? payments.find((p) => p.id === partnerSearchPaymentId)
+    : null
+  const partnerPayerId = partnerSearchPayment?.customer?.id || null
 
   return (
     <div className="p-8 max-w-7xl mx-auto space-y-8 relative">
@@ -916,6 +962,51 @@ export default function ReceptionDashboard() {
                         +${Number(item.cashbackAmt).toFixed(2)} USD Cashback ({Number(item.cashbackPct)}%)
                       </span>
                     </div>
+
+                    {/* Plan pareja: seleccionar segundo socio */}
+                    {item.type === 'MEMBERSHIP' && isCouplePlanName(item.description) && (
+                      <div className="mt-2 flex items-center gap-2">
+                        {partnerSelected[item.id] ? (
+                          <div
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold border"
+                            style={{
+                              backgroundColor: 'color-mix(in srgb, var(--color-primary, #00F5D4) 12%, transparent)',
+                              borderColor: 'color-mix(in srgb, var(--color-primary, #00F5D4) 30%, transparent)',
+                              color: 'var(--color-primary, #00F5D4)',
+                            }}
+                          >
+                            <UserCheck className="w-3.5 h-3.5" />
+                            <span>Pareja: {partnerSelected[item.id].name} (+{partnerSelected[item.id].phone?.slice(-4)})</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPartnerSelected(prev => {
+                                  const next = { ...prev }
+                                  delete next[item.id]
+                                  return next
+                                })
+                              }}
+                              className="ml-1 text-zinc-400 hover:text-white"
+                              title="Quitar pareja"
+                            >
+                              ×
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPartnerSearchPaymentId(item.id)
+                              setPartnerQuery('')
+                            }}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-zinc-900 border border-white/10 text-zinc-400 hover:text-[var(--color-primary,#00F5D4)] hover:border-[var(--color-primary,#00F5D4)]/30 transition-all"
+                          >
+                            <UserPlus className="w-3 h-3" />
+                            <span>Buscar pareja (segundo socio)</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
 
                     {/* Selector de Referido para Membresías */}
                     {item.type === 'MEMBERSHIP' && (
@@ -1571,6 +1662,114 @@ export default function ReceptionDashboard() {
               <button
                 type="button"
                 onClick={() => setReferralSearchPaymentId(null)}
+                className="px-4 py-2 rounded-xl bg-zinc-900 text-zinc-300 text-xs font-bold hover:text-white"
+              >
+                Cerrar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Modal Selector de Pareja (segundo socio) para plan pareja */}
+      {partnerSearchPaymentId && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200">
+          <div
+            className="w-full max-w-md rounded-3xl border p-6 space-y-4 relative shadow-2xl"
+            style={{
+              backgroundColor: 'var(--bg-card, #05101C)',
+              borderColor: 'var(--border-card, rgba(0,245,212,0.2))',
+            }}
+          >
+            <div className="flex items-center justify-between border-b border-white/10 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div
+                  className="w-9 h-9 rounded-xl flex items-center justify-center"
+                  style={{
+                    backgroundColor: 'color-mix(in srgb, var(--color-primary, #00F5D4) 15%, transparent)',
+                    color: 'var(--color-primary, #00F5D4)',
+                  }}
+                >
+                  <UserCheck className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-black text-white">Pareja del plan</h3>
+                  <p className="text-xs text-zinc-400">Busca al segundo socio; se activará la membresía para ambos</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPartnerSearchPaymentId(null)}
+                className="p-1.5 rounded-lg bg-zinc-900 text-zinc-400 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="relative">
+              <Search className="w-4 h-4 text-zinc-500 absolute left-3.5 top-3.5" />
+              <input
+                type="text"
+                autoFocus
+                placeholder="Buscar pareja por nombre o celular..."
+                value={partnerQuery}
+                onChange={(e) => setPartnerQuery(e.target.value)}
+                className="w-full pl-10 pr-4 py-2.5 bg-zinc-900 border border-white/10 rounded-xl text-xs text-white placeholder-zinc-500 focus:outline-none"
+              />
+            </div>
+
+            <div className="max-h-60 overflow-y-auto space-y-1.5 divide-y divide-white/5">
+              {partnerSearching ? (
+                <div className="py-6 text-center text-xs text-zinc-500">Buscando socios...</div>
+              ) : partnerResults.filter((c) => c.id !== partnerPayerId).length === 0 ? (
+                <div className="py-6 text-center text-xs text-zinc-500">
+                  {partnerQuery ? 'No se encontraron socios con ese término.' : 'Escribe para buscar al segundo socio...'}
+                </div>
+              ) : (
+                partnerResults
+                  .filter((c) => c.id !== partnerPayerId)
+                  .map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => {
+                        setPartnerSelected(prev => ({
+                          ...prev,
+                          [partnerSearchPaymentId]: c,
+                        }))
+                        setPartnerSearchPaymentId(null)
+                      }}
+                      className="w-full p-2.5 rounded-xl flex items-center justify-between hover:bg-white/5 transition-all text-left"
+                    >
+                      <div className="flex items-center gap-3">
+                        <div
+                          className="w-8 h-8 rounded-full bg-zinc-900 flex items-center justify-center font-bold text-xs border"
+                          style={{
+                            color: 'var(--color-primary, #00F5D4)',
+                            borderColor: 'color-mix(in srgb, var(--color-primary, #00F5D4) 30%, transparent)',
+                          }}
+                        >
+                          {c.name.charAt(0)}
+                        </div>
+                        <div>
+                          <span className="font-bold text-white text-xs block">{c.name}</span>
+                          <span className="text-[10px] text-zinc-400 font-mono">+{c.phone}</span>
+                        </div>
+                      </div>
+                      <div className="text-right">
+                        <span className="text-xs font-black" style={{ color: 'var(--color-primary, #00F5D4)' }}>
+                          ${c.balance.toFixed(2)} USD
+                        </span>
+                        <span className="block text-[9px] text-zinc-500">Saldo actual</span>
+                      </div>
+                    </button>
+                  ))
+              )}
+            </div>
+
+            <div className="pt-2 border-t border-white/10 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setPartnerSearchPaymentId(null)}
                 className="px-4 py-2 rounded-xl bg-zinc-900 text-zinc-300 text-xs font-bold hover:text-white"
               >
                 Cerrar

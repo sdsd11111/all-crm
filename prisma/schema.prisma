@@ -174,6 +174,8 @@ model Customer {
   phone            String       // WhatsApp del socio
   membershipActive Boolean      @default(false)
   membershipExpiry DateTime?
+  isLead           Boolean      @default(false)
+  leadSource       String?      @db.VarChar(50)
   createdAt        DateTime     @default(now())
   updatedAt        DateTime     @updatedAt
 
@@ -230,6 +232,7 @@ model Payment {
   tenantId    String
   branchId    String?   // Sucursal donde se generó el cobro
   customerId  String
+  partnerCustomerId String? // Segundo socio del plan pareja (si aplica)
   type        String    // MEMBERSHIP | RETAIL
   amount      Decimal   @db.Decimal(10, 2)
   cashbackPct Decimal   @db.Decimal(5, 2)
@@ -247,6 +250,7 @@ model Payment {
   @@index([tenantId])
   @@index([branchId])
   @@index([customerId])
+  @@index([partnerCustomerId])
 }
 
 model Evaluation {

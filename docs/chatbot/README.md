@@ -62,7 +62,8 @@ Rama local: `main`. Los cambios de IA con herramientas están en local, sin push
 - Imágenes, estadísticas y módulo de privacidad M3–M5 (frente Landing).
 - Promociones oficiales con modelo propio en ALLCRM.
 - Audio habilitado en demo (falta proveedor STT con facturación activa).
-- Fase 2 implementada en local (roles Admin/Manager, sedes, permisos en servidor, auditoría y monitor): falta aplicar SQL local, probar con base local y deploy autorizado.
+- Fase 2 implementada en local (roles Admin/Manager, sedes, permisos en servidor, auditoría y monitor): falta probar flujo completo en local y deploy autorizado.
+- Club (local): plan pareja con búsqueda de segundo socio al aprobar (activa y notifica a ambos, guarda `Payment.partnerCustomerId`, sin cambiar cashback) y pase de amigo/Gymbro que guarda al amigo como lead (`Customer.isLead/leadSource = GYMBRO`, wallet $0.00) para que el chatbot lo reconozca. Ver `CLUB-PAREJA-LEAD-GYMBRO.md`.
 - Pagos en línea (Fase 3) y referidos/cashback/pareja (Fase 4); requieren decisiones aprobadas.
 - Push/deploy de los cambios locales pendientes (requiere autorización del propietario).
 - Migraciones Prisma formales; los SQL del chatbot siguen siendo manuales y aditivos.

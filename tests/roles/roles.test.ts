@@ -25,6 +25,7 @@ import {
   normalizeUsernameInput,
 } from '../../lib/user-credentials'
 import { groupStaffOptions } from '../../lib/staff-grouping'
+import { isCouplePlanName } from '../../lib/couple-plan'
 
 const branches = [
   { id: 'b-centro', name: 'Centro' },
@@ -219,6 +220,15 @@ test('personal repetido por sede se agrupa como una persona con varias sedes', (
   const sofia = grouped.find((g) => g.key === 'sofia caicedo')
   assert.ok(sofia)
   assert.equal(sofia!.hasUser, true)
+})
+
+test('deteccion de plan pareja por nombre oficial', () => {
+  assert.equal(isCouplePlanName('Plan de pareja'), true)
+  assert.equal(isCouplePlanName('PLAN PAREJA'), true)
+  assert.equal(isCouplePlanName('Plan de Parejas'), true)
+  assert.equal(isCouplePlanName('Mensualidad Estándar'), false)
+  assert.equal(isCouplePlanName('Plan Amigos 2 personas'), false)
+  assert.equal(isCouplePlanName(null), false)
 })
 
 test('personal con apellido extra en otra sede se agrupa como la misma persona', () => {

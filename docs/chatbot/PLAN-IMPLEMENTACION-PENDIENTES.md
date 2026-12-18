@@ -141,6 +141,14 @@ enlace/monto inventado; Payment/cashback/Club sin duplicados; todo auditable.
 
 ### Fase 4 · Referidos, cashback, plan pareja y Gymbro/stickers
 
+**Estado 2026-12-18 (parcial, local):** se implementó el flujo de **plan pareja**
+(aprobación con búsqueda del segundo socio, activación y notificación a ambos,
+`Payment.partnerCustomerId`) y el registro del amigo de **pase Gymbro como lead**
+en `Customer` (`isLead`, `leadSource='GYMBRO'`, wallet $0) para que el chatbot lo
+reconozca; ver `CLUB-PAREJA-LEAD-GYMBRO.md`. Cashback existente y stickers/pases
+por plan siguen pendientes de reglas oficiales aprobadas. Imágenes del chatbot
+quedan ignoradas por ahora (audio apagado sin costo).
+
 Objetivo: implementar fidelización ampliada según reglas oficiales.
 **No iniciar código de reglas hasta matriz aprobada por administración.**
 

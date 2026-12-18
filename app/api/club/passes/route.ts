@@ -156,22 +156,62 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Este pase está vencido' }, { status: 400 })
     }
 
+    const cleanPhone = redeemedByPhone ? String(redeemedByPhone).replace(/\D/g, '') : ''
+    const friendName = redeemedByName.trim()
+
     const updatedPass = await prisma.friendPass.update({
       where: { id: passId },
       data: {
         status: 'REDEEMED',
-        redeemedByName: redeemedByName.trim(),
-        redeemedByPhone: redeemedByPhone ? redeemedByPhone.replace(/\D/g, '') : null,
+        redeemedByName: friendName,
+        redeemedByPhone: cleanPhone || null,
         redeemedAt: new Date(),
       },
     })
 
-    if (redeemedByPhone && tenant.evolutionInstanceName) {
-      const cleanPhone = redeemedByPhone.replace(/\D/g, '')
+    // Guardar/actualizar al amigo como lead en la base de clientes para que el chatbot lo reconozca.
+    let leadCustomer: any = null
+    if (cleanPhone) {
+      const existingCustomer = await prisma.customer.findFirst({
+        where: { tenantId, phone: cleanPhone },
+      })
+      if (existingCustomer) {
+        if (!existingCustomer.membershipActive) {
+          leadCustomer = await prisma.customer.update({
+            where: { id: existingCustomer.id },
+            data: {
+              isLead: true,
+              leadSource: existingCustomer.leadSource || 'GYMBRO',
+            },
+          })
+        } else {
+          leadCustomer = existingCustomer
+        }
+      } else {
+        leadCustomer = await prisma.$transaction(async (tx) => {
+          const created = await tx.customer.create({
+            data: {
+              tenantId,
+              name: friendName,
+              phone: cleanPhone,
+              membershipActive: false,
+              isLead: true,
+              leadSource: 'GYMBRO',
+            },
+          })
+          await tx.wallet.create({
+            data: { tenantId, customerId: created.id, balance: 0 },
+          })
+          return created
+        })
+      }
+    }
+
+    if (cleanPhone && tenant.evolutionInstanceName) {
       try {
         await sendWhatsAppMessage(
           cleanPhone,
-          `✨ *¡BIENVENIDO A ${tenant.name.toUpperCase()}!*\n\nHola *${redeemedByName.trim()}*! 👋\n\nTu *Pase de Cortesía de 1 Día* ha sido canjeado exitosamente en recepción por invitación de *${pass.sponsor.name}*.\n\nDisfruta tu entrenamiento al máximo hoy. 💪🔥`,
+          `✨ *¡BIENVENIDO A ${tenant.name.toUpperCase()}!*\n\nHola *${friendName}*! 👋\n\nTu *Pase de Cortesía de 1 Día* ha sido canjeado exitosamente en recepción por invitación de *${pass.sponsor.name}*.\n\nDisfruta tu entrenamiento al máximo hoy. 💪🔥`,
           tenant.evolutionInstanceName
         )
       } catch (err) {
@@ -186,13 +226,16 @@ export async function POST(req: Request) {
       action: 'FRIEND_PASS_REDEEM',
       entityType: 'FriendPass',
       entityId: pass.id,
-      metadata: { sponsorId: pass.sponsorId },
+      metadata: { sponsorId: pass.sponsorId, leadCustomerId: leadCustomer?.id ?? null },
     })
 
     return NextResponse.json({
       success: true,
       pass: updatedPass,
-      message: 'Pase canjeado con éxito. Acceso concedido al amigo.',
+      leadSaved: Boolean(leadCustomer),
+      message: leadCustomer
+        ? 'Pase canjeado con éxito. Acceso concedido y amigo registrado como lead.'
+        : 'Pase canjeado con éxito. Acceso concedido al amigo.',
     })
   } catch (error: any) {
     const status = error?.status || 500

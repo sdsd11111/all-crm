@@ -4,6 +4,7 @@ import { sendWhatsAppMessage } from '@/lib/evolution'
 import { getTenantFromRequest } from '@/lib/getTenant'
 import { canAccessBranch, normalizeGymRole } from '@/lib/permissions'
 import { recordAudit } from '@/lib/audit'
+import { isCouplePlanName } from '@/lib/couple-plan'
 
 // GET: Lista pagos pendientes en caja para el tenant autenticado y la sucursal activa
 export async function GET(req: Request) {
@@ -38,7 +39,15 @@ export async function POST(req: Request) {
     if (!normalizeGymRole(role)) {
       return NextResponse.json({ error: 'Rol sin acceso' }, { status: 403 })
     }
-    const { paymentId, action, finalAmount, cashbackAmt: incomingCashbackAmt, productDescription, referrerCustomerId } = await req.json()
+    const {
+      paymentId,
+      action,
+      finalAmount,
+      cashbackAmt: incomingCashbackAmt,
+      productDescription,
+      referrerCustomerId,
+      partnerCustomerId,
+    } = await req.json()
     // action: 'APPROVE' | 'REJECT'
     // finalAmount: opcional, para cuando recepción edita el monto de retail
     // cashbackAmt: opcional, monto exacto de cashback en dólares asignado en caja
@@ -106,6 +115,28 @@ export async function POST(req: Request) {
       })
     }
 
+    // Plan pareja: exige seleccionar a la pareja (segundo socio) y activa a ambos.
+    const isCouplePayment = payment.type === 'MEMBERSHIP' && isCouplePlanName(payment.description)
+    let partnerCustomer: any = null
+    if (isCouplePayment) {
+      if (!partnerCustomerId) {
+        return NextResponse.json(
+          { error: 'Este plan de pareja requiere seleccionar a la pareja (segundo socio) antes de aprobar.' },
+          { status: 400 }
+        )
+      }
+      if (partnerCustomerId === payment.customerId) {
+        return NextResponse.json({ error: 'La pareja no puede ser el mismo socio.' }, { status: 400 })
+      }
+      partnerCustomer = await prisma.customer.findFirst({
+        where: { id: partnerCustomerId, tenantId },
+        include: { wallets: true },
+      })
+      if (!partnerCustomer) {
+        return NextResponse.json({ error: 'La pareja seleccionada no pertenece a este gimnasio.' }, { status: 404 })
+      }
+    }
+
     const result = await prisma.$transaction(async (tx) => {
       // 1. Actualizar pago como aprobado con monto definitivo y descripción del producto
       const descFinal = productDescription
@@ -119,12 +150,14 @@ export async function POST(req: Request) {
           amount,
           cashbackAmt,
           description: descFinal,
+          partnerCustomerId: partnerCustomer?.id ?? null,
         },
       })
 
       // 1.1 Si es MENSUALIDAD, calcular vigencia de membresía y vigencia del cashback
       let planDurationDays = 30
       let finalMembershipExpiry: Date | null = null
+      let partnerMembershipExpiry: Date | null = null
       let finalCashbackDeadline: Date | null = null
 
       if (payment.type === 'MEMBERSHIP') {
@@ -155,8 +188,32 @@ export async function POST(req: Request) {
           data: {
             membershipActive: true,
             membershipExpiry: finalMembershipExpiry,
+            isLead: false,
           },
         })
+
+        if (partnerCustomer) {
+          const currentPartner = await tx.customer.findUnique({
+            where: { id: partnerCustomer.id },
+            select: { membershipExpiry: true },
+          })
+          const partnerExisting = currentPartner?.membershipExpiry
+            ? new Date(currentPartner.membershipExpiry)
+            : null
+          partnerMembershipExpiry =
+            partnerExisting && partnerExisting > finalMembershipExpiry
+              ? partnerExisting
+              : finalMembershipExpiry
+
+          await tx.customer.update({
+            where: { id: partnerCustomer.id },
+            data: {
+              membershipActive: true,
+              membershipExpiry: partnerMembershipExpiry,
+              isLead: false,
+            },
+          })
+        }
       }
 
       // 2. Obtener o crear Wallet del socio que paga
@@ -260,6 +317,7 @@ export async function POST(req: Request) {
         referrerNewBalance,
         actualPayerCashback,
         finalMembershipExpiry,
+        partnerMembershipExpiry,
         finalCashbackDeadline,
         planDurationDays,
       }
@@ -308,11 +366,30 @@ export async function POST(req: Request) {
         `• Vigencia de tu Cashback: *${cbDateStr}* _(Incluye 30 días de gracia después de que finalice tu mensualidad)_`
     }
 
+    const coupleLine = partnerCustomer
+      ? `\n💑 Plan Pareja junto a: *${partnerCustomer.name}*`
+      : ''
+
     await sendWhatsAppMessage(
       payment.customer.phone,
-      `✅ *¡Pago Aprobado en Caja!*\n\n🏋️ *${payment.tenant.name}*\n\n💵 ${tipo.charAt(0).toUpperCase() + tipo.slice(1)}: *$${amount.toFixed(2)} USD*${prodLine}${payerCashbackLine}\n💰 Saldo total en Monedero: *$${result.newBalance.toFixed(2)} USD*${membershipDetails}${passesSection}\n\n¡Gracias por entrenar con nosotros! 💪🔥`,
+      `✅ *¡Pago Aprobado en Caja!*\n\n🏋️ *${payment.tenant.name}*\n\n💵 ${tipo.charAt(0).toUpperCase() + tipo.slice(1)}: *$${amount.toFixed(2)} USD*${prodLine}${coupleLine}${payerCashbackLine}\n💰 Saldo total en Monedero: *$${result.newBalance.toFixed(2)} USD*${membershipDetails}${passesSection}\n\n¡Gracias por entrenar con nosotros! 💪🔥`,
       instanceName
     )
+
+    // WhatsApp a la pareja (segundo socio) si es plan pareja
+    if (partnerCustomer && result.finalMembershipExpiry) {
+      const partnerExpiry = result.partnerMembershipExpiry || result.finalMembershipExpiry
+      const partnerExpiryStr = partnerExpiry.toLocaleDateString('es-EC', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+      })
+      await sendWhatsAppMessage(
+        partnerCustomer.phone,
+        `💑 *¡Plan Pareja Activado!*\n\n🏋️ *${payment.tenant.name}*\n\nTu membresía fue activada junto con *${payment.customer.name}*.\n📅 Vigente hasta: *${partnerExpiryStr}*\n\nCualquier duda, consulta en recepción. 💪`,
+        instanceName
+      )
+    }
 
     // WhatsApp al socio referente si aplica
     if (referrerCustomer && result.referrerBonusAmt > 0) {
@@ -335,6 +412,8 @@ export async function POST(req: Request) {
         amount,
         cashbackAmt,
         hasReferrer: Boolean(referrerCustomer),
+        isCouplePlan: isCouplePayment,
+        partnerCustomerId: partnerCustomer?.id ?? null,
       },
     })
 
