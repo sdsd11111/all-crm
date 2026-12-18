@@ -48,6 +48,10 @@ export default function ClubSidebar({ onCloseMobile, isMobileDrawer = false }: C
   });
 
   useEffect(() => {
+    if (!isAdmin) {
+      setWaConnected(null);
+      return;
+    }
     async function checkWaStatus() {
       try {
         const res = await fetch("/api/whatsapp/status");
@@ -64,7 +68,7 @@ export default function ClubSidebar({ onCloseMobile, isMobileDrawer = false }: C
     checkWaStatus();
     const interval = setInterval(checkWaStatus, 15000);
     return () => clearInterval(interval);
-  }, []);
+  }, [isAdmin]);
 
   const handleLogout = async () => {
     try {
@@ -141,34 +145,36 @@ export default function ClubSidebar({ onCloseMobile, isMobileDrawer = false }: C
             </span>
           </div>
         )}
-        {/* Status WhatsApp Dinámico */}
-        <div className="p-3 rounded-xl bg-[var(--bg-card,#05101C)] border border-[var(--border-card,rgba(0,245,212,0.15))] text-xs">
-          <div className="flex items-center justify-between mb-1">
-            <span className="text-zinc-400">Canal WhatsApp</span>
-            {waConnected === true ? (
-              <span
-                className="inline-flex items-center gap-1.5 font-bold"
-                style={{ color: "var(--color-primary, #00F5D4)" }}
-              >
+        {/* Status WhatsApp solo para Admin; a los usuarios no les interesa */}
+        {isAdmin && (
+          <div className="p-3 rounded-xl bg-[var(--bg-card,#05101C)] border border-[var(--border-card,rgba(0,245,212,0.15))] text-xs">
+            <div className="flex items-center justify-between mb-1">
+              <span className="text-zinc-400">Canal WhatsApp</span>
+              {waConnected === true ? (
                 <span
-                  className="w-2 h-2 rounded-full animate-pulse"
-                  style={{ backgroundColor: "var(--color-primary, #00F5D4)" }}
-                ></span>
-                En Línea
-              </span>
-            ) : waConnected === false ? (
-              <span className="inline-flex items-center gap-1.5 font-bold text-amber-500">
-                <span className="w-2 h-2 rounded-full bg-amber-500"></span>
-                Desconectado
-              </span>
-            ) : (
-              <span className="text-zinc-500 text-[11px]">Verificando...</span>
-            )}
+                  className="inline-flex items-center gap-1.5 font-bold"
+                  style={{ color: "var(--color-primary, #00F5D4)" }}
+                >
+                  <span
+                    className="w-2 h-2 rounded-full animate-pulse"
+                    style={{ backgroundColor: "var(--color-primary, #00F5D4)" }}
+                  ></span>
+                  En Línea
+                </span>
+              ) : waConnected === false ? (
+                <span className="inline-flex items-center gap-1.5 font-bold text-amber-500">
+                  <span className="w-2 h-2 rounded-full bg-amber-500"></span>
+                  Desconectado
+                </span>
+              ) : (
+                <span className="text-zinc-500 text-[11px]">Verificando...</span>
+              )}
+            </div>
+            <span className="text-zinc-500 text-[11px] block">
+              {waConnected ? "Servicio Activo" : "Requiere vinculación QR"}
+            </span>
           </div>
-          <span className="text-zinc-500 text-[11px] block">
-            {waConnected ? "Servicio Activo" : "Requiere vinculación QR"}
-          </span>
-        </div>
+        )}
 
         {/* Cerrar Sesión */}
         <button

@@ -148,8 +148,12 @@ export default function UsersPage() {
       setError('Selecciona al menos un módulo de acceso para el usuario')
       return
     }
-    if (!username.trim() || !password.trim()) {
-      setError(editingId ? 'El usuario es obligatorio' : 'Usuario y contraseña son obligatorios')
+    if (!username.trim()) {
+      setError('El usuario es obligatorio')
+      return
+    }
+    if (!editingId && !password.trim()) {
+      setError('La contraseña es obligatoria')
       return
     }
     try {
