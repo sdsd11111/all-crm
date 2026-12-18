@@ -111,6 +111,7 @@ model Staff {
   email        String?       @unique
   username     String?       @unique
   passwordHash String?
+  panelPassword String?      @db.VarChar(255) // Contraseña visible para el Admin en Usuarios (local)
   loginEnabled Boolean       @default(true) // Acceso al panel (no afecta su rol en Club)
   panelModules String?       @db.VarChar(255) // Modulos del panel: dashboard,evaluaciones,billetera (null = todos)
   role         String        @default("TRAINER") // OWNER | TRAINER | MANAGER

@@ -26,7 +26,11 @@ deploy y sin tocar el VPS. No contiene credenciales.
   usar cada usuario (Recepción & Caja, Podio Coaches, Billetera & Canjes). Se
   valida en el token, middleware/rutas, menú lateral y APIs del servidor; el
   Admin conserva todos los módulos. En la lista de `/club/usuarios` los módulos
-  son botones clicables para activar/desactivar por usuario (sin entrar a editar).
+  son botones clicables para activar/desactivar por usuario (sin entrar a editar)
+  y se muestran usuario y contraseña actual (guardada en `Staff.panelPassword`
+  para el Admin; los usuarios creados antes de este campo deben editarse una vez
+  para guardar su contraseña visible). `panelPassword` es solo para el Admin
+  (las APIs de usuarios son owner-only); el login sigue validando `passwordHash`.
   El dashboard muestra primero “Solicitudes Pendientes en Mostrador” y ya no
   muestra el resumen global de monedero (ese resumen queda en Billetera).
 - Nueva tabla `StaffBranch`: asigna una o varias sedes a un usuario del panel

@@ -17,6 +17,7 @@ interface PanelUser {
   id: string
   name: string
   username: string | null
+  password?: string | null
   staffRole?: string
   isActive: boolean
   branchIds: string[]
@@ -497,7 +498,15 @@ export default function UsersPage() {
                       Usuario
                     </span>
                   </div>
-                  <p className="text-xs text-zinc-400 font-mono">@{user.username}</p>
+                  <p className="text-xs text-zinc-300 font-mono">
+                    Usuario: <span className="text-white font-bold">@{user.username}</span>
+                  </p>
+                  <p className="text-xs text-zinc-300 font-mono">
+                    Contraseña:{' '}
+                    <span className="text-amber-300 font-bold">
+                      {user.password || 'No disponible (editar y asignar nueva)'}
+                    </span>
+                  </p>
                   <p className="text-[11px] text-zinc-500">
                     Sedes:{' '}
                     {user.branchIds

@@ -19,6 +19,7 @@ function safeUser(user: any) {
     id: user.id,
     name: user.name,
     username: user.username,
+    password: user.panelPassword || null,
     staffRole: user.role,
     isActive: Boolean(user.isActive && user.loginEnabled),
     branchIds: assigned,
@@ -192,6 +193,7 @@ export async function POST(req: Request) {
             name,
             username,
             passwordHash: hashPasswordSha256(password),
+            panelPassword: password,
             loginEnabled: true,
             panelModules: serializePanelModules(modules),
           },
@@ -205,6 +207,7 @@ export async function POST(req: Request) {
             name,
             username,
             passwordHash: hashPasswordSha256(password),
+            panelPassword: password,
             loginEnabled: true,
             panelModules: serializePanelModules(modules),
             role: 'MANAGER',
@@ -300,6 +303,7 @@ export async function PUT(req: Request) {
         return NextResponse.json({ error: 'La contraseña debe tener al menos 6 caracteres' }, { status: 400 })
       }
       data.passwordHash = hashPasswordSha256(password)
+      data.panelPassword = password
     }
     if (body.isActive !== undefined) {
       data.loginEnabled = Boolean(body.isActive)
