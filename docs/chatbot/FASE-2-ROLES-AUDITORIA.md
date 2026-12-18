@@ -127,7 +127,9 @@ Helpers en `lib/permissions.ts` (probados con tests) y `lib/api-guard.ts`:
 - Nueva página `/club/usuarios` (Admin): crear/editar usuarios, asignar una o
   varias sedes, cambiar contraseña opcional y activar/desactivar. Nombre con
   autocompletado desde el personal de todo el gimnasio; campos Usuario y
-  Contraseña con botón **Generar** automático (`lib/user-credentials.ts`). El
+  Contraseña con botón **Generar** automático (`lib/user-credentials.ts`):
+  usuario corto recordable (inicial + apellido + 2 dígitos, máx. 12, p. ej.
+  `atorres42`, `dmontaleza42`) y contraseña de 8 caracteres. El
   autocompletado agrupa por nombre normalizado al personal repetido entre sedes
   (p. ej. “Carlos Rivas · Centro, Sur”) como una sola persona, incluidas
   variantes con apellido extra (p. ej. “David Alfonso Montaleza” y “David Alfonso

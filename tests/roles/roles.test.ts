@@ -181,19 +181,23 @@ test('usuario normal: validacion, normalizacion y generacion automatica', () => 
 
   const generated = generateUsername('Sofía Caicedo')
   assert.equal(isValidUsername(generated), true)
-  assert.ok(generated.startsWith('sofia.caicedo'))
-  assert.ok(generated.length <= 30)
+  assert.ok(generated.startsWith('scaicedo'))
+  assert.ok(generated.length <= 12)
+  const generatedFour = generateUsername('David Alfonso Montaleza Quizphe')
+  assert.ok(generatedFour.startsWith('dmontaleza'))
+  assert.ok(generatedFour.length <= 12)
   assert.notEqual(generateUsername('Ana Torres'), generateUsername('Ana Torres'))
 })
 
-test('contrasena automatica: 12 caracteres con mayuscula, minuscula y digito', () => {
-  const pwd = generatePassword(12)
-  assert.equal(pwd.length, 12)
+test('contrasena automatica: 8 caracteres con mayuscula, minuscula y digito', () => {
+  const pwd = generatePassword()
+  assert.equal(pwd.length, 8)
   assert.match(pwd, /[A-Z]/)
   assert.match(pwd, /[a-z]/)
   assert.match(pwd, /[0-9]/)
-  assert.notEqual(generatePassword(12), generatePassword(12))
+  assert.notEqual(generatePassword(), generatePassword())
   assert.equal(generatePassword(4).length, 8)
+  assert.equal(generatePassword(12).length, 12)
 })
 
 test('personal repetido por sede se agrupa como una persona con varias sedes', () => {

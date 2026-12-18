@@ -119,7 +119,7 @@ export default function UsersPage() {
   }
 
   function handleGeneratePassword() {
-    setPassword(generatePassword(12))
+    setPassword(generatePassword(8))
   }
 
   async function handleSubmit(e: React.FormEvent) {
@@ -315,7 +315,7 @@ export default function UsersPage() {
                 required
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="ej: ana.torres482"
+                placeholder="ej: atorres42"
                 autoComplete="off"
                 className="w-full px-3 py-2 bg-black border border-white/10 rounded text-sm text-white focus:outline-none focus:border-[var(--color-primary,#00F5D4)]"
               />
