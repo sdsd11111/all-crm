@@ -35,6 +35,9 @@ export default function ClubSidebar({ onCloseMobile, isMobileDrawer = false }: C
   const theme = useTheme();
   const [waConnected, setWaConnected] = useState<boolean | null>(null);
   const isAdmin = !theme.role || theme.role === "OWNER" || theme.role === "ADMIN";
+  const isTitanusBrand =
+    theme.tenantSlug === "titanus-gym" ||
+    (theme.tenantName || "").toLowerCase().includes("titanus");
   const allowedModules = theme.modules && theme.modules.length > 0
     ? theme.modules
     : ["dashboard", "evaluaciones", "billetera"];
@@ -81,7 +84,7 @@ export default function ClubSidebar({ onCloseMobile, isMobileDrawer = false }: C
       <div>
         <div className="flex items-center justify-between px-3 py-2 mb-4">
           <span className="text-[11px] font-bold tracking-widest uppercase text-zinc-500 font-display">
-            Navegación Fidelización
+            {isTitanusBrand ? "Navegación" : "Navegación Fidelización"}
           </span>
           {isMobileDrawer && onCloseMobile && (
             <button
@@ -134,7 +137,7 @@ export default function ClubSidebar({ onCloseMobile, isMobileDrawer = false }: C
             <span className="text-zinc-500 block text-[10px] uppercase tracking-wider">Sesión</span>
             <span className="text-white font-bold block truncate">{theme.staffName}</span>
             <span className="text-zinc-400 text-[11px]">
-              {isAdmin ? "Administrador" : "Manager"}
+              {isAdmin ? "Administrador" : "Usuario"}
             </span>
           </div>
         )}

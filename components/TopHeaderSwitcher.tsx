@@ -70,6 +70,9 @@ export default function TopHeaderSwitcher() {
   const activeBranchName = theme.branchName;
   const activeBranchId = theme.branchId;
   const isAdmin = !theme.role || theme.role === "OWNER" || theme.role === "ADMIN";
+  const isTitanusBrand =
+    theme.tenantSlug === "titanus-gym" ||
+    (theme.tenantName || "").toLowerCase().includes("titanus");
 
   // Logo ALL-CRM: versión cuadrada centrada
   const isAllCrmLogo = !isCustom;
@@ -142,12 +145,14 @@ export default function TopHeaderSwitcher() {
             <span className="font-black text-sm sm:text-lg tracking-wider text-white leading-tight font-display truncate">
               {tenantName.toUpperCase()}
             </span>
-            <span
-              className="text-[9px] sm:text-[10px] font-bold tracking-widest uppercase leading-tight truncate"
-              style={{ color: primaryColor }}
-            >
-              {isClub ? "Módulo Fidelización" : "Módulo Bot Difusión & Mensajería"}
-            </span>
+            {!(isTitanusBrand && isClub) && (
+              <span
+                className="text-[9px] sm:text-[10px] font-bold tracking-widest uppercase leading-tight truncate"
+                style={{ color: primaryColor }}
+              >
+                {isClub ? "Módulo Fidelización" : "Módulo Bot Difusión & Mensajería"}
+              </span>
+            )}
           </div>
         </div>
 
@@ -164,7 +169,7 @@ export default function TopHeaderSwitcher() {
               style={isClub ? { backgroundColor: primaryColor } : {}}
             >
               <Sparkles className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-              <span className="hidden xs:inline sm:inline">Fidelización</span>
+              <span className="hidden xs:inline sm:inline">{isTitanusBrand ? "Inicio" : "Fidelización"}</span>
             </Link>
 
             <Link
@@ -182,19 +187,21 @@ export default function TopHeaderSwitcher() {
             </Link>
           </div>
         ) : (
-          <div className="flex items-center gap-2">
-            <span
-              className="text-xs font-bold px-3 py-1.5 rounded-lg border flex items-center gap-1.5"
-              style={{
-                backgroundColor: 'color-mix(in srgb, var(--color-primary, #00F5D4) 10%, transparent)',
-                borderColor: 'color-mix(in srgb, var(--color-primary, #00F5D4) 30%, transparent)',
-                color: primaryColor,
-              }}
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>{theme.moduleFidelizacion ? 'Módulo Fidelización' : 'Módulo Mensajería'}</span>
-            </span>
-          </div>
+          !(isTitanusBrand && isClub) && (
+            <div className="flex items-center gap-2">
+              <span
+                className="text-xs font-bold px-3 py-1.5 rounded-lg border flex items-center gap-1.5"
+                style={{
+                  backgroundColor: 'color-mix(in srgb, var(--color-primary, #00F5D4) 10%, transparent)',
+                  borderColor: 'color-mix(in srgb, var(--color-primary, #00F5D4) 30%, transparent)',
+                  color: primaryColor,
+                }}
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>{theme.moduleFidelizacion ? 'Módulo Fidelización' : 'Módulo Mensajería'}</span>
+              </span>
+            </div>
+          )
         )}
       </header>
 

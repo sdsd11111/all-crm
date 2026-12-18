@@ -16,6 +16,8 @@ export async function GET(req: Request) {
     const action = (searchParams.get('action') || '').trim()
     const branchId = (searchParams.get('branchId') || '').trim()
     const actorKey = (searchParams.get('actorKey') || '').trim()
+    const dateFrom = (searchParams.get('dateFrom') || '').trim()
+    const dateTo = (searchParams.get('dateTo') || '').trim()
 
     const where: any = { tenantId }
     if (action) where.action = action
@@ -27,6 +29,16 @@ export async function GET(req: Request) {
         where.actorId = actorKey
       }
     }
+    const createdAtFilter: any = {}
+    if (dateFrom) {
+      const start = new Date(`${dateFrom}T00:00:00`)
+      if (!Number.isNaN(start.getTime())) createdAtFilter.gte = start
+    }
+    if (dateTo) {
+      const end = new Date(`${dateTo}T23:59:59.999`)
+      if (!Number.isNaN(end.getTime())) createdAtFilter.lte = end
+    }
+    if (Object.keys(createdAtFilter).length > 0) where.createdAt = createdAtFilter
 
     const [logs, staffUsers, branches, actionRows] = await Promise.all([
       prisma.auditLog.findMany({

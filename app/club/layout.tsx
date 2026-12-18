@@ -8,6 +8,7 @@ import { ALL_PANEL_MODULES, parsePanelModules, type PanelModuleKey } from '@/lib
 import { ThemeProvider } from '@/components/ThemeProvider'
 import TopHeaderSwitcher from '@/components/TopHeaderSwitcher'
 import ClubSidebar from '@/components/ClubSidebar'
+import ClubModuleGuard from '@/components/ClubModuleGuard'
 
 export default async function ClubLayout({
   children,
@@ -177,6 +178,7 @@ export default async function ClubLayout({
       modules={panelModules}
     >
       <div className="min-h-screen bg-[var(--bg-app,#03080F)] text-white flex flex-col transition-colors duration-300">
+        <ClubModuleGuard />
         <TopHeaderSwitcher />
         <div className="flex flex-1 relative">
           <ClubSidebar />

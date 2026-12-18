@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import type { NextRequest } from 'next/server'
 import { verifyTenantToken, verifySuperAdminToken, TENANT_COOKIE_NAME, SUPERADMIN_COOKIE_NAME } from '@/lib/auth'
 import { canAccessPathByRole } from '@/lib/permissions'
-import { canAccessClubPathByModules, firstAllowedClubPath } from '@/lib/panel-modules'
+import { firstAllowedClubPath } from '@/lib/panel-modules'
 
 function checkLegacyTitanusSession(session: string): boolean {
   try {
@@ -107,9 +107,6 @@ export async function middleware(request: NextRequest) {
     const role = tenantRole || 'OWNER'
     const home = firstAllowedClubPath(role, tenantModules)
     if (!canAccessPathByRole(role, pathname)) {
-      return NextResponse.redirect(new URL(home, request.url))
-    }
-    if (pathname.startsWith('/club') && !canAccessClubPathByModules(role, tenantModules, pathname)) {
       return NextResponse.redirect(new URL(home, request.url))
     }
   }

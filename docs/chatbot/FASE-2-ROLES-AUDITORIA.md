@@ -126,9 +126,14 @@ Helpers en `lib/permissions.ts` (probados con tests) y `lib/api-guard.ts`:
   `PAYMENT_APPROVE/REJECT`, `WALLET_REDEEM`, `FRIEND_PASS_REDEEM`,
   `WEBHOOK_SETUP`, `WHATSAPP_LOGOUT`, `STAFF_CREATE/UPDATE/DEACTIVATE`.
 - Pantalla `/club/auditoria` (Admin) y API `GET /api/club/audit?limit=100`
-  (máximo 100, filtros opcionales `action`, `branchId` y `actorKey`; devuelve
-  `actorName`/`actorUsername`/`branchName` y listas de personas/acciones/sedes
-  para filtrar por persona y ver ingresos y acciones).
+  (máximo 100, filtros opcionales `action`, `branchId`, `actorKey`, `dateFrom`
+  y `dateTo`; devuelve `actorName`/`actorUsername`/`branchName` y listas de
+  personas/acciones/sedes para filtrar por persona, acción, sede y rango de
+  fechas). El guard de módulos de páginas ahora usa los módulos reales de la
+  sesión en el layout (`ClubModuleGuard`), no el token viejo, para que un cambio
+  de módulos desde Admin aplique al navegar sin cerrar sesión.
+- UI: en Titanus se oculta el rótulo “Módulo Fidelización” y se usa “Inicio” en
+  el selector del club; “Manager” se muestra como “Usuario” en la interfaz.
 
 ## 6. UI
 

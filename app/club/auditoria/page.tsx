@@ -69,18 +69,32 @@ export default function AuditPage() {
   const [error, setError] = useState('')
   const [actorKey, setActorKey] = useState('')
   const [action, setAction] = useState('')
+  const [branchId, setBranchId] = useState('')
+  const [dateFrom, setDateFrom] = useState('')
+  const [dateTo, setDateTo] = useState('')
+  const [branches, setBranches] = useState<{ id: string; name: string }[]>([])
 
-  async function loadLogs(selectedActor: string, selectedAction: string) {
+  async function loadLogs(
+    selectedActor: string,
+    selectedAction: string,
+    selectedBranch: string = branchId,
+    from: string = dateFrom,
+    to: string = dateTo
+  ) {
     try {
       setLoading(true)
       setError('')
       const params = new URLSearchParams({ limit: '100' })
       if (selectedActor) params.set('actorKey', selectedActor)
       if (selectedAction) params.set('action', selectedAction)
+      if (selectedBranch) params.set('branchId', selectedBranch)
+      if (from) params.set('dateFrom', from)
+      if (to) params.set('dateTo', to)
       const res = await axios.get(`/api/club/audit?${params.toString()}`)
       setLogs(res.data.logs || [])
       setActors(res.data.actors || [])
       setActions(res.data.actions || [])
+      setBranches(res.data.branches || [])
     } catch (e: any) {
       setError(e.response?.data?.error || 'No se pudo cargar la auditoría')
     } finally {
@@ -89,8 +103,16 @@ export default function AuditPage() {
   }
 
   useEffect(() => {
-    loadLogs(actorKey, action)
-  }, [actorKey, action])
+    loadLogs(actorKey, action, branchId, dateFrom, dateTo)
+  }, [actorKey, action, branchId, dateFrom, dateTo])
+
+  function clearFilters() {
+    setActorKey('')
+    setAction('')
+    setBranchId('')
+    setDateFrom('')
+    setDateTo('')
+  }
 
   return (
     <div className="p-6 md:p-8 max-w-6xl mx-auto space-y-8">
@@ -109,7 +131,7 @@ export default function AuditPage() {
         </div>
         <button
           type="button"
-          onClick={() => loadLogs(actorKey, action)}
+          onClick={() => loadLogs(actorKey, action, branchId, dateFrom, dateTo)}
           disabled={loading}
           className="px-4 py-2 rounded border border-white/10 text-xs font-bold text-zinc-300 hover:text-white flex items-center gap-2 disabled:opacity-50"
         >
@@ -118,7 +140,7 @@ export default function AuditPage() {
         </button>
       </div>
 
-      <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-end rounded border border-white/10 bg-[var(--bg-card,#05101C)] p-4">
+      <div className="flex flex-wrap gap-3 items-stretch sm:items-end rounded border border-white/10 bg-[var(--bg-card,#05101C)] p-4">
         <div className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-zinc-400 shrink-0">
           <Filter className="w-3.5 h-3.5 text-[var(--color-primary,#00F5D4)]" />
           Filtros
@@ -160,6 +182,52 @@ export default function AuditPage() {
             ))}
           </select>
         </div>
+        <div className="flex-1 min-w-[160px]">
+          <label className="block text-[10px] font-bold text-zinc-400 uppercase tracking-wider mb-1">
+            Sede
+          </label>
+          <select
+            value={branchId}
+            onChange={(e) => setBranchId(e.target.value)}
+            className="w-full px-3 py-2 bg-black border border-white/10 rounded text-xs text-white focus:outline-none focus:border-[var(--color-primary,#00F5D4)]"
+          >
+            <option value="">Todas</option>
+            {branches.map((branch) => (
+              <option key={branch.id} value={branch.id}>
+                {branch.name}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="min-w-[145px]">
+          <label className="block text-[10px] font-bold text-zinc-400 uppercase tracking-wider mb-1">
+            Desde
+          </label>
+          <input
+            type="date"
+            value={dateFrom}
+            onChange={(e) => setDateFrom(e.target.value)}
+            className="w-full px-3 py-2 bg-black border border-white/10 rounded text-xs text-white focus:outline-none focus:border-[var(--color-primary,#00F5D4)]"
+          />
+        </div>
+        <div className="min-w-[145px]">
+          <label className="block text-[10px] font-bold text-zinc-400 uppercase tracking-wider mb-1">
+            Hasta
+          </label>
+          <input
+            type="date"
+            value={dateTo}
+            onChange={(e) => setDateTo(e.target.value)}
+            className="w-full px-3 py-2 bg-black border border-white/10 rounded text-xs text-white focus:outline-none focus:border-[var(--color-primary,#00F5D4)]"
+          />
+        </div>
+        <button
+          type="button"
+          onClick={clearFilters}
+          className="px-3 py-2 rounded border border-white/10 text-xs font-bold text-zinc-400 hover:text-white shrink-0"
+        >
+          Limpiar
+        </button>
       </div>
 
       {error && (
