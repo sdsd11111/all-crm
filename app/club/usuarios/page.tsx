@@ -23,10 +23,12 @@ interface PanelUser {
 }
 
 interface StaffOption {
-  id: string
+  key: string
   name: string
-  role: string
-  branchName: string | null
+  staffIds: string[]
+  branchIds: string[]
+  branches: string[]
+  roles: string[]
   hasUser: boolean
 }
 
@@ -258,20 +260,21 @@ export default function UsersPage() {
                 ) : (
                   filteredStaffOptions.map((item) => (
                     <button
-                      key={item.id}
+                      key={item.key}
                       type="button"
                       onMouseDown={(e) => {
                         e.preventDefault()
                         setName(item.name)
-                        setSelectedStaffId(item.id)
+                        setSelectedStaffId(item.staffIds[0] || null)
+                        if (item.branchIds.length > 0) setBranchIds(item.branchIds)
                         setNameDropdownOpen(false)
                       }}
                       className="w-full text-left px-3 py-2 hover:bg-white/10 flex items-center justify-between gap-2"
                     >
                       <span className="text-xs font-bold text-white">{item.name}</span>
-                      <span className="text-[10px] text-zinc-400">
-                        {item.role}
-                        {item.branchName ? ` · ${item.branchName}` : ''}
+                      <span className="text-[10px] text-zinc-400 text-right">
+                        {item.roles[0] || 'Personal'}
+                        {item.branches.length > 0 ? ` · ${item.branches.join(', ')}` : ''}
                       </span>
                     </button>
                   ))
@@ -281,7 +284,13 @@ export default function UsersPage() {
             {selectedStaffId && (
               <p className="mt-1 text-[11px] text-emerald-400 flex items-center gap-1">
                 <UserCheck className="w-3 h-3" />
-                Personal seleccionado del gimnasio
+                Personal seleccionado
+                {(() => {
+                  const option = staffOptions.find((o) => o.staffIds.includes(selectedStaffId))
+                  return option && option.branches.length > 0
+                    ? ` (${option.branches.join(', ')})`
+                    : ''
+                })()}
               </p>
             )}
             {!editingId && !selectedStaffId && name.trim().length > 0 && (

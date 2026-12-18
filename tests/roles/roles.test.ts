@@ -24,6 +24,7 @@ import {
   isValidUsername,
   normalizeUsernameInput,
 } from '../../lib/user-credentials'
+import { groupStaffOptions } from '../../lib/staff-grouping'
 
 const branches = [
   { id: 'b-centro', name: 'Centro' },
@@ -193,4 +194,25 @@ test('contrasena automatica: 12 caracteres con mayuscula, minuscula y digito', (
   assert.match(pwd, /[0-9]/)
   assert.notEqual(generatePassword(12), generatePassword(12))
   assert.equal(generatePassword(4).length, 8)
+})
+
+test('personal repetido por sede se agrupa como una persona con varias sedes', () => {
+  const grouped = groupStaffOptions([
+    { id: 's-1', name: 'Carlos Rivas', role: 'ENTRENADOR', username: null, branchId: 'b-utpl', branchName: 'UTPL' },
+    { id: 's-2', name: 'Carlos Rivas', role: 'ENTRENADOR', username: null, branchId: 'b-centro', branchName: 'Centro' },
+    { id: 's-3', name: 'Sofía Caicedo', role: 'ENTRENADOR', username: 'sofia.caicedo123', branchId: 'b-sur', branchName: 'Sur' },
+    { id: 's-4', name: '  carlos   rivas ', role: 'ENTRENADOR', username: null, branchId: 'b-sur', branchName: 'Sur' },
+  ])
+
+  assert.equal(grouped.length, 2)
+  const carlos = grouped.find((g) => g.key === 'carlos rivas')
+  assert.ok(carlos)
+  assert.deepEqual(carlos!.staffIds, ['s-1', 's-2', 's-4'])
+  assert.deepEqual(carlos!.branches, ['UTPL', 'Centro', 'Sur'])
+  assert.deepEqual(carlos!.branchIds, ['b-utpl', 'b-centro', 'b-sur'])
+  assert.equal(carlos!.hasUser, false)
+
+  const sofia = grouped.find((g) => g.key === 'sofia caicedo')
+  assert.ok(sofia)
+  assert.equal(sofia!.hasUser, true)
 })

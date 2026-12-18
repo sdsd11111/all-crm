@@ -114,30 +114,37 @@ Helpers en `lib/permissions.ts` (probados con tests) y `lib/api-guard.ts`:
   `PAYMENT_APPROVE/REJECT`, `WALLET_REDEEM`, `FRIEND_PASS_REDEEM`,
   `WEBHOOK_SETUP`, `WHATSAPP_LOGOUT`, `STAFF_CREATE/UPDATE/DEACTIVATE`.
 - Pantalla `/club/auditoria` (Admin) y API `GET /api/club/audit?limit=100`
-  (máximo 100, filtros opcionales `action` y `branchId`).
+  (máximo 100, filtros opcionales `action`, `branchId` y `actorKey`; devuelve
+  `actorName`/`actorUsername`/`branchName` y listas de personas/acciones/sedes
+  para filtrar por persona y ver ingresos y acciones).
 
 ## 6. UI
 
 - `ThemeProvider` expone `role` y `staffName`.
 - `ClubSidebar`: muestra sesión/rol y oculta Gestión/Configuración a Managers;
-  Admin ve `Configuración QR`, `Usuarios & Managers` y `Auditoría`.
+  Admin ve `Configuración QR`, `Usuarios` y `Auditoría`.
 - `TopHeaderSwitcher`: oculta el cambio al módulo Bot & Mensajes al Manager.
-- Nueva página `/club/usuarios` (Admin, antes “Usuarios & Managers”): crear/editar
-  usuarios, asignar una o varias sedes, cambiar contraseña opcional y
-  activar/desactivar. Nombre con autocompletado desde el personal de todo el
-  gimnasio; campos Usuario y Contraseña con botón **Generar** automático
-  (`lib/user-credentials.ts`).
-- Nueva página `/club/auditoria` (Admin): listado de eventos recientes.
+- Nueva página `/club/usuarios` (Admin): crear/editar usuarios, asignar una o
+  varias sedes, cambiar contraseña opcional y activar/desactivar. Nombre con
+  autocompletado desde el personal de todo el gimnasio; campos Usuario y
+  Contraseña con botón **Generar** automático (`lib/user-credentials.ts`). El
+  autocompletado agrupa por nombre normalizado al personal repetido entre sedes
+  (p. ej. “Carlos Rivas · Centro, Sur”) como una sola persona y preselecciona sus
+  sedes (`lib/staff-grouping.ts`); el usuario se crea una sola vez.
+- Nueva página `/club/auditoria` (Admin): listado de eventos con filtros por
+  persona y acción, mostrando nombre del actor, sede y cuándo ingresó/hizo cada
+  acción.
 - `app/club/layout.tsx`: resuelve rol y sedes reales desde DB (revalidando Staff
   activo); fallback legacy de Titanus se conserva y su cuenta sigue como Admin.
 
 ## 7. Pruebas
 
-- Nuevo `tests/roles/roles.test.ts` (10 pruebas): roles, denegación por defecto,
+- Nuevo `tests/roles/roles.test.ts` (11 pruebas): roles, denegación por defecto,
   permisos administrativos, acceso/filtro/resolución de sedes, rutas admin,
   redacción de auditoría, token con `staffId`, hash de contraseña, validación y
-  generación automática de usuario/contraseña.
-- `npm run test:roles`: 10/10 OK.
+  generación automática de usuario/contraseña y agrupación de personal repetido
+  por sede.
+- `npm run test:roles`: 11/11 OK.
 - `npm run test:chatbot`: 21/21 OK (regresión del chatbot intacta).
 - `npx tsc --noEmit`: OK.
 - `npx prisma generate`: OK.

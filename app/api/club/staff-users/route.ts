@@ -4,6 +4,7 @@ import { getTenantFromRequest } from '@/lib/getTenant'
 import { canManageStaff } from '@/lib/permissions'
 import { hashPasswordSha256 } from '@/lib/password'
 import { isValidUsername, normalizeUsernameInput } from '@/lib/user-credentials'
+import { groupStaffOptions } from '@/lib/staff-grouping'
 import { recordAudit } from '@/lib/audit'
 
 function safeUser(user: any) {
@@ -75,22 +76,28 @@ export async function GET(req: Request) {
           name: true,
           role: true,
           username: true,
+          branchId: true,
           branch: { select: { name: true } },
         },
         orderBy: { name: 'asc' },
       }),
     ])
 
-    return NextResponse.json({
-      users: users.map(safeUser),
-      branches,
-      staffOptions: staff.map((item) => ({
+    const staffOptions = groupStaffOptions(
+      staff.map((item) => ({
         id: item.id,
         name: item.name,
         role: item.role,
+        username: item.username,
+        branchId: item.branchId,
         branchName: item.branch?.name || null,
-        hasUser: Boolean(item.username),
-      })),
+      }))
+    )
+
+    return NextResponse.json({
+      users: users.map(safeUser),
+      branches,
+      staffOptions,
     })
   } catch (error: any) {
     if (error?.code === 'P2021' || error?.code === 'P2022') {

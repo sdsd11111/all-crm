@@ -2,14 +2,17 @@
 
 import React, { useEffect, useState } from 'react'
 import axios from 'axios'
-import { History, RefreshCw } from 'lucide-react'
+import { History, RefreshCw, Filter } from 'lucide-react'
 
 interface AuditEntry {
   id: string
   actorType: string
   actorId: string | null
   actorRole: string
+  actorName?: string
+  actorUsername?: string | null
   branchId: string | null
+  branchName?: string | null
   action: string
   entityType: string | null
   entityId: string | null
@@ -18,17 +21,66 @@ interface AuditEntry {
   createdAt: string
 }
 
+interface ActorOption {
+  key: string
+  name: string
+  role: string
+  username: string | null
+}
+
+const ACTION_LABELS: Record<string, string> = {
+  AUTH_LOGIN: 'Ingreso al sistema',
+  BRANCH_CREATE: 'Creó sede',
+  BRANCH_SWITCH: 'Cambió de sede',
+  CONFIG_UPDATE: 'Cambió configuración',
+  PLAN_CREATE: 'Creó plan',
+  PLAN_UPDATE: 'Editó plan',
+  PLAN_DELETE: 'Eliminó plan',
+  COACH_CREATE: 'Creó personal',
+  COACH_UPDATE: 'Editó personal',
+  COACH_DELETE: 'Eliminó personal',
+  PAYMENT_APPROVE: 'Aprobó pago',
+  PAYMENT_REJECT: 'Rechazó pago',
+  WALLET_REDEEM: 'Canjeó billetera',
+  FRIEND_PASS_REDEEM: 'Canjeó pase de amigo',
+  WEBHOOK_SETUP: 'Configuró webhook',
+  WHATSAPP_LOGOUT: 'Desconectó WhatsApp',
+  STAFF_CREATE: 'Creó usuario',
+  STAFF_UPDATE: 'Editó usuario',
+  STAFF_DEACTIVATE: 'Desactivó usuario',
+}
+
+const ROLE_LABELS: Record<string, string> = {
+  OWNER: 'Administrador',
+  ADMIN: 'Administrador',
+  MANAGER: 'Usuario',
+  SYSTEM: 'Sistema',
+}
+
+function actionLabel(action: string): string {
+  return ACTION_LABELS[action] || action
+}
+
 export default function AuditPage() {
   const [logs, setLogs] = useState<AuditEntry[]>([])
+  const [actors, setActors] = useState<ActorOption[]>([])
+  const [actions, setActions] = useState<string[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [actorKey, setActorKey] = useState('')
+  const [action, setAction] = useState('')
 
-  async function loadLogs() {
+  async function loadLogs(selectedActor: string, selectedAction: string) {
     try {
       setLoading(true)
       setError('')
-      const res = await axios.get('/api/club/audit?limit=100')
+      const params = new URLSearchParams({ limit: '100' })
+      if (selectedActor) params.set('actorKey', selectedActor)
+      if (selectedAction) params.set('action', selectedAction)
+      const res = await axios.get(`/api/club/audit?${params.toString()}`)
       setLogs(res.data.logs || [])
+      setActors(res.data.actors || [])
+      setActions(res.data.actions || [])
     } catch (e: any) {
       setError(e.response?.data?.error || 'No se pudo cargar la auditoría')
     } finally {
@@ -37,8 +89,8 @@ export default function AuditPage() {
   }
 
   useEffect(() => {
-    loadLogs()
-  }, [])
+    loadLogs(actorKey, action)
+  }, [actorKey, action])
 
   return (
     <div className="p-6 md:p-8 max-w-6xl mx-auto space-y-8">
@@ -49,21 +101,65 @@ export default function AuditPage() {
             Trazabilidad
           </div>
           <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-white">
-            Auditoría administrativa
+            Auditoría
           </h1>
           <p className="text-sm text-zinc-400 mt-1">
-            Registro de accesos, cambios de configuración, planes, pagos, billetera y usuarios. Sin datos sensibles.
+            Historial de quién hizo qué y cuándo: ingresos, cambios de usuarios, configuración, planes, pagos y billetera. Sin contraseñas ni tokens.
           </p>
         </div>
         <button
           type="button"
-          onClick={loadLogs}
+          onClick={() => loadLogs(actorKey, action)}
           disabled={loading}
           className="px-4 py-2 rounded border border-white/10 text-xs font-bold text-zinc-300 hover:text-white flex items-center gap-2 disabled:opacity-50"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           Actualizar
         </button>
+      </div>
+
+      <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-end rounded border border-white/10 bg-[var(--bg-card,#05101C)] p-4">
+        <div className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-zinc-400 shrink-0">
+          <Filter className="w-3.5 h-3.5 text-[var(--color-primary,#00F5D4)]" />
+          Filtros
+        </div>
+        <div className="flex-1 min-w-[200px]">
+          <label className="block text-[10px] font-bold text-zinc-400 uppercase tracking-wider mb-1">
+            Persona
+          </label>
+          <select
+            value={actorKey}
+            onChange={(e) => setActorKey(e.target.value)}
+            className="w-full px-3 py-2 bg-black border border-white/10 rounded text-xs text-white focus:outline-none focus:border-[var(--color-primary,#00F5D4)]"
+          >
+            <option value="">Todos</option>
+            {actors.map((actor) => (
+              <option key={actor.key} value={actor.key}>
+                {actor.name}
+                {actor.username ? ` (@${actor.username})` : ''}
+                {' · '}
+                {ROLE_LABELS[actor.role] || actor.role}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="flex-1 min-w-[200px]">
+          <label className="block text-[10px] font-bold text-zinc-400 uppercase tracking-wider mb-1">
+            Acción
+          </label>
+          <select
+            value={action}
+            onChange={(e) => setAction(e.target.value)}
+            className="w-full px-3 py-2 bg-black border border-white/10 rounded text-xs text-white focus:outline-none focus:border-[var(--color-primary,#00F5D4)]"
+          >
+            <option value="">Todas</option>
+            {actions.map((item) => (
+              <option key={item} value={item}>
+                {actionLabel(item)}
+              </option>
+            ))}
+          </select>
+        </div>
       </div>
 
       {error && (
@@ -76,13 +172,13 @@ export default function AuditPage() {
         {loading ? (
           <div className="p-6 text-sm text-zinc-400">Cargando auditoría...</div>
         ) : logs.length === 0 ? (
-          <div className="p-6 text-sm text-zinc-400">Aún no hay eventos registrados.</div>
+          <div className="p-6 text-sm text-zinc-400">No hay eventos con esos filtros.</div>
         ) : (
           <table className="w-full text-left text-xs">
             <thead className="bg-black/40 text-zinc-400 uppercase tracking-wider">
               <tr>
                 <th className="px-4 py-3 font-bold">Fecha</th>
-                <th className="px-4 py-3 font-bold">Actor</th>
+                <th className="px-4 py-3 font-bold">Persona</th>
                 <th className="px-4 py-3 font-bold">Acción</th>
                 <th className="px-4 py-3 font-bold">Entidad</th>
                 <th className="px-4 py-3 font-bold">Sede</th>
@@ -97,12 +193,17 @@ export default function AuditPage() {
                     {new Date(log.createdAt).toLocaleString('es-EC')}
                   </td>
                   <td className="px-4 py-3 text-zinc-300">
-                    <div className="font-bold">{log.actorRole}</div>
-                    <div className="text-[10px] text-zinc-500 font-mono">
-                      {log.actorId ? log.actorId.slice(0, 8) : log.actorType}
+                    <div className="font-bold text-white">
+                      {log.actorName || ROLE_LABELS[log.actorRole] || log.actorRole}
+                    </div>
+                    <div className="text-[10px] text-zinc-500">
+                      {log.actorUsername ? `@${log.actorUsername}` : ROLE_LABELS[log.actorType] || log.actorType}
                     </div>
                   </td>
-                  <td className="px-4 py-3 text-white font-bold whitespace-nowrap">{log.action}</td>
+                  <td className="px-4 py-3">
+                    <div className="text-white font-bold">{actionLabel(log.action)}</div>
+                    <div className="text-[10px] font-mono text-zinc-500">{log.action}</div>
+                  </td>
                   <td className="px-4 py-3 text-zinc-400">
                     {log.entityType || '—'}
                     {log.entityId && (
@@ -111,8 +212,8 @@ export default function AuditPage() {
                       </span>
                     )}
                   </td>
-                  <td className="px-4 py-3 text-zinc-400 font-mono text-[10px]">
-                    {log.branchId ? log.branchId.slice(0, 8) : '—'}
+                  <td className="px-4 py-3 text-zinc-400">
+                    {log.branchName || (log.branchId ? log.branchId.slice(0, 8) : '—')}
                   </td>
                   <td className="px-4 py-3">
                     <span
