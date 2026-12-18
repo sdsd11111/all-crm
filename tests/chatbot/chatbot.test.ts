@@ -100,6 +100,14 @@ const toolContext: BotToolContext = {
   now: new Date('2026-12-17T15:00:00Z'),
   catalog: baseCatalog,
   settings,
+  generalInfo: {
+    descripcion: 'Gimnasio en Loja con sedes Centro, Sur y UTPL.',
+    servicios: ['Gimnasio y musculación', 'Bailoterapia', 'Calistenia', 'MMA'],
+    instalaciones: ['Dos pisos de entrenamiento', 'Botones de asistencia para llamar entrenadores'],
+    beneficios: ['Dos pases Gymbro al contratar o renovar (condiciones en recepción)'],
+    faq: [{ pregunta: '¿Tienen entrenadores?', respuesta: 'Sí, se anuncia acompañamiento de entrenadores.' }],
+    notas: ['La disponibilidad de disciplinas por sede debe confirmarse en recepción.'],
+  },
   customer: {
     membershipActive: true,
     membershipExpiry: new Date('2026-12-31T15:00:00Z'),
@@ -412,6 +420,9 @@ test('clasificador de entrada: Club, bot, privacidad, humano y multimedia', () =
   assert.equal(classify('/reset', { controlledByHuman: true }), 'bot')
   assert.equal(classify('reiniciar', { controlledByHuman: true }), 'human')
   assert.equal(classify('borren mis datos personales'), 'privacy')
+  assert.equal(classify('Quiero darme de baja'), 'clarify')
+  assert.equal(classify('quiero cancelar mi membresía'), 'clarify')
+  assert.equal(classify('Quiero darme de baja y retirar mis datos'), 'privacy')
 })
 
 test('guardrails del servidor: bloquea precios y enlaces inventados por la IA', () => {
@@ -479,6 +490,7 @@ test('herramientas registradas: catálogo de tools sin datos de tenant en argume
     'consultar_planes',
     'consultar_horarios',
     'consultar_sedes',
+    'consultar_informacion_general',
     'consultar_promociones',
     'consultar_membresia',
     'consultar_saldo',
@@ -486,7 +498,7 @@ test('herramientas registradas: catálogo de tools sin datos de tenant en argume
     'derivar_privacidad',
     'derivar_humano',
   ])
-  assert.equal(BOT_TOOL_DEFINITIONS.length, 9)
+  assert.equal(BOT_TOOL_DEFINITIONS.length, 10)
   assert.equal(BOT_TOOL_NAMES.includes('reiniciar_conversacion'), false)
   for (const definition of BOT_TOOL_DEFINITIONS) {
     assert.equal(definition.type, 'function')
@@ -593,6 +605,24 @@ test('consultar_sedes: dirección y teléfono oficiales por sede, sin precios ni
 
   const all = executeBotTool('consultar_sedes', {}, toolContext)
   assert.equal((all.modelResult as { sedes: unknown[] }).sedes.length, 3)
+})
+
+test('consultar_informacion_general: información aprobada sin precios ni horarios', () => {
+  const info = executeBotTool('consultar_informacion_general', {}, toolContext)
+  assert.equal(info.ok, true)
+  const data = info.modelResult as {
+    informacion: { servicios: string[]; faq: Array<{ pregunta: string }> }
+    nota: string
+  }
+  assert.deepEqual(data.informacion.servicios, ['Gimnasio y musculación', 'Bailoterapia', 'Calistenia', 'MMA'])
+  assert.equal(data.informacion.faq[0].pregunta, '¿Tienen entrenadores?')
+  assert.match(data.nota, /No contiene precios ni horarios oficiales/)
+  assert.match(info.publicSummary ?? '', /Servicios:/)
+  assert.doesNotMatch(info.publicSummary ?? '', /\$30/)
+
+  const empty = executeBotTool('consultar_informacion_general', {}, { ...toolContext, generalInfo: null })
+  assert.equal(empty.ok, false)
+  assert.match(empty.publicSummary ?? '', /No hay información general aprobada/)
 })
 
 test('consultar_promociones: solo activas y vigentes en America/Guayaquil', () => {
@@ -779,7 +809,7 @@ test('IA con herramientas: loop de tool calling, respuesta sensible directa y pr
     assert.equal(result.handoff, false)
     assert.equal(requests.length, 2)
     assert.match(requests[0].url, /^https:\/\/api\.groq\.com\/openai\/v1\/chat\/completions$/)
-    assert.equal((requests[0].body.tools as unknown[]).length, 9)
+    assert.equal((requests[0].body.tools as unknown[]).length, 10)
     assert.equal(requests[0].body.response_format, undefined)
 
     const firstPayload = JSON.stringify(requests[0].body)
@@ -927,7 +957,7 @@ test('IA con herramientas: loop de tool calling, respuesta sensible directa y pr
     const result = await generateBotReply(makeAiContext({ message: 'hola' }), fakeFetch)
     assert.match(requestedUrl, /^https:\/\/api\.deepseek\.com\/chat\/completions$/)
     assert.equal(requestBody.model, 'deepseek-chat')
-    assert.equal((requestBody.tools as unknown[]).length, 9)
+    assert.equal((requestBody.tools as unknown[]).length, 10)
     assert.equal(result.reply, 'Hola desde DeepSeek')
     assert.equal(result.handoff, false)
   } finally {

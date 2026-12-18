@@ -4,6 +4,7 @@ import { getChatbotDb } from './db'
 import { CHATBOT_POLICY } from './config'
 import { buildOfficialCatalog } from './catalog'
 import { DEFAULT_CHATBOT_SETTINGS, validateChatbotSettings } from './settings'
+import { validateGeneralInfo } from './general-info'
 import { generateBotReply, type AiTurn, type BotAiContext, type BotAiResult } from './ai'
 import { isPrivacyRequest, isResetCommand } from './classifier'
 import { validateBotReply } from './guardrails'
@@ -108,10 +109,16 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
 
   const catalog = buildOfficialCatalog(plans, branches, tenant.currency || 'USD')
   let settings = DEFAULT_CHATBOT_SETTINGS
+  let generalInfo = null
   if (settingsRow) {
     const parsed = validateChatbotSettings({ branches: settingsRow.branches })
     if (!parsed.ok) return drop('cancelled_invalid_settings')
     settings = parsed.value
+    if (settingsRow.generalInfo) {
+      const parsedGeneral = validateGeneralInfo(settingsRow.generalInfo)
+      if (!parsedGeneral.ok) return drop('cancelled_invalid_general_info')
+      generalInfo = parsedGeneral.value
+    }
   }
 
   const parts = Array.isArray(batch.parts)
@@ -130,6 +137,7 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
     now,
     catalog,
     settings,
+    generalInfo,
     customer: customer
       ? {
           membershipActive: customer.membershipActive,

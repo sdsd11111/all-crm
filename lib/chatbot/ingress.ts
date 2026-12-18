@@ -145,9 +145,13 @@ export async function routeIncomingMessageToChatbot(
     const conversation = await db.chatbotConversation.findUnique({ where: conversationWhere })
     if (conversation && conversation.controlMode !== 'BOT') {
       // /reset puede devolver el control desde atención humana, pero nunca
-      // borra ni sale de una retención de privacidad.
+      // borra ni sale de una retención de privacidad. Una solicitud explícita
+      // de privacidad siempre pasa a PRIVACY_HOLD aunque esté en HUMAN.
       if (!resetRequested || conversation.controlMode === 'PRIVACY_HOLD') {
-        route = conversation.controlMode === 'PRIVACY_HOLD' ? 'privacy' : 'human'
+        route =
+          initialRoute === 'privacy' || conversation.controlMode === 'PRIVACY_HOLD'
+            ? 'privacy'
+            : 'human'
       }
     }
   } catch (error) {
@@ -155,7 +159,7 @@ export async function routeIncomingMessageToChatbot(
     return { stop: true, status: 'chatbot_contingency' }
   }
 
-  if (route === 'privacy' || route === 'human' || route === 'media') {
+  if (route === 'privacy' || route === 'human' || route === 'media' || route === 'clarify') {
     return recordHandoff(db, input, conversationKey, route, conversationWhere)
   }
 
@@ -175,17 +179,26 @@ async function recordHandoff(
   db: ChatbotDb,
   input: ChatbotIngressInput,
   conversationKey: string,
-  route: 'privacy' | 'human' | 'media',
+  route: 'privacy' | 'human' | 'media' | 'clarify',
   conversationWhere: ConversationWhere
 ): Promise<ChatbotIngressResult> {
-  const status = route === 'privacy' ? 'privacy_handoff' : route === 'media' ? 'media_unsupported' : 'human_handoff'
+  const status =
+    route === 'privacy'
+      ? 'privacy_handoff'
+      : route === 'media'
+        ? 'media_unsupported'
+        : route === 'clarify'
+          ? 'clarify_handoff'
+          : 'human_handoff'
   const controlMode = route === 'privacy' ? 'PRIVACY_HOLD' : 'HUMAN'
   const replyText =
     route === 'privacy'
       ? PRIVACY_REPLY
       : route === 'media'
         ? 'Por ahora solo puedo atender mensajes de texto. Te derivamos con recepción para ayudarte.'
-        : HUMAN_REPLY
+        : route === 'clarify'
+          ? 'Para orientarte: ¿te refieres a darte de baja de tu membresía, a dejar de recibir mensajes o al uso de tu imagen/datos personales? Si es sobre tu membresía, lo atiende recepción.'
+          : HUMAN_REPLY
   try {
     await db.$transaction(async (tx) => {
       await tx.chatbotInboundEvent.create({

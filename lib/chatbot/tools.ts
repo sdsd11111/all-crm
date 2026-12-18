@@ -1,4 +1,5 @@
 import type { OfficialBranchCatalog, OfficialCatalog } from './catalog'
+import { formatGeneralInfo, type GeneralInfo } from './general-info'
 import { defaultBranchSettings, WEEK_DAYS, type BranchSettings, type ChatbotSettings } from './settings'
 
 export type ToolWalletAccount = {
@@ -22,6 +23,7 @@ export type BotToolContext = {
   catalog: OfficialCatalog
   settings: ChatbotSettings
   customer: ToolCustomerAccount | null
+  generalInfo?: GeneralInfo | null
 }
 
 export type BotToolControlMode = 'HUMAN' | 'PRIVACY_HOLD'
@@ -90,6 +92,15 @@ export const BOT_TOOL_DEFINITIONS: BotToolDefinition[] = [
         },
         additionalProperties: false,
       },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'consultar_informacion_general',
+      description:
+        'Consulta información general aprobada del gimnasio: servicios, instalaciones, beneficios y preguntas frecuentes. No contiene precios ni horarios oficiales.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
     },
   },
   {
@@ -453,6 +464,33 @@ function consultarSedes(context: BotToolContext, args: Record<string, unknown>):
   }
 }
 
+function consultarInformacionGeneral(context: BotToolContext): ToolExecutionResult {
+  const info = context.generalInfo
+  const note = 'No contiene precios ni horarios oficiales; para eso usa consultar_planes o consultar_horarios.'
+  if (!info) {
+    const text = 'No hay información general aprobada cargada para esta empresa. Consulta en recepción.'
+    return {
+      ok: false,
+      modelResult: { ok: false, error: text },
+      publicSummary: text,
+    }
+  }
+  const formatted = formatGeneralInfo(info)
+  if (!formatted) {
+    const text = 'No hay información general aprobada cargada para esta empresa. Consulta en recepción.'
+    return {
+      ok: false,
+      modelResult: { ok: false, error: text },
+      publicSummary: text,
+    }
+  }
+  return {
+    ok: true,
+    modelResult: { ok: true, informacion: info, nota: note },
+    publicSummary: `${formatted}\n\n${note}`,
+  }
+}
+
 function consultarPromociones(context: BotToolContext, args: Record<string, unknown>): ToolExecutionResult {
   const sede = readOptionalString(args, 'sede')
   const today = todayInGuayaquil(context.now)
@@ -575,6 +613,8 @@ export function executeBotTool(
         return consultarHorarios(context, args)
       case 'consultar_sedes':
         return consultarSedes(context, args)
+      case 'consultar_informacion_general':
+        return consultarInformacionGeneral(context)
       case 'consultar_promociones':
         return consultarPromociones(context, args)
       case 'consultar_membresia':
