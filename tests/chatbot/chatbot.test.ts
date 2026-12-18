@@ -406,16 +406,16 @@ test('clasificador de entrada: Club, bot, privacidad, humano y multimedia', () =
   assert.equal(classify('saldo', { hasCustomer: false }), 'human')
   assert.equal(classify('mensualidad', { hasCustomer: false }), 'human')
 
-  // Privacidad y atención humana.
-  assert.equal(classify('Retiren mi foto de los anuncios'), 'privacy')
-  assert.equal(classify('Quiero hablar con una persona'), 'human')
+  // Todo el lenguaje natural (privacidad, humano, comercial) lo entiende la IA; no hay filtros por palabras.
+  assert.equal(classify('Retiren mi foto de los anuncios'), 'bot')
+  assert.equal(classify('Quiero hablar con una persona'), 'bot')
   assert.equal(classify('Hola', { controlledByHuman: true }), 'human')
-  assert.equal(classify('Retiren mi foto de los anuncios', { controlledByHuman: true }), 'privacy')
+  assert.equal(classify('Retiren mi foto de los anuncios', { controlledByHuman: true }), 'human')
   assert.equal(classify('Retiren mi foto de los anuncios', { privacyHold: true }), 'privacy')
 
   // Multimedia fuera del piloto de texto; audio habilitado va al bot si no hay estado Club pendiente.
   assert.equal(classify('', {}, true), 'media')
-  assert.equal(classify('Retiren mi foto', {}, true), 'privacy')
+  assert.equal(classify('Retiren mi foto', {}, true), 'media')
   assert.equal(
     classifyIncomingMessage({
       text: '',
@@ -455,14 +455,14 @@ test('clasificador de entrada: Club, bot, privacidad, humano y multimedia', () =
   assert.equal(isResetCommand('Quiero empezar de nuevo'), false)
   assert.equal(classify('/reset', { controlledByHuman: true }), 'bot')
   assert.equal(classify('reiniciar', { controlledByHuman: true }), 'human')
-  assert.equal(classify('borren mis datos personales'), 'privacy')
-  // La baja ambigua la entiende la IA (no es puerta determinista); privacidad explícita sí deriva sin IA.
+  // Sin determinismo para lenguaje natural: la IA interpreta baja, privacidad y humano con tools.
+  assert.equal(classify('borren mis datos personales'), 'bot')
   assert.equal(classify('Quiero darme de baja'), 'bot')
   assert.equal(classify('quiero cancelar mi membresía'), 'bot')
-  assert.equal(classify('Quiero darme de baja y retirar mis datos'), 'privacy')
-  assert.equal(classify('Quiero darme de baja de la protección de datos'), 'privacy')
-  assert.equal(classify('Quiero dejar de recibir mensajes'), 'privacy')
-  assert.equal(classify('No más promociones por favor'), 'privacy')
+  assert.equal(classify('Quiero darme de baja y retirar mis datos'), 'bot')
+  assert.equal(classify('Quiero darme de baja de la protección de datos'), 'bot')
+  assert.equal(classify('Quiero dejar de recibir mensajes'), 'bot')
+  assert.equal(classify('No más promociones por favor'), 'bot')
 })
 
 test('guardrails del servidor: bloquea precios y enlaces inventados por la IA', () => {

@@ -6,10 +6,10 @@ import { buildOfficialCatalog } from './catalog'
 import { DEFAULT_CHATBOT_SETTINGS, validateChatbotSettings } from './settings'
 import { validateGeneralInfo } from './general-info'
 import { generateBotReply, type AiTurn, type BotAiContext, type BotAiResult } from './ai'
-import { isPrivacyRequest, isResetCommand } from './classifier'
+import { isResetCommand } from './classifier'
 import { validateBotReply } from './guardrails'
 import { hasActiveClubStateReadOnly, lookupCustomerReadOnly } from './club-bridge'
-import { PRIVACY_REPLY, type BotToolContext } from './tools'
+import type { BotToolContext } from './tools'
 import {
   decodeAudioMarker,
   isAudioMarker,
@@ -226,14 +226,6 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
     }
   } else if (resetRequested) {
     result = { reply: RESET_REPLY, handoff: false, reset: true, serverAuthored: true }
-  } else if (isPrivacyRequest(message)) {
-    // Si una nota de voz contiene una solicitud explícita de privacidad, no va al modelo.
-    result = {
-      reply: PRIVACY_REPLY,
-      handoff: true,
-      controlMode: 'PRIVACY_HOLD',
-      serverAuthored: true,
-    }
   } else {
     try {
       const raw = await ai(context)
@@ -306,10 +298,7 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
 
   const resetApplied = resetRequested || result.reset === true
   const handoffMode =
-    !resetApplied && result.handoff
-      ? result.controlMode ??
-        (isPrivacyRequest(message) || isPrivacyRequest(result.reply) ? 'PRIVACY_HOLD' : 'HUMAN')
-      : null
+    !resetApplied && result.handoff ? result.controlMode ?? 'HUMAN' : null
   const privacyHold = handoffMode === 'PRIVACY_HOLD'
   const nextHistory = resetApplied || privacyHold
     ? []

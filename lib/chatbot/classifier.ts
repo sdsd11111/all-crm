@@ -22,10 +22,9 @@ export type IngressClassificationInput = {
 
 const QR_PATTERN = /^(?:hola[,.]?\s+mi\s+c[oó]digo\s+es\s+)?(MEM-[A-Z0-9-]+|RET-[A-Z0-9-]+|EVAL-[A-Z0-9-]+|MEM|RET|EVAL)$/i
 
-const PRIVACY_PATTERN = /\b(privacidad|proteccion de datos|datos personales|mis datos|retir\w*|elimin\w*|borr\w*|borrar\w*|foto|fotos|imagen|publicidad|consentimiento)\b/i
-const PRIVACY_UNSUBSCRIBE_PATTERN = /\b(?:dejar de recibir|no mas)\s+(?:mensajes|ofertas|promociones|publicidad)\b/i
-const HUMAN_PATTERN = /\b(hablar con|persona|humano|humana|asesor|recepcion|reclamo|queja)\b/i
 const COMMERCIAL_PATTERN = /\b(precio|precios|plan|planes|cuanto cuesta|cuanto vale|costo|tarifa|mensualidad|mensual|trimestral|semestral|anual|inscripcion|matricula|horario|horarios|abren|cierran|promo|promocion|promociones|descuento|descuentos|pase diario|sede|sedes)\b/i
+// Solo se usa para no confundir una frase de servicio/privacidad con un nombre de socio en Club.
+const NON_NAME_PATTERN = /\b(hablar con|persona|humano|humana|asesor|recepcion|reclamo|queja|privacidad|proteccion de datos|datos personales|mis datos|retir\w*|elimin\w*|borr\w*|borrar\w*|foto|fotos|imagen|publicidad|consentimiento|dejar de recibir|no mas)\b/i
 
 export const BALANCE_COMMANDS = [
   '/saldo', 'saldo', 'mi saldo', 'cuanto tengo', 'cuanto tengo en mi wallet',
@@ -51,15 +50,6 @@ export function isStrictQrCommand(rawText: string): boolean {
   return rawText.trim().length <= 80 && QR_PATTERN.test(rawText.trim())
 }
 
-export function isPrivacyRequest(text: string): boolean {
-  const normalized = normalize(text)
-  return PRIVACY_PATTERN.test(normalized) || PRIVACY_UNSUBSCRIBE_PATTERN.test(normalized)
-}
-
-export function isHumanRequest(text: string): boolean {
-  return HUMAN_PATTERN.test(normalize(text))
-}
-
 export function isCommercialQuery(text: string): boolean {
   return COMMERCIAL_PATTERN.test(normalize(text))
 }
@@ -75,7 +65,13 @@ export function looksLikePersonName(rawText: string): boolean {
   const words = trimmed.split(/\s+/).filter(Boolean)
   if (words.length > 6) return false
   const normalized = normalize(trimmed)
-  if (isCommercialQuery(trimmed) || isPrivacyRequest(trimmed) || isHumanRequest(trimmed) || isBalanceQuery(trimmed)) return false
+  if (
+    isCommercialQuery(trimmed) ||
+    NON_NAME_PATTERN.test(normalized) ||
+    isBalanceQuery(trimmed)
+  ) {
+    return false
+  }
   if (['hola', 'buenas', 'buenos dias', 'buenas tardes', 'buenas noches', 'si', 'no', 'ok', 'okay'].includes(normalized)) return false
   return true
 }
@@ -86,13 +82,11 @@ export function classifyIncomingMessage(input: IngressClassificationInput): Ingr
 
   if (isResetCommand(rawText)) return 'bot'
 
-  // Si una persona tomó el control, el bot no responde automáticamente.
-  if (state.controlledByHuman || state.privacyHold) {
-    return isPrivacyRequest(rawText) ? 'privacy' : 'human'
-  }
+  // Modo de control de la conversación (estado persistido, no clasificación por palabras).
+  if (state.privacyHold) return 'privacy'
+  if (state.controlledByHuman) return 'human'
 
   if (input.hasMedia) {
-    if (isPrivacyRequest(rawText)) return 'privacy'
     const hasPendingClubState =
       state.pendingName ||
       state.pendingBranch ||
@@ -105,8 +99,8 @@ export function classifyIncomingMessage(input: IngressClassificationInput): Ingr
   }
 
   if (isStrictQrCommand(rawText)) return 'club'
-  if (isPrivacyRequest(rawText)) return 'privacy'
-  if (isHumanRequest(rawText)) return 'human'
+
+  // El resto del lenguaje natural (incluidas privacidad y atención humana) lo interpreta la IA con tools.
 
   // Estados conversacionales de Club: solo se respeta la entrada esperada.
   if (state.pendingName) {
