@@ -19,7 +19,7 @@ Rama local: `main`. Los cambios de IA con herramientas están en local, sin push
   - `POST /api/internal/chatbot/simulate`: simulación interna en seco, sin IA, sin Evolution, sin alta de socio y sin memoria. La interfaz de simulador fue retirada de `/admin` por indicación del propietario; el endpoint interno se conserva para pruebas de backend.
   - `GET|POST|PATCH /api/superadmin/tenants/[id]/chatbot`: consulta, configuración y rotación de credencial.
 - **Simulador demo:** responde precios exclusivamente desde planes oficiales de ALLCRM, horarios desde la configuración por sede y deriva privacidad o atención humana sin IA. Es solo una herramienta interna de pruebas en seco; el chat real de WhatsApp usa IA con herramientas.
-- **Pruebas:** `npm run test:chatbot` (18 pruebas). `npx tsc --noEmit` correcto.
+- **Pruebas:** `npm run test:chatbot` (19 pruebas). `npx tsc --noEmit` correcto.
 
 ## Motor SaaS · base implementada
 
@@ -34,7 +34,7 @@ Rama local: `main`. Los cambios de IA con herramientas están en local, sin push
 
 ## IA con herramientas (tool calling)
 
-- `lib/chatbot/tools.ts` registra 9 herramientas server-side: `consultar_planes`, `consultar_horarios`, `consultar_promociones`, `consultar_membresia`, `consultar_saldo`, `consultar_cashback`, `derivar_privacidad`, `derivar_humano`, `reiniciar_conversacion`.
+- `lib/chatbot/tools.ts` registra 9 herramientas server-side: `consultar_planes`, `consultar_horarios`, `consultar_sedes` (dirección/teléfono oficial de `Branch`), `consultar_promociones`, `consultar_membresia`, `consultar_saldo`, `consultar_cashback`, `derivar_privacidad`, `derivar_humano`. El reinicio es solo el comando determinista `/reset` (no se expone tool a la IA).
 - La IA interpreta lenguaje natural, mantiene contexto reciente recortado (últimos 8 turnos) y decide qué herramienta llamar. El prompt ya no incrusta catálogo, horarios, promociones, nombre ni datos de socio.
 - Las herramientas usan únicamente el contexto del tenant cargado por el servidor (planes/sedes de `MembershipPlan`/`Branch`, configuración de sede, lectura de `Customer`/`Wallet` por `tenantId + phone`). El modelo no puede elegir `tenantId` ni cliente en los argumentos.
 - `consultar_membresia`, `consultar_saldo` y `consultar_cashback` devuelven una respuesta factual formateada directamente desde el servidor; el saldo/membresía no se envía al modelo. La billetera congelada muestra saldo efectivo `$0.00` con aviso, igual que la regla de visualización de Club.
