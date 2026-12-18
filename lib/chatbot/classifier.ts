@@ -1,4 +1,4 @@
-export type IngressRoute = 'club' | 'bot' | 'privacy' | 'human' | 'media' | 'clarify'
+export type IngressRoute = 'club' | 'bot' | 'privacy' | 'human' | 'media'
 
 export type ClubStateSnapshot = {
   hasCustomer: boolean
@@ -20,9 +20,9 @@ export type IngressClassificationInput = {
 
 const QR_PATTERN = /^(?:hola[,.]?\s+mi\s+c[oó]digo\s+es\s+)?(MEM-[A-Z0-9-]+|RET-[A-Z0-9-]+|EVAL-[A-Z0-9-]+|MEM|RET|EVAL)$/i
 
-const PRIVACY_PATTERN = /\b(privacidad|datos personales|mis datos|retir\w*|elimin\w*|borr\w*|borrar\w*|foto|fotos|imagen|publicidad|consentimiento)\b/i
+const PRIVACY_PATTERN = /\b(privacidad|proteccion de datos|datos personales|mis datos|retir\w*|elimin\w*|borr\w*|borrar\w*|foto|fotos|imagen|publicidad|consentimiento)\b/i
+const PRIVACY_UNSUBSCRIBE_PATTERN = /\b(?:dejar de recibir|no mas)\s+(?:mensajes|ofertas|promociones|publicidad)\b/i
 const HUMAN_PATTERN = /\b(hablar con|persona|humano|humana|asesor|recepcion|reclamo|queja)\b/i
-const AMBIGUOUS_BAJA_PATTERN = /\b(?:darme de baja|dar de baja|cancelar (?:mi|la) membresia|baja de (?:mi|la) membresia)\b/i
 const COMMERCIAL_PATTERN = /\b(precio|precios|plan|planes|cuanto cuesta|cuanto vale|costo|tarifa|mensualidad|mensual|trimestral|semestral|anual|inscripcion|matricula|horario|horarios|abren|cierran|promo|promocion|promociones|descuento|descuentos|pase diario|sede|sedes)\b/i
 
 export const BALANCE_COMMANDS = [
@@ -50,15 +50,12 @@ export function isStrictQrCommand(rawText: string): boolean {
 }
 
 export function isPrivacyRequest(text: string): boolean {
-  return PRIVACY_PATTERN.test(normalize(text))
+  const normalized = normalize(text)
+  return PRIVACY_PATTERN.test(normalized) || PRIVACY_UNSUBSCRIBE_PATTERN.test(normalized)
 }
 
 export function isHumanRequest(text: string): boolean {
   return HUMAN_PATTERN.test(normalize(text))
-}
-
-export function isAmbiguousBaja(text: string): boolean {
-  return AMBIGUOUS_BAJA_PATTERN.test(normalize(text))
 }
 
 export function isCommercialQuery(text: string): boolean {
@@ -99,7 +96,6 @@ export function classifyIncomingMessage(input: IngressClassificationInput): Ingr
   if (isStrictQrCommand(rawText)) return 'club'
   if (isPrivacyRequest(rawText)) return 'privacy'
   if (isHumanRequest(rawText)) return 'human'
-  if (isAmbiguousBaja(rawText)) return 'clarify'
 
   // Estados conversacionales de Club: solo se respeta la entrada esperada.
   if (state.pendingName) {

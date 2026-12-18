@@ -159,7 +159,7 @@ export async function routeIncomingMessageToChatbot(
     return { stop: true, status: 'chatbot_contingency' }
   }
 
-  if (route === 'privacy' || route === 'human' || route === 'media' || route === 'clarify') {
+  if (route === 'privacy' || route === 'human' || route === 'media') {
     return recordHandoff(db, input, conversationKey, route, conversationWhere)
   }
 
@@ -179,26 +179,17 @@ async function recordHandoff(
   db: ChatbotDb,
   input: ChatbotIngressInput,
   conversationKey: string,
-  route: 'privacy' | 'human' | 'media' | 'clarify',
+  route: 'privacy' | 'human' | 'media',
   conversationWhere: ConversationWhere
 ): Promise<ChatbotIngressResult> {
-  const status =
-    route === 'privacy'
-      ? 'privacy_handoff'
-      : route === 'media'
-        ? 'media_unsupported'
-        : route === 'clarify'
-          ? 'clarify_handoff'
-          : 'human_handoff'
+  const status = route === 'privacy' ? 'privacy_handoff' : route === 'media' ? 'media_unsupported' : 'human_handoff'
   const controlMode = route === 'privacy' ? 'PRIVACY_HOLD' : 'HUMAN'
   const replyText =
     route === 'privacy'
       ? PRIVACY_REPLY
       : route === 'media'
         ? 'Por ahora solo puedo atender mensajes de texto. Te derivamos con recepción para ayudarte.'
-        : route === 'clarify'
-          ? 'Para orientarte: ¿te refieres a darte de baja de tu membresía, a dejar de recibir mensajes o al uso de tu imagen/datos personales? Si es sobre tu membresía, lo atiende recepción.'
-          : HUMAN_REPLY
+        : HUMAN_REPLY
   try {
     await db.$transaction(async (tx) => {
       await tx.chatbotInboundEvent.create({

@@ -420,9 +420,13 @@ test('clasificador de entrada: Club, bot, privacidad, humano y multimedia', () =
   assert.equal(classify('/reset', { controlledByHuman: true }), 'bot')
   assert.equal(classify('reiniciar', { controlledByHuman: true }), 'human')
   assert.equal(classify('borren mis datos personales'), 'privacy')
-  assert.equal(classify('Quiero darme de baja'), 'clarify')
-  assert.equal(classify('quiero cancelar mi membresía'), 'clarify')
+  // La baja ambigua la entiende la IA (no es puerta determinista); privacidad explícita sí deriva sin IA.
+  assert.equal(classify('Quiero darme de baja'), 'bot')
+  assert.equal(classify('quiero cancelar mi membresía'), 'bot')
   assert.equal(classify('Quiero darme de baja y retirar mis datos'), 'privacy')
+  assert.equal(classify('Quiero darme de baja de la protección de datos'), 'privacy')
+  assert.equal(classify('Quiero dejar de recibir mensajes'), 'privacy')
+  assert.equal(classify('No más promociones por favor'), 'privacy')
 })
 
 test('guardrails del servidor: bloquea precios y enlaces inventados por la IA', () => {
