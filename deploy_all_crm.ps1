@@ -1,5 +1,5 @@
 $ErrorActionPreference = 'Stop'
-
+# ./deploy_all_crm.ps1
 # Clave SSH segura para este VPS
 $keyDst = "$PSScriptRoot\vps-entrada\agenda_vps_nueva"
 $vpsHost = "root@178.238.238.158"
