@@ -129,8 +129,11 @@ Helpers en `lib/permissions.ts` (probados con tests) y `lib/api-guard.ts`:
   autocompletado desde el personal de todo el gimnasio; campos Usuario y
   Contraseña con botón **Generar** automático (`lib/user-credentials.ts`). El
   autocompletado agrupa por nombre normalizado al personal repetido entre sedes
-  (p. ej. “Carlos Rivas · Centro, Sur”) como una sola persona y preselecciona sus
-  sedes (`lib/staff-grouping.ts`); el usuario se crea una sola vez.
+  (p. ej. “Carlos Rivas · Centro, Sur”) como una sola persona, incluidas
+  variantes con apellido extra (p. ej. “David Alfonso Montaleza” y “David Alfonso
+  Montaleza Quizphe” → “David Alfonso Montaleza Quizphe · Sur, UTPL”), y
+  preselecciona sus sedes (`lib/staff-grouping.ts`); el usuario se crea una sola
+  vez. El desplegable incluye a todo el personal activo de las 3 sedes.
 - Nueva página `/club/auditoria` (Admin): listado de eventos con filtros por
   persona y acción, mostrando nombre del actor, sede y cuándo ingresó/hizo cada
   acción.
@@ -139,12 +142,12 @@ Helpers en `lib/permissions.ts` (probados con tests) y `lib/api-guard.ts`:
 
 ## 7. Pruebas
 
-- Nuevo `tests/roles/roles.test.ts` (11 pruebas): roles, denegación por defecto,
+- Nuevo `tests/roles/roles.test.ts` (12 pruebas): roles, denegación por defecto,
   permisos administrativos, acceso/filtro/resolución de sedes, rutas admin,
   redacción de auditoría, token con `staffId`, hash de contraseña, validación y
   generación automática de usuario/contraseña y agrupación de personal repetido
-  por sede.
-- `npm run test:roles`: 11/11 OK.
+  por sede (incluidas variantes de nombre con apellido extra).
+- `npm run test:roles`: 12/12 OK.
 - `npm run test:chatbot`: 21/21 OK (regresión del chatbot intacta).
 - `npx tsc --noEmit`: OK.
 - `npx prisma generate`: OK.

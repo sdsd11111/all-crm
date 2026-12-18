@@ -227,8 +227,13 @@ export default function UsersPage() {
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div className="relative">
-            <label className="block text-[11px] font-bold text-zinc-300 uppercase tracking-wider mb-1">
-              Nombre
+            <label className="flex items-center justify-between gap-2 text-[11px] font-bold text-zinc-300 uppercase tracking-wider mb-1">
+              <span>Nombre</span>
+              {!editingId && (
+                <span className="text-[10px] font-mono normal-case tracking-normal text-zinc-500">
+                  {staffOptions.length} personas · todas las sedes
+                </span>
+              )}
             </label>
             <input
               type="text"

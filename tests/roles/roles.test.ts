@@ -216,3 +216,24 @@ test('personal repetido por sede se agrupa como una persona con varias sedes', (
   assert.ok(sofia)
   assert.equal(sofia!.hasUser, true)
 })
+
+test('personal con apellido extra en otra sede se agrupa como la misma persona', () => {
+  const grouped = groupStaffOptions([
+    { id: 'd-1', name: 'David Alfonso Montaleza', role: 'ENTRENADOR', username: null, branchId: 'b-sur', branchName: 'Sur' },
+    { id: 'd-2', name: 'David Alfonso Montaleza Quizphe', role: 'ENTRENADOR', username: null, branchId: 'b-utpl', branchName: 'UTPL' },
+    { id: 'd-3', name: 'David Alejandro Ludeña Cordova', role: 'ENTRENADOR', username: null, branchId: 'b-centro', branchName: 'Centro' },
+    { id: 'd-4', name: 'David Alejandro Ludeña Cordova', role: 'ENTRENADOR', username: null, branchId: 'b-sur', branchName: 'Sur' },
+  ])
+
+  assert.equal(grouped.length, 2)
+  const davidAlfonso = grouped.find((g) => g.branches.includes('UTPL'))
+  assert.ok(davidAlfonso)
+  assert.deepEqual(davidAlfonso!.staffIds, ['d-1', 'd-2'])
+  assert.deepEqual(davidAlfonso!.branches, ['Sur', 'UTPL'])
+  assert.equal(davidAlfonso!.name, 'David Alfonso Montaleza Quizphe')
+
+  const davidAlejandro = grouped.find((g) => g.branches.includes('Centro'))
+  assert.ok(davidAlejandro)
+  assert.deepEqual(davidAlejandro!.branches, ['Centro', 'Sur'])
+  assert.equal(grouped.some((g) => g.name.includes('Alfonso') && g.name.includes('Alejandro')), false)
+})
