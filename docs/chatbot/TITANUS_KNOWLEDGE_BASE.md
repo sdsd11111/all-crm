@@ -54,9 +54,11 @@ frente separado y no se incluyen en este alcance.
 - Horario publicado por la UTPL: Lun–Vie 06:00–21:00; Sáb 08:00–13:00; Dom sin horario publicado.
 - Contacto institucional UTPL: Patricio Ortega, `oporteja@utpl.edu.ec`, (07) 370 1444 ext. 2648.
   (Es contacto institucional del complejo, no necesariamente administración comercial de Titanus.)
-- **Cargado en el demo el 2026-12-18:** horario UTPL en `ChatbotSettings` (versión 3) y
-  direcciones/teléfonos de Centro, Sur y UTPL en `Branch`. Aplica solo al tenant demo;
-  Titanus real sigue sin cambios.
+- **Cargado en el demo el 2026-12-18:** horario UTPL en `ChatbotSettings` (versión 3),
+  direcciones/teléfonos de Centro, Sur y UTPL en `Branch`, e información general aprobada
+  (servicios, instalaciones, beneficios, FAQ, notas) en `ChatbotSettings.generalInfo`
+  para la tool `consultar_informacion_general`. Aplica solo al tenant demo; Titanus real
+  sigue sin cambios. Precios siguen saliendo únicamente de `MembershipPlan`.
 
 ## 3. Servicios e instalaciones (público)
 

@@ -19,7 +19,7 @@ Rama local: `main`. Los cambios de IA con herramientas están en local, sin push
   - `POST /api/internal/chatbot/simulate`: simulación interna en seco, sin IA, sin Evolution, sin alta de socio y sin memoria. La interfaz de simulador fue retirada de `/admin` por indicación del propietario; el endpoint interno se conserva para pruebas de backend.
   - `GET|POST|PATCH /api/superadmin/tenants/[id]/chatbot`: consulta, configuración y rotación de credencial.
 - **Simulador demo:** responde precios exclusivamente desde planes oficiales de ALLCRM, horarios desde la configuración por sede y deriva privacidad o atención humana sin IA. Es solo una herramienta interna de pruebas en seco; el chat real de WhatsApp usa IA con herramientas.
-- **Pruebas:** `npm run test:chatbot` (19 pruebas). `npx tsc --noEmit` correcto.
+- **Pruebas:** `npm run test:chatbot` (20 pruebas). `npx tsc --noEmit` correcto.
 
 ## Motor SaaS · base implementada
 
@@ -34,12 +34,14 @@ Rama local: `main`. Los cambios de IA con herramientas están en local, sin push
 
 ## IA con herramientas (tool calling)
 
-- `lib/chatbot/tools.ts` registra 9 herramientas server-side: `consultar_planes`, `consultar_horarios`, `consultar_sedes` (dirección/teléfono oficial de `Branch`), `consultar_promociones`, `consultar_membresia`, `consultar_saldo`, `consultar_cashback`, `derivar_privacidad`, `derivar_humano`. El reinicio es solo el comando determinista `/reset` (no se expone tool a la IA).
+- `lib/chatbot/tools.ts` registra 10 herramientas server-side: `consultar_planes`, `consultar_horarios`, `consultar_sedes` (dirección/teléfono oficial de `Branch`), `consultar_informacion_general` (información aprobada por empresa guardada en `ChatbotSettings.generalInfo`), `consultar_promociones`, `consultar_membresia`, `consultar_saldo`, `consultar_cashback`, `derivar_privacidad`, `derivar_humano`. El reinicio es solo el comando determinista `/reset` (no se expone tool a la IA).
 - La IA interpreta lenguaje natural, mantiene contexto reciente recortado (últimos 8 turnos) y decide qué herramienta llamar. El prompt ya no incrusta catálogo, horarios, promociones, nombre ni datos de socio.
 - Las herramientas usan únicamente el contexto del tenant cargado por el servidor (planes/sedes de `MembershipPlan`/`Branch`, configuración de sede, lectura de `Customer`/`Wallet` por `tenantId + phone`). El modelo no puede elegir `tenantId` ni cliente en los argumentos.
 - `consultar_membresia`, `consultar_saldo` y `consultar_cashback` devuelven una respuesta factual formateada directamente desde el servidor; el saldo/membresía no se envía al modelo. La billetera congelada muestra saldo efectivo `$0.00` con aviso, igual que la regla de visualización de Club.
 - `consultar_horarios` revisa excepciones por fecha antes que el horario semanal; las fechas de promociones se evalúan en `America/Guayaquil`.
 - `derivar_privacidad`, `derivar_humano` y `reiniciar_conversacion` son control determinista: cambian `controlMode` (`PRIVACY_HOLD`/`HUMAN`/`BOT`), limpian contexto según corresponda y no acceden a expedientes.
+- **Información general:** `ChatbotSettings.generalInfo` (migración `0003_general_info`, aditiva) guarda por empresa descripción, servicios, instalaciones, beneficios, FAQ y notas aprobadas, sin precios/horarios/pagos. La tool `consultar_informacion_general` la expone; la disponibilidad por sede y políticas no confirmadas se derivan a recepción. Migración manual: `prisma/chatbot/migrations/0003_general_info/migration.sql` (también la aplica `scripts/apply-chatbot-sql.ts`).
+- **Baja ambigua:** “quiero darme de baja” se clasifica como `clarify`: responde pregunta fija (membresía / mensajes / imagen-datos) y pasa a `HUMAN` sin IA. Si luego pide privacidad explícita, prevalece `PRIVACY_HOLD`.
 - **Reinicio:** `/reset` es el único comando que reinicia la conversación (frases naturales como `reiniciar` o `empezar de nuevo` ya no la reinician). Al procesarse, reemplaza lotes pendientes, elimina de la base la fila `ChatbotConversation` de ese número (`tenantId + instancia + conversationKey`), borra lotes y salidas anteriores, y limpia el texto de eventos de entrada de ruta bot conservando solo la clave técnica de deduplicación. Las entradas de privacidad/atención humana se conservan intactas y `/reset` no sale de `PRIVACY_HOLD`. No modifica registros de Club.
 - Coordinación con Club intacta: QR, comandos y estados pendientes `MEM`/`RET`/`EVAL` siguen decidiéndose antes de la IA en el webhook; al no haber estado pendiente, el bot retoma. No se copió ni modificó el controlador de Club.
 - Guardrails del servidor: las respuestas del modelo se validan contra precios oficiales y enlaces permitidos; una invención deriva a recepción. Las respuestas factuales del servidor se marcan `serverAuthored` y solo se valida longitud.
