@@ -1,7 +1,10 @@
 import { NextResponse } from 'next/server';
 import getPool from '@/lib/mysql';
+import { requireGymAdmin } from '@/lib/api-guard';
 
 export async function GET(request: Request) {
+    const guard = await requireGymAdmin(request);
+    if (guard.errorResponse) return guard.errorResponse;
     try {
         const { searchParams } = new URL(request.url);
         const page = parseInt(searchParams.get('page') || '1');

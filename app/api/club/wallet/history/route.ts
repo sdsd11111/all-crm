@@ -1,11 +1,16 @@
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { getTenantFromRequest } from '@/lib/getTenant'
+import { canManagerAccessCustomer } from '@/lib/branch-scope'
+import { normalizeGymRole } from '@/lib/permissions'
 
 // GET /api/club/wallet/history?customerId=...&page=1&pageSize=20&type=ALL&dateFrom=&dateTo=
 export async function GET(req: Request) {
   try {
-    const { tenantId } = await getTenantFromRequest(req)
+    const { tenantId, role, branchId, allowedBranchIds } = await getTenantFromRequest(req)
+    if (!normalizeGymRole(role)) {
+      return NextResponse.json({ error: 'Rol sin acceso' }, { status: 403 })
+    }
     const { searchParams } = new URL(req.url)
     const customerId = searchParams.get('customerId')
     const page = Math.max(1, parseInt(searchParams.get('page') || '1'))
@@ -30,6 +35,17 @@ export async function GET(req: Request) {
 
     if (!customer) {
       return NextResponse.json({ error: 'Cliente no encontrado o no pertenece a su club' }, { status: 404 })
+    }
+
+    const allowedCustomer = await canManagerAccessCustomer({
+      tenantId,
+      role,
+      activeBranchId: branchId,
+      allowedBranchIds,
+      customerId: customer.id,
+    })
+    if (!allowedCustomer) {
+      return NextResponse.json({ error: 'No autorizado para ver socios de otra sede' }, { status: 403 })
     }
 
     const wallet = customer.wallets[0]

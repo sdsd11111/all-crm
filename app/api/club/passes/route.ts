@@ -1,24 +1,38 @@
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { sendWhatsAppMessage } from '@/lib/evolution'
+import { getTenantFromRequest } from '@/lib/getTenant'
+import { isGymAdmin, normalizeGymRole } from '@/lib/permissions'
+import { canManagerAccessCustomer } from '@/lib/branch-scope'
+import { recordAudit } from '@/lib/audit'
 
 export async function GET(req: Request) {
   try {
+    const { tenantId, role, branchId, allowedBranchIds } = await getTenantFromRequest(req)
+    if (!normalizeGymRole(role)) {
+      return NextResponse.json({ error: 'Rol sin acceso' }, { status: 403 })
+    }
+
     const { searchParams } = new URL(req.url)
     const code = searchParams.get('code')
-    const tenantSlug = searchParams.get('tenant') || 'titanus-gym'
 
     const tenant = await prisma.tenant.findUnique({
-      where: { slug: tenantSlug },
+      where: { id: tenantId },
     })
     if (!tenant) {
       return NextResponse.json({ error: 'Tenant no encontrado' }, { status: 404 })
     }
 
     if (!code) {
-      // Listar pases recientes para auditoría en el Dashboard
+      const whereClause: any = { tenantId: tenant.id }
+      if (!isGymAdmin(role)) {
+        if (!branchId || !allowedBranchIds.includes(branchId)) {
+          return NextResponse.json({ passes: [] })
+        }
+        whereClause.sponsor = { payments: { some: { tenantId: tenant.id, branchId } } }
+      }
       const passes = await prisma.friendPass.findMany({
-        where: { tenantId: tenant.id },
+        where: whereClause,
         include: {
           sponsor: {
             select: { id: true, name: true, phone: true },
@@ -30,7 +44,6 @@ export async function GET(req: Request) {
       return NextResponse.json({ passes })
     }
 
-    // Verificar código específico
     const normalizedCode = code.trim().toUpperCase()
     const pass = await prisma.friendPass.findUnique({
       where: { code: normalizedCode },
@@ -46,6 +59,17 @@ export async function GET(req: Request) {
         valid: false,
         error: 'El código no existe o no pertenece a este gimnasio.',
       }, { status: 404 })
+    }
+
+    const allowedCustomer = await canManagerAccessCustomer({
+      tenantId,
+      role,
+      activeBranchId: branchId,
+      allowedBranchIds,
+      customerId: pass.sponsorId,
+    })
+    if (!allowedCustomer) {
+      return NextResponse.json({ valid: false, error: 'No autorizado para esta sede' }, { status: 403 })
     }
 
     if (pass.status === 'REDEEMED') {
@@ -75,22 +99,28 @@ export async function GET(req: Request) {
       },
     })
   } catch (error: any) {
-    console.error('Error al consultar friend pass:', error)
-    return NextResponse.json({ error: error.message }, { status: 500 })
+    const status = error?.status || 500
+    return NextResponse.json({ error: error.message }, { status })
   }
 }
 
 export async function POST(req: Request) {
   try {
+    const { tenantId, role, staffId, branchId, allowedBranchIds } = await getTenantFromRequest(req)
+    const normalizedRole = normalizeGymRole(role)
+    if (!normalizedRole) {
+      return NextResponse.json({ error: 'Rol sin acceso' }, { status: 403 })
+    }
+
     const body = await req.json()
-    const { passId, redeemedByName, redeemedByPhone, tenantSlug = 'titanus-gym' } = body
+    const { passId, redeemedByName, redeemedByPhone } = body
 
     if (!passId || !redeemedByName) {
       return NextResponse.json({ error: 'Faltan campos requeridos (passId, redeemedByName)' }, { status: 400 })
     }
 
     const tenant = await prisma.tenant.findUnique({
-      where: { slug: tenantSlug },
+      where: { id: tenantId },
     })
     if (!tenant) {
       return NextResponse.json({ error: 'Tenant no encontrado' }, { status: 404 })
@@ -107,6 +137,17 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Pase no encontrado' }, { status: 404 })
     }
 
+    const allowedCustomer = await canManagerAccessCustomer({
+      tenantId,
+      role,
+      activeBranchId: branchId,
+      allowedBranchIds,
+      customerId: pass.sponsorId,
+    })
+    if (!allowedCustomer) {
+      return NextResponse.json({ error: 'No autorizado para canjear pases de otra sede' }, { status: 403 })
+    }
+
     if (pass.status === 'REDEEMED') {
       return NextResponse.json({ error: 'Este pase ya fue utilizado previamente' }, { status: 400 })
     }
@@ -115,7 +156,6 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Este pase está vencido' }, { status: 400 })
     }
 
-    // 1. Canjear el pase atómicamente
     const updatedPass = await prisma.friendPass.update({
       where: { id: passId },
       data: {
@@ -126,13 +166,12 @@ export async function POST(req: Request) {
       },
     })
 
-    // 2. Si el amigo dio su WhatsApp, enviar mensaje de bienvenida del gym
     if (redeemedByPhone && tenant.evolutionInstanceName) {
       const cleanPhone = redeemedByPhone.replace(/\D/g, '')
       try {
         await sendWhatsAppMessage(
           cleanPhone,
-          `🏋️ *¡BIENVENIDO A ${tenant.name.toUpperCase()}!*\n\nHola *${redeemedByName.trim()}*! 👋\n\nTu *Pase de Cortesía de 1 Día* ha sido canjeado exitosamente en recepción por invitación de *${pass.sponsor.name}*.\n\nDisfruta tu entrenamiento al máximo hoy. 💪🔥`,
+          `✨ *¡BIENVENIDO A ${tenant.name.toUpperCase()}!*\n\nHola *${redeemedByName.trim()}*! 👋\n\nTu *Pase de Cortesía de 1 Día* ha sido canjeado exitosamente en recepción por invitación de *${pass.sponsor.name}*.\n\nDisfruta tu entrenamiento al máximo hoy. 💪🔥`,
           tenant.evolutionInstanceName
         )
       } catch (err) {
@@ -140,13 +179,23 @@ export async function POST(req: Request) {
       }
     }
 
+    await recordAudit({
+      tenantId,
+      actor: { type: normalizedRole, id: staffId ?? null, role },
+      branchId: branchId ?? null,
+      action: 'FRIEND_PASS_REDEEM',
+      entityType: 'FriendPass',
+      entityId: pass.id,
+      metadata: { sponsorId: pass.sponsorId },
+    })
+
     return NextResponse.json({
       success: true,
       pass: updatedPass,
       message: 'Pase canjeado con éxito. Acceso concedido al amigo.',
     })
   } catch (error: any) {
-    console.error('Error al canjear friend pass:', error)
-    return NextResponse.json({ error: error.message }, { status: 500 })
+    const status = error?.status || 500
+    return NextResponse.json({ error: error.message }, { status })
   }
 }

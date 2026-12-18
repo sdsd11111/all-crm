@@ -2,11 +2,17 @@ import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { sendWhatsAppMessage } from '@/lib/evolution'
 import { getTenantFromRequest } from '@/lib/getTenant'
+import { canManagerAccessCustomer } from '@/lib/branch-scope'
+import { normalizeGymRole } from '@/lib/permissions'
+import { recordAudit } from '@/lib/audit'
 
 // POST /api/club/wallet: Canjea saldo de la billetera en recepción para el tenant autenticado
 export async function POST(req: Request) {
   try {
-    const { tenantId } = await getTenantFromRequest(req)
+    const { tenantId, role, staffId, branchId, allowedBranchIds } = await getTenantFromRequest(req)
+    if (!normalizeGymRole(role)) {
+      return NextResponse.json({ error: 'Rol sin acceso' }, { status: 403 })
+    }
     const { customerId, amountToRedeem, description } = await req.json()
 
     const customer = await prisma.customer.findFirst({
@@ -19,6 +25,17 @@ export async function POST(req: Request) {
 
     if (!customer) {
       return NextResponse.json({ error: 'Socio no encontrado o no pertenece a su club' }, { status: 404 })
+    }
+
+    const allowedCustomer = await canManagerAccessCustomer({
+      tenantId,
+      role,
+      activeBranchId: branchId,
+      allowedBranchIds,
+      customerId: customer.id,
+    })
+    if (!allowedCustomer) {
+      return NextResponse.json({ error: 'No autorizado para operar socios de otra sede' }, { status: 403 })
     }
 
     const wallet = customer.wallets[0]
@@ -62,6 +79,16 @@ export async function POST(req: Request) {
       `🎟️ *${customer.tenant.name} - Canje Exitoso*\nSe ha descontado *$${amountToRedeem} USD* de tu monedero digital.\nTu nuevo saldo disponible es: *$${newBalance.toFixed(2)} USD*.`,
       customer.tenant.evolutionInstanceName
     )
+
+    await recordAudit({
+      tenantId,
+      actor: { type: normalizeGymRole(role)!, id: staffId ?? null, role },
+      branchId: branchId ?? null,
+      action: 'WALLET_REDEEM',
+      entityType: 'Wallet',
+      entityId: wallet.id,
+      metadata: { customerId: customer.id, amount: Number(amountToRedeem) },
+    })
 
     return NextResponse.json({ success: true, newBalance })
   } catch (error: any) {

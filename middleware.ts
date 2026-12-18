@@ -1,13 +1,14 @@
 import { NextResponse } from 'next/server'
 import type { NextRequest } from 'next/server'
 import { verifyTenantToken, verifySuperAdminToken, TENANT_COOKIE_NAME, SUPERADMIN_COOKIE_NAME } from '@/lib/auth'
+import { canAccessPathByRole } from '@/lib/permissions'
 
 function checkLegacyTitanusSession(session: string): boolean {
   try {
     const decoded = typeof atob === 'function' ? atob(session) : Buffer.from(session, 'base64').toString('utf-8')
     const [user, , secret] = decoded.split(':')
-    const serverSecret = process.env.DASHBOARD_SECRET || 'spartan_fortress_2025_titanus_gym'
-    return user === 'Titanus Gym' && secret === serverSecret
+    const serverSecret = process.env.DASHBOARD_SECRET
+    return Boolean(serverSecret) && user === 'Titanus Gym' && secret === serverSecret
   } catch {
     return false
   }
@@ -56,11 +57,13 @@ export async function middleware(request: NextRequest) {
   const tenantCookie = request.cookies.get(TENANT_COOKIE_NAME)?.value
   const legacyCookie = request.cookies.get('titanus_session')?.value
   let isTenantValid = false
+  let tenantRole: string | undefined
 
   if (tenantCookie) {
     try {
-      await verifyTenantToken(tenantCookie)
+      const payload = await verifyTenantToken(tenantCookie)
       isTenantValid = true
+      tenantRole = payload.role || 'OWNER'
     } catch {
       isTenantValid = false
     }
@@ -91,6 +94,15 @@ export async function middleware(request: NextRequest) {
   // Si no está autenticado y no es ruta pública, redirigir a /login
   if (!isTenantValid && !isPublicPath) {
     return NextResponse.redirect(new URL('/login', request.url))
+  }
+
+  // Rutas administrativas solo para Admin del gimnasio (OWNER/ADMIN).
+  // El Manager solo opera sedes asignadas: dashboard, podio, billetera y seleccion de sede.
+  if (isTenantValid) {
+    const role = tenantRole || 'OWNER'
+    if (!canAccessPathByRole(role, pathname)) {
+      return NextResponse.redirect(new URL('/club/dashboard', request.url))
+    }
   }
 
   return NextResponse.next()

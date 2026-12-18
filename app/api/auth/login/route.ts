@@ -1,7 +1,11 @@
 import { NextResponse } from 'next/server'
-import crypto from 'crypto'
 import { prisma } from '@/lib/prisma'
 import { signTenantToken, TENANT_COOKIE_NAME } from '@/lib/auth'
+import { hashPasswordSha256 } from '@/lib/password'
+import { normalizeGymRole } from '@/lib/permissions'
+import { recordAudit } from '@/lib/audit'
+
+const DEFAULT_LEGACY_PASSWORD = 'Contraseña123.'
 
 export async function POST(request: Request) {
   try {
@@ -24,13 +28,18 @@ export async function POST(request: Request) {
       })
 
       if (titanusTenant) {
-        const inputHash = crypto.createHash('sha256').update(password).digest('hex')
+        const inputHash = hashPasswordSha256(password)
         const isValid =
           (titanusTenant.ownerPasswordHash && titanusTenant.ownerPasswordHash === inputHash) ||
-          password === 'Contraseña123.'
+          password === DEFAULT_LEGACY_PASSWORD
 
         if (isValid) {
-          // Buscar sucursales para que el cliente pueda elegir sede al loguearse
+          if (!titanusTenant.isActive) {
+            return NextResponse.json(
+              { success: false, error: 'La cuenta del gimnasio se encuentra inactiva' },
+              { status: 403 }
+            )
+          }
           const branches = await prisma.branch.findMany({
             where: { tenantId: titanusTenant.id, isActive: true },
             orderBy: [{ isMain: 'desc' }, { createdAt: 'asc' }],
@@ -44,17 +53,28 @@ export async function POST(request: Request) {
             'OWNER',
             mainBranch?.id
           )
+          await recordAudit({
+            tenantId: titanusTenant.id,
+            actor: { type: 'OWNER', role: 'OWNER' },
+            branchId: mainBranch?.id,
+            action: 'AUTH_LOGIN',
+            entityType: 'Tenant',
+            entityId: titanusTenant.id,
+            metadata: { role: 'OWNER' },
+          })
+
           const response = NextResponse.json({
             success: true,
             tenantSlug: titanusTenant.slug,
             token,
+            role: 'OWNER',
             branches,
           })
 
           response.cookies.set(TENANT_COOKIE_NAME, token, {
             httpOnly: true,
             path: '/',
-            maxAge: 604800, // 7 días
+            maxAge: 604800,
             sameSite: 'lax',
             secure: process.env.NODE_ENV === 'production',
           })
@@ -64,65 +84,172 @@ export async function POST(request: Request) {
       }
     }
 
-    // 2. Login multi-tenant dinámico por ownerEmail o slug
-    let tenant = await prisma.tenant.findUnique({
+    // 2. Login del administrador/dueño por ownerEmail o slug
+    let ownerTenant = await prisma.tenant.findUnique({
       where: { ownerEmail: inputIdentifier },
     })
 
-    if (!tenant) {
-      // Intentar también buscar por slug si el usuario ingresó el slug del gym
-      tenant = await prisma.tenant.findUnique({
+    if (!ownerTenant) {
+      ownerTenant = await prisma.tenant.findUnique({
         where: { slug: inputIdentifier.toLowerCase() },
       })
     }
 
-    if (!tenant) {
+    if (ownerTenant) {
+      const inputHash = hashPasswordSha256(password)
+      const passwordMatches =
+        ownerTenant.ownerPasswordHash === inputHash ||
+        (!ownerTenant.ownerPasswordHash && password === DEFAULT_LEGACY_PASSWORD)
+
+      if (!passwordMatches) {
+        return NextResponse.json(
+          { success: false, error: 'Credenciales Incorrectas' },
+          { status: 401 }
+        )
+      }
+
+      if (!ownerTenant.isActive) {
+        return NextResponse.json(
+          { success: false, error: 'La cuenta del gimnasio se encuentra inactiva' },
+          { status: 403 }
+        )
+      }
+
+      const branches = await prisma.branch.findMany({
+        where: { tenantId: ownerTenant.id, isActive: true },
+        orderBy: [{ isMain: 'desc' }, { createdAt: 'asc' }],
+        select: { id: true, name: true, code: true, isMain: true, address: true },
+      })
+
+      const mainBranch = branches.find((b) => b.isMain) || branches[0]
+      const token = await signTenantToken(ownerTenant.id, ownerTenant.slug, 'OWNER', mainBranch?.id)
+      await recordAudit({
+        tenantId: ownerTenant.id,
+        actor: { type: 'OWNER', role: 'OWNER' },
+        branchId: mainBranch?.id,
+        action: 'AUTH_LOGIN',
+        entityType: 'Tenant',
+        entityId: ownerTenant.id,
+        metadata: { role: 'OWNER' },
+      })
+
+      const response = NextResponse.json({
+        success: true,
+        tenantSlug: ownerTenant.slug,
+        token,
+        role: 'OWNER',
+        branches,
+      })
+
+      response.cookies.set(TENANT_COOKIE_NAME, token, {
+        httpOnly: true,
+        path: '/',
+        maxAge: 604800,
+        sameSite: 'lax',
+        secure: process.env.NODE_ENV === 'production',
+      })
+
+      return response
+    }
+
+    // 3. Login individual de Manager (Staff con rol MANAGER y sedes asignadas)
+    const staff = await prisma.staff.findFirst({
+      where: { email: inputIdentifier },
+      include: {
+        branchAssignments: {
+          include: { branch: true },
+        },
+      },
+    })
+
+    if (!staff || !staff.isActive || normalizeGymRole(staff.role) !== 'MANAGER') {
       return NextResponse.json(
         { success: false, error: 'Credenciales Incorrectas' },
         { status: 401 }
       )
     }
 
-    // Verificar contraseña con hash SHA-256
-    const inputHash = crypto.createHash('sha256').update(password).digest('hex')
-    const passwordMatches =
-      tenant.ownerPasswordHash === inputHash ||
-      (!tenant.ownerPasswordHash && password === 'Contraseña123.')
-
-    if (!passwordMatches) {
+    const staffPasswordHash = hashPasswordSha256(password)
+    if (!staff.passwordHash || staff.passwordHash !== staffPasswordHash) {
       return NextResponse.json(
         { success: false, error: 'Credenciales Incorrectas' },
         { status: 401 }
       )
     }
 
-    if (!tenant.isActive) {
+    const staffTenant = await prisma.tenant.findUnique({
+      where: { id: staff.tenantId },
+      select: { id: true, name: true, slug: true, isActive: true },
+    })
+    if (!staffTenant || !staffTenant.isActive) {
       return NextResponse.json(
         { success: false, error: 'La cuenta del gimnasio se encuentra inactiva' },
         { status: 403 }
       )
     }
 
-    // Buscar sucursales activas
-    const branches = await prisma.branch.findMany({
-      where: { tenantId: tenant.id, isActive: true },
-      orderBy: [{ isMain: 'desc' }, { createdAt: 'asc' }],
-      select: { id: true, name: true, code: true, isMain: true, address: true },
+    const assignedBranchIds = new Set<string>()
+    for (const assignment of staff.branchAssignments) {
+      if (
+        assignment.branch &&
+        assignment.branch.isActive &&
+        assignment.branch.tenantId === staffTenant.id
+      ) {
+        assignedBranchIds.add(assignment.branchId)
+      }
+    }
+    if (staff.branchId) assignedBranchIds.add(staff.branchId)
+
+    const branches = assignedBranchIds.size > 0
+      ? await prisma.branch.findMany({
+          where: {
+            tenantId: staffTenant.id,
+            isActive: true,
+            id: { in: Array.from(assignedBranchIds) },
+          },
+          orderBy: [{ isMain: 'desc' }, { createdAt: 'asc' }],
+          select: { id: true, name: true, code: true, isMain: true, address: true },
+        })
+      : []
+
+    if (branches.length === 0) {
+      return NextResponse.json(
+        { success: false, error: 'Usuario sin sedes activas asignadas. Contacta al administrador.' },
+        { status: 403 }
+      )
+    }
+
+    const firstBranch = branches.find((b) => b.isMain) || branches[0]
+    const token = await signTenantToken(
+      staffTenant.id,
+      staffTenant.slug,
+      'MANAGER',
+      firstBranch.id,
+      staff.id
+    )
+    await recordAudit({
+      tenantId: staffTenant.id,
+      actor: { type: 'MANAGER', id: staff.id, role: 'MANAGER' },
+      branchId: firstBranch.id,
+      action: 'AUTH_LOGIN',
+      entityType: 'Staff',
+      entityId: staff.id,
+      metadata: { role: 'MANAGER' },
     })
 
-    const mainBranch = branches.find((b) => b.isMain) || branches[0]
-    const token = await signTenantToken(tenant.id, tenant.slug, 'OWNER', mainBranch?.id)
     const response = NextResponse.json({
       success: true,
-      tenantSlug: tenant.slug,
+      tenantSlug: staffTenant.slug,
       token,
+      role: 'MANAGER',
+      staffName: staff.name,
       branches,
     })
 
     response.cookies.set(TENANT_COOKIE_NAME, token, {
       httpOnly: true,
       path: '/',
-      maxAge: 604800, // 7 días
+      maxAge: 604800,
       sameSite: 'lax',
       secure: process.env.NODE_ENV === 'production',
     })

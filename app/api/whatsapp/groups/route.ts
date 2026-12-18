@@ -1,7 +1,10 @@
 import { NextResponse } from 'next/server';
 import axios from 'axios';
+import { requireGymAdmin } from '@/lib/api-guard';
 
-export async function GET() {
+export async function GET(req: Request) {
+    const guard = await requireGymAdmin(req);
+    if (guard.errorResponse) return guard.errorResponse;
     try {
         const EVOLUTION_API_URL = process.env.EVOLUTION_API_URL;
         const EVOLUTION_API_KEY = process.env.EVOLUTION_API_KEY;

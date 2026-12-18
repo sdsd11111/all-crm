@@ -1,11 +1,19 @@
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { getTenantFromRequest } from '@/lib/getTenant'
+import { canManageConfiguration } from '@/lib/permissions'
+import { recordAudit } from '@/lib/audit'
 
 // POST /api/club/setup-webhook: Registra el webhook de fidelización en Evolution API para el tenant
 export async function POST(req: Request) {
   try {
-    const { tenantId } = await getTenantFromRequest(req)
+    const { tenantId, role, staffId } = await getTenantFromRequest(req)
+    if (!canManageConfiguration(role)) {
+      return NextResponse.json(
+        { error: 'No autorizado: solo el administrador puede configurar el webhook' },
+        { status: 403 }
+      )
+    }
     const body = await req.json().catch(() => ({}))
     const { webhookUrl } = body
 
@@ -20,7 +28,7 @@ export async function POST(req: Request) {
     const EVOLUTION_API_KEY =
       tenant?.evolutionApiKey ||
       process.env.EVOLUTION_API_KEY ||
-      '42a447c1-3d74-4b52-9571-042c174f7621'
+      ''
     const EVOLUTION_INSTANCE =
       tenant?.evolutionInstanceName ||
       process.env.EVOLUTION_INSTANCE_NAME ||
@@ -48,6 +56,15 @@ export async function POST(req: Request) {
     )
 
     const result = await response.json().catch(() => null)
+
+    await recordAudit({
+      tenantId,
+      actor: { type: 'OWNER', id: staffId ?? null, role },
+      action: 'WEBHOOK_SETUP',
+      entityType: 'Tenant',
+      entityId: tenantId,
+      metadata: { success: response.ok },
+    })
 
     return NextResponse.json({
       success: response.ok,

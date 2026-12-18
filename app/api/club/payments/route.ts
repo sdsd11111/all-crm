@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { sendWhatsAppMessage } from '@/lib/evolution'
 import { getTenantFromRequest } from '@/lib/getTenant'
+import { canAccessBranch, normalizeGymRole } from '@/lib/permissions'
+import { recordAudit } from '@/lib/audit'
 
 // GET: Lista pagos pendientes en caja para el tenant autenticado y la sucursal activa
 export async function GET(req: Request) {
@@ -32,7 +34,10 @@ export async function GET(req: Request) {
 // POST: Aprobar o rechazar un pago y acreditar cashback a la Wallet
 export async function POST(req: Request) {
   try {
-    const { tenantId } = await getTenantFromRequest(req)
+    const { tenantId, role, staffId, allowedBranchIds, branchId: activeBranchId } = await getTenantFromRequest(req)
+    if (!normalizeGymRole(role)) {
+      return NextResponse.json({ error: 'Rol sin acceso' }, { status: 403 })
+    }
     const { paymentId, action, finalAmount, cashbackAmt: incomingCashbackAmt, productDescription, referrerCustomerId } = await req.json()
     // action: 'APPROVE' | 'REJECT'
     // finalAmount: opcional, para cuando recepción edita el monto de retail
@@ -49,12 +54,25 @@ export async function POST(req: Request) {
 
     if (!payment) return NextResponse.json({ error: 'Pago no encontrado o no pertenece a su club' }, { status: 404 })
 
+    if (!canAccessBranch(role, allowedBranchIds, payment.branchId)) {
+      return NextResponse.json({ error: 'No autorizado para operar pagos de otra sede' }, { status: 403 })
+    }
+
     const instanceName = payment.tenant.evolutionInstanceName
 
     if (action === 'REJECT') {
       await prisma.payment.update({
         where: { id: paymentId },
         data: { status: 'REJECTED' },
+      })
+      await recordAudit({
+        tenantId,
+        actor: { type: normalizeGymRole(role)!, id: staffId ?? null, role },
+        branchId: payment.branchId || activeBranchId || null,
+        action: 'PAYMENT_REJECT',
+        entityType: 'Payment',
+        entityId: payment.id,
+        metadata: { type: payment.type },
       })
       await sendWhatsAppMessage(
         payment.customer.phone,
@@ -304,6 +322,21 @@ export async function POST(req: Request) {
         instanceName
       )
     }
+
+    await recordAudit({
+      tenantId,
+      actor: { type: normalizeGymRole(role)!, id: staffId ?? null, role },
+      branchId: payment.branchId || activeBranchId || null,
+      action: 'PAYMENT_APPROVE',
+      entityType: 'Payment',
+      entityId: payment.id,
+      metadata: {
+        type: payment.type,
+        amount,
+        cashbackAmt,
+        hasReferrer: Boolean(referrerCustomer),
+      },
+    })
 
     return NextResponse.json({ success: true, status: 'APPROVED', newBalance: result.newBalance })
   } catch (error: any) {

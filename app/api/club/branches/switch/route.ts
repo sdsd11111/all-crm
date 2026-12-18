@@ -2,11 +2,13 @@ import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { getTenantFromRequest } from '@/lib/getTenant'
 import { signTenantToken, TENANT_COOKIE_NAME } from '@/lib/auth'
+import { canAccessBranch, normalizeGymRole } from '@/lib/permissions'
+import { recordAudit } from '@/lib/audit'
 
-// POST /api/club/branches/switch – Mint a new JWT with the selected branchId
+// POST /api/club/branches/switch - Mint a new JWT with the selected branchId
 export async function POST(req: Request) {
   try {
-    const { tenantId, tenantSlug, role } = await getTenantFromRequest(req)
+    const { tenantId, tenantSlug, role, allowedBranchIds, staffId } = await getTenantFromRequest(req)
 
     const body = await req.json()
     const { branchId } = body
@@ -18,7 +20,13 @@ export async function POST(req: Request) {
       )
     }
 
-    // Verify the branch belongs to this tenant
+    if (!canAccessBranch(role, allowedBranchIds, branchId)) {
+      return NextResponse.json(
+        { success: false, error: 'No autorizado para operar esta sede' },
+        { status: 403 }
+      )
+    }
+
     const branch = await prisma.branch.findFirst({
       where: { id: branchId, tenantId, isActive: true },
     })
@@ -30,8 +38,28 @@ export async function POST(req: Request) {
       )
     }
 
-    // Mint a new JWT with the new branchId
-    const newToken = await signTenantToken(tenantId, tenantSlug, role ?? 'OWNER', branchId)
+    const effectiveRole = normalizeGymRole(role) ?? 'MANAGER'
+    const newToken = await signTenantToken(
+      tenantId,
+      tenantSlug,
+      effectiveRole,
+      branchId,
+      staffId
+    )
+
+    await recordAudit({
+      tenantId,
+      actor: {
+        type: effectiveRole,
+        id: staffId ?? null,
+        role: effectiveRole,
+      },
+      branchId,
+      action: 'BRANCH_SWITCH',
+      entityType: 'Branch',
+      entityId: branch.id,
+      metadata: { branchName: branch.name },
+    })
 
     const response = NextResponse.json({ success: true, branch })
 

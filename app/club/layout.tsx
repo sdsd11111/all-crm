@@ -1,7 +1,9 @@
 import React from 'react'
 import { cookies } from 'next/headers'
+import { redirect } from 'next/navigation'
 import { prisma } from '@/lib/prisma'
 import { verifyTenantToken, TENANT_COOKIE_NAME } from '@/lib/auth'
+import { normalizeGymRole } from '@/lib/permissions'
 import { ThemeProvider } from '@/components/ThemeProvider'
 import TopHeaderSwitcher from '@/components/TopHeaderSwitcher'
 import ClubSidebar from '@/components/ClubSidebar'
@@ -24,11 +26,13 @@ export default async function ClubLayout({
   let branchName: string | undefined = undefined
   let moduleFidelizacion = true
   let moduleMensajeria = true
+  let role: string = 'OWNER'
+  let staffName: string | null = null
 
   if (gymSession) {
     try {
       const payload = await verifyTenantToken(gymSession)
-      const { tenantId, branchId: tokenBranchId } = payload
+      const { tenantId, branchId: tokenBranchId, staffId } = payload
 
       const tenant = await prisma.tenant.findUnique({
         where: { id: tenantId },
@@ -40,52 +44,87 @@ export default async function ClubLayout({
           logoUrl: true,
           moduleFidelizacion: true,
           moduleMensajeria: true,
+          isActive: true,
         },
       })
 
-      if (tenant) {
-        tenantName = tenant.name
-        tenantSlug = tenant.slug
-        moduleFidelizacion = tenant.moduleFidelizacion
-        moduleMensajeria = tenant.moduleMensajeria
-        // Si el cliente tiene logo propio, priorizar su logo y su color extraído/guardado
-        if (tenant.logoUrl) {
-          logoUrl = tenant.logoUrl
-          primaryColor = tenant.primaryColor || '#ffe202'
-          secondaryColor = tenant.secondaryColor || '#000000'
-        } else {
-          // Cliente sin logo: se mantiene en ALL-CRM Tactical Cyan
-          logoUrl = '/branding/logo_negative.png'
-          primaryColor = tenant.primaryColor || '#00F5D4'
-          secondaryColor = tenant.secondaryColor || '#00E5FF'
-        }
+      if (!tenant || !tenant.isActive) {
+        redirect('/login')
       }
 
-      // Resolve active branch
-      const resolvedBranchId = tokenBranchId ?? undefined
-      if (resolvedBranchId) {
-        const branch = await prisma.branch.findFirst({
-          where: { id: resolvedBranchId, tenantId, isActive: true },
-          select: { id: true, name: true },
+      tenantName = tenant.name
+      tenantSlug = tenant.slug
+      moduleFidelizacion = tenant.moduleFidelizacion
+      moduleMensajeria = tenant.moduleMensajeria
+      if (tenant.logoUrl) {
+        logoUrl = tenant.logoUrl
+        primaryColor = tenant.primaryColor || '#ffe202'
+        secondaryColor = tenant.secondaryColor || '#000000'
+      } else {
+        logoUrl = '/branding/logo_negative.png'
+        primaryColor = tenant.primaryColor || '#00F5D4'
+        secondaryColor = tenant.secondaryColor || '#00E5FF'
+      }
+
+      const activeBranches = await prisma.branch.findMany({
+        where: { tenantId, isActive: true },
+        orderBy: [{ isMain: 'desc' }, { createdAt: 'asc' }],
+        select: { id: true, name: true },
+      })
+
+      let allowedBranchIds = activeBranches.map((branch) => branch.id)
+
+      if (staffId) {
+        const staff = await prisma.staff.findFirst({
+          where: { id: staffId, tenantId },
+          include: {
+            branchAssignments: {
+              include: { branch: { select: { id: true, isActive: true, tenantId: true } } },
+            },
+          },
         })
+        if (!staff || !staff.isActive) redirect('/login')
+        const normalizedRole = normalizeGymRole(staff.role)
+        if (!normalizedRole) redirect('/login')
+        role = normalizedRole
+        staffName = staff.name
+
+        if (role === 'MANAGER') {
+          const assigned = new Set<string>()
+          for (const item of staff.branchAssignments) {
+            if (item.branch?.isActive && item.branch.tenantId === tenantId) {
+              assigned.add(item.branchId)
+            }
+          }
+          if (staff.branchId) assigned.add(staff.branchId)
+          allowedBranchIds = activeBranches
+            .filter((branch) => assigned.has(branch.id))
+            .map((branch) => branch.id)
+          if (allowedBranchIds.length === 0) redirect('/login')
+        }
+      } else {
+        const normalizedRole = normalizeGymRole(payload.role)
+        if (!normalizedRole) redirect('/login')
+        role = normalizedRole
+      }
+
+      const resolvedBranchId =
+        tokenBranchId && allowedBranchIds.includes(tokenBranchId)
+          ? tokenBranchId
+          : (role === 'MANAGER' ? allowedBranchIds[0] : activeBranches[0]?.id)
+
+      if (resolvedBranchId) {
+        const branch = activeBranches.find((b) => b.id === resolvedBranchId)
         if (branch) {
           branchId = branch.id
           branchName = branch.name
         }
       }
-
-      // Fallback to main branch if none resolved
-      if (!branchId) {
-        const mainBranch = await prisma.branch.findFirst({
-          where: { tenantId, isMain: true, isActive: true },
-          select: { id: true, name: true },
-        })
-        if (mainBranch) {
-          branchId = mainBranch.id
-          branchName = mainBranch.name
-        }
+    } catch (error: any) {
+      if (typeof error?.digest === 'string' && error.digest.startsWith('NEXT_REDIRECT')) {
+        throw error
       }
-    } catch {}
+    }
   } else {
     // Fallback por compatibilidad a Titanus Gym (si se ingresa por sesión legacy)
     const titanus = await prisma.tenant.findUnique({
@@ -110,7 +149,6 @@ export default async function ClubLayout({
       moduleFidelizacion = titanus.moduleFidelizacion
       moduleMensajeria = titanus.moduleMensajeria
 
-      // Resolve main branch for legacy session
       const mainBranch = await prisma.branch.findFirst({
         where: { tenantId: titanus.id, isMain: true, isActive: true },
         select: { id: true, name: true },
@@ -133,6 +171,8 @@ export default async function ClubLayout({
       branchName={branchName}
       moduleFidelizacion={moduleFidelizacion}
       moduleMensajeria={moduleMensajeria}
+      role={role}
+      staffName={staffName}
     >
       <div className="min-h-screen bg-[var(--bg-app,#03080F)] text-white flex flex-col transition-colors duration-300">
         <TopHeaderSwitcher />

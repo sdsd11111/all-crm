@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { getTenantFromRequest } from '@/lib/getTenant'
+import { canManageBranches, filterBranchesForRole } from '@/lib/permissions'
+import { recordAudit } from '@/lib/audit'
 
 function branchCodeFromName(name: string): string {
   return name
@@ -11,12 +13,12 @@ function branchCodeFromName(name: string): string {
     .slice(0, 20)
 }
 
-// GET /api/club/branches – Returns all branches for the authenticated tenant
+// GET /api/club/branches - Returns branches visible for the authenticated role
 export async function GET(req: Request) {
   try {
-    const { tenantId } = await getTenantFromRequest(req)
+    const { tenantId, role, allowedBranchIds } = await getTenantFromRequest(req)
 
-    const branches = await prisma.branch.findMany({
+    const allBranches = await prisma.branch.findMany({
       where: { tenantId },
       orderBy: [{ isMain: 'desc' }, { createdAt: 'asc' }],
       include: {
@@ -29,6 +31,8 @@ export async function GET(req: Request) {
       },
     })
 
+    const branches = filterBranchesForRole(allBranches, role, allowedBranchIds)
+
     return NextResponse.json({ success: true, branches })
   } catch (error: any) {
     return NextResponse.json(
@@ -38,14 +42,13 @@ export async function GET(req: Request) {
   }
 }
 
-// POST /api/club/branches – Create a new branch for the tenant (admin/owner only)
+// POST /api/club/branches - Create a new branch for the tenant (Admin only)
 export async function POST(req: Request) {
   try {
-    const { tenantId, role } = await getTenantFromRequest(req)
-
-    if (role !== 'OWNER' && role !== 'MANAGER') {
+    const { tenantId, role, staffId } = await getTenantFromRequest(req)
+    if (!canManageBranches(role)) {
       return NextResponse.json(
-        { success: false, error: 'No autorizado: se requiere rol OWNER o MANAGER' },
+        { success: false, error: 'No autorizado: solo el administrador puede crear sedes' },
         { status: 403 }
       )
     }
@@ -62,7 +65,6 @@ export async function POST(req: Request) {
 
     const code = branchCodeFromName(name.trim())
 
-    // Check uniqueness of code within tenant
     const existing = await prisma.branch.findUnique({
       where: { tenantId_code: { tenantId, code } },
     })
@@ -84,6 +86,16 @@ export async function POST(req: Request) {
         isMain: false,
         isActive: true,
       },
+    })
+
+    await recordAudit({
+      tenantId,
+      actor: { type: 'OWNER', id: staffId ?? null, role },
+      branchId: branch.id,
+      action: 'BRANCH_CREATE',
+      entityType: 'Branch',
+      entityId: branch.id,
+      metadata: { name: branch.name, code: branch.code },
     })
 
     return NextResponse.json({ success: true, branch })

@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import getPool from '@/lib/mysql';
+import { requireGymAdmin } from '@/lib/api-guard';
 import axios from 'axios';
 import * as dotenv from 'dotenv';
 import path from 'path';
@@ -9,6 +10,8 @@ const envPath = path.resolve(process.cwd(), '.env.local');
 dotenv.config({ path: envPath });
 
 export async function POST(request: Request) {
+    const guard = await requireGymAdmin(request);
+    if (guard.errorResponse) return guard.errorResponse;
     let provider = "desconocido";
     try {
         const body = await request.json();

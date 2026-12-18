@@ -3,27 +3,11 @@ import { getTenantFromRequest } from '@/lib/getTenant';
 
 export async function GET(req: Request) {
     try {
-        let instanceName = process.env.EVOLUTION_INSTANCE_NAME || 'gym_bot';
-        let apiUrl = process.env.EVOLUTION_API_URL || 'http://178.238.238.158:8080';
-        let apiKey = process.env.EVOLUTION_API_KEY || '42a447c1-3d74-4b52-9571-042c174f7621';
+        const { tenant } = await getTenantFromRequest(req);
 
-        // Obtener el tenant actual de la solicitud para que cada gimnasio consulte su propia instancia
-        try {
-            const { tenant } = await getTenantFromRequest(req);
-            if (tenant) {
-                if (tenant.evolutionInstanceName) {
-                    instanceName = tenant.evolutionInstanceName;
-                }
-                if (tenant.evolutionApiUrl) {
-                    apiUrl = tenant.evolutionApiUrl;
-                }
-                if (tenant.evolutionApiKey) {
-                    apiKey = tenant.evolutionApiKey;
-                }
-            }
-        } catch {
-            // Si es llamado sin sesión club, se usa el fallback
-        }
+        const instanceName = tenant?.evolutionInstanceName || process.env.EVOLUTION_INSTANCE_NAME || 'gym_bot';
+        const apiUrl = tenant?.evolutionApiUrl || process.env.EVOLUTION_API_URL || 'http://178.238.238.158:8080';
+        const apiKey = tenant?.evolutionApiKey || process.env.EVOLUTION_API_KEY || '';
 
         const response = await fetch(
             `${apiUrl}/instance/connectionState/${instanceName}`,
@@ -45,7 +29,10 @@ export async function GET(req: Request) {
             instance: instanceName,
             version: '2.3.7'
         });
-    } catch (error) {
+    } catch (error: any) {
+        if (error?.status && error.status < 500) {
+            return NextResponse.json({ error: error.message }, { status: error.status });
+        }
         console.error('Error checking WhatsApp status:', error);
         return NextResponse.json({
             connected: false,

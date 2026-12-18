@@ -1,5 +1,6 @@
 import { prisma } from '@/lib/prisma'
 import { verifyTenantToken, TENANT_COOKIE_NAME, TenantJWTPayload } from '@/lib/auth'
+import { normalizeGymRole } from '@/lib/permissions'
 
 export class AuthError extends Error {
   status: number
@@ -8,6 +9,16 @@ export class AuthError extends Error {
     this.status = status
     this.name = 'AuthError'
   }
+}
+
+export type TenantRequestContext = TenantJWTPayload & {
+  role: string
+  branchId?: string
+  staffId?: string
+  tenant?: any
+  allowedBranchIds: string[]
+  userName?: string | null
+  isAdmin: boolean
 }
 
 function extractCookie(req: Request, name: string): string | null {
@@ -31,120 +42,182 @@ function extractCookie(req: Request, name: string): string | null {
   return null
 }
 
-/**
- * Extracts and verifies the tenant context from the incoming HTTP request.
- * Prioritizes the multi-tenant `gym_session` JWT cookie, accepts Bearer tokens,
- * and maintains backward-compatibility with legacy `titanus_session` cookies.
- * When no branchId is embedded in the JWT, defaults to the tenant's main branch.
- */
-export async function getTenantFromRequest(
-  req: Request
-): Promise<TenantJWTPayload & { tenant?: any }> {
-  // Helper to resolve branchId: if already in payload use it, else query DB for isMain branch
-  async function resolvebranchId(payload: TenantJWTPayload): Promise<string | undefined> {
-    if (payload.branchId) return payload.branchId
-    const mainBranch = await prisma.branch.findFirst({
-      where: { tenantId: payload.tenantId, isMain: true },
-      select: { id: true },
-    })
-    return mainBranch?.id ?? undefined
+const TENANT_SELECT = {
+  id: true,
+  name: true,
+  slug: true,
+  evolutionInstanceName: true,
+  evolutionApiUrl: true,
+  evolutionApiKey: true,
+  whatsappPhone: true,
+  isActive: true,
+} as const
+
+async function buildTenantContext(payload: TenantJWTPayload): Promise<TenantRequestContext> {
+  const tenant = await prisma.tenant.findUnique({
+    where: { id: payload.tenantId },
+    select: TENANT_SELECT,
+  })
+  if (!tenant || !tenant.isActive) {
+    throw new AuthError('Empresa no autorizada o inactiva', 401)
   }
 
-  // 1. Check gym_session cookie
+  let role = normalizeGymRole(payload.role)
+  let allowedBranchIds: string[] = []
+  let userName: string | null = null
+
+  if (payload.staffId) {
+    // Los usuarios Staff se revalidan en cada peticion: activo, rol real y sedes vigentes.
+    const staff = await prisma.staff.findFirst({
+      where: { id: payload.staffId, tenantId: tenant.id },
+      include: {
+        branchAssignments: {
+          include: { branch: { select: { id: true, isActive: true, tenantId: true } } },
+        },
+      },
+    })
+    if (!staff || !staff.isActive) {
+      throw new AuthError('Usuario inactivo o no autorizado', 401)
+    }
+    role = normalizeGymRole(staff.role)
+    if (!role) {
+      throw new AuthError('Rol sin acceso al panel', 403)
+    }
+    userName = staff.name
+
+    if (role === 'MANAGER') {
+      const assigned = new Set<string>()
+      for (const item of staff.branchAssignments) {
+        if (item.branch?.isActive && item.branch.tenantId === tenant.id) {
+          assigned.add(item.branchId)
+        }
+      }
+      if (staff.branchId) assigned.add(staff.branchId)
+      const activeBranches = await prisma.branch.findMany({
+        where: {
+          tenantId: tenant.id,
+          isActive: true,
+          ...(assigned.size > 0 ? { id: { in: Array.from(assigned) } } : { id: '__none__' }),
+        },
+        orderBy: [{ isMain: 'desc' }, { createdAt: 'asc' }],
+        select: { id: true },
+      })
+      allowedBranchIds = activeBranches.map((branch) => branch.id)
+      if (allowedBranchIds.length === 0) {
+        throw new AuthError('Usuario sin sedes activas asignadas', 403)
+      }
+    }
+  } else if (!role) {
+    throw new AuthError('Rol sin acceso al panel', 403)
+  }
+
+  if (role === 'OWNER') {
+    const branches = await prisma.branch.findMany({
+      where: { tenantId: tenant.id, isActive: true },
+      orderBy: [{ isMain: 'desc' }, { createdAt: 'asc' }],
+      select: { id: true },
+    })
+    allowedBranchIds = branches.map((branch) => branch.id)
+  }
+
+  let branchId = payload.branchId
+  if (branchId && !allowedBranchIds.includes(branchId)) {
+    branchId = undefined
+  }
+  if (branchId) {
+    const exists = await prisma.branch.findFirst({
+      where: { id: branchId, tenantId: tenant.id, isActive: true },
+      select: { id: true },
+    })
+    if (!exists) branchId = undefined
+  }
+  if (!branchId) {
+    if (role === 'OWNER') {
+      const fallback = await prisma.branch.findFirst({
+        where: { tenantId: tenant.id, isActive: true },
+        orderBy: [{ isMain: 'desc' }, { createdAt: 'asc' }],
+        select: { id: true },
+      })
+      branchId = fallback?.id
+    } else {
+      branchId = allowedBranchIds[0]
+    }
+  }
+
+  return {
+    tenantId: payload.tenantId,
+    tenantSlug: payload.tenantSlug,
+    role,
+    branchId,
+    staffId: payload.staffId,
+    tenant,
+    allowedBranchIds,
+    userName,
+    isAdmin: role === 'OWNER',
+  }
+}
+
+async function legacyTitanusContext(): Promise<TenantRequestContext> {
+  const titanus = await prisma.tenant.findUnique({
+    where: { slug: 'titanus-gym' },
+    select: TENANT_SELECT,
+  })
+  if (!titanus || !titanus.isActive) {
+    throw new AuthError('No autorizado: sesión no válida o ausente', 401)
+  }
+  const branches = await prisma.branch.findMany({
+    where: { tenantId: titanus.id, isActive: true },
+    orderBy: [{ isMain: 'desc' }, { createdAt: 'asc' }],
+    select: { id: true },
+  })
+  const allowedBranchIds = branches.map((branch) => branch.id)
+  return {
+    tenantId: titanus.id,
+    tenantSlug: titanus.slug,
+    role: 'OWNER',
+    branchId: allowedBranchIds[0],
+    tenant: titanus,
+    allowedBranchIds,
+    userName: null,
+    isAdmin: true,
+  }
+}
+
+/**
+ * Extrae y valida el contexto del tenant desde la cookie `gym_session`,
+ * Bearer token o cookie legada `titanus_session`.
+ * Para usuarios Staff revalida en base el estado activo, el rol y las sedes asignadas.
+ */
+export async function getTenantFromRequest(req: Request): Promise<TenantRequestContext> {
   const gymSessionToken = extractCookie(req, TENANT_COOKIE_NAME)
   if (gymSessionToken) {
     try {
       const payload = await verifyTenantToken(gymSessionToken)
-      const [tenant, branchId] = await Promise.all([
-        prisma.tenant.findUnique({
-          where: { id: payload.tenantId },
-          select: {
-            id: true,
-            name: true,
-            slug: true,
-            evolutionInstanceName: true,
-            evolutionApiUrl: true,
-            evolutionApiKey: true,
-            whatsappPhone: true,
-          },
-        }),
-        resolvebranchId(payload),
-      ])
-      return {
-        ...payload,
-        branchId,
-        tenant: tenant || undefined,
-      }
-    } catch {
-      // Failed token verification, try fallback below
+      return await buildTenantContext(payload)
+    } catch (error) {
+      if (error instanceof AuthError) throw error
     }
   }
 
-  // 2. Check Authorization Bearer header
   const authHeader = req.headers.get('authorization')
   if (authHeader && authHeader.startsWith('Bearer ')) {
     const bearerToken = authHeader.substring(7).trim()
     try {
       const payload = await verifyTenantToken(bearerToken)
-      const [tenant, branchId] = await Promise.all([
-        prisma.tenant.findUnique({
-          where: { id: payload.tenantId },
-          select: {
-            id: true,
-            name: true,
-            slug: true,
-            evolutionInstanceName: true,
-            evolutionApiUrl: true,
-            evolutionApiKey: true,
-            whatsappPhone: true,
-          },
-        }),
-        resolvebranchId(payload),
-      ])
-      return {
-        ...payload,
-        branchId,
-        tenant: tenant || undefined,
-      }
-    } catch {
-      // Failed token verification, continue
+      return await buildTenantContext(payload)
+    } catch (error) {
+      if (error instanceof AuthError) throw error
     }
   }
 
-  // 3. Backward-compatibility: Check legacy titanus_session cookie
   const legacySession = extractCookie(req, 'titanus_session')
   if (legacySession) {
     try {
       const decoded = Buffer.from(legacySession, 'base64').toString('utf-8')
       const [user, , secret] = decoded.split(':')
-      const serverSecret = process.env.DASHBOARD_SECRET || 'spartan_fortress_2025_titanus_gym'
-
-      if (user === 'Titanus Gym' && secret === serverSecret) {
-        const titanus = await prisma.tenant.findUnique({
-          where: { slug: 'titanus-gym' },
-          select: {
-            id: true,
-            name: true,
-            slug: true,
-            evolutionInstanceName: true,
-            evolutionApiUrl: true,
-            evolutionApiKey: true,
-            whatsappPhone: true,
-          },
-        })
-        if (titanus) {
-          const mainBranch = await prisma.branch.findFirst({
-            where: { tenantId: titanus.id, isMain: true },
-            select: { id: true },
-          })
-          return {
-            tenantId: titanus.id,
-            tenantSlug: titanus.slug,
-            role: 'OWNER',
-            branchId: mainBranch?.id ?? undefined,
-            tenant: titanus,
-          }
-        }
+      const serverSecret = process.env.DASHBOARD_SECRET
+      if (serverSecret && user === 'Titanus Gym' && secret === serverSecret) {
+        return await legacyTitanusContext()
       }
     } catch {
       // Legacy decode failed
@@ -153,4 +226,3 @@ export async function getTenantFromRequest(
 
   throw new AuthError('No autorizado: sesión no válida o ausente', 401)
 }
-

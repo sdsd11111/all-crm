@@ -91,6 +91,8 @@ model Tenant {
   walletTransactions      WalletTransaction[]
   friendPasses            FriendPass[]
   branches                Branch[]
+  staffBranches           StaffBranch[]
+  auditLogs               AuditLog[]
 }
 
 model SuperAdmin {
@@ -114,12 +116,53 @@ model Staff {
   createdAt    DateTime      @default(now())
   updatedAt    DateTime      @updatedAt
 
-  tenant       Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  branch       Branch?       @relation(fields: [branchId], references: [id], onDelete: SetNull)
-  evaluations  Evaluation[]
+  tenant            Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  branch            Branch?       @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  branchAssignments StaffBranch[]
+  evaluations       Evaluation[]
 
   @@index([tenantId])
   @@index([branchId])
+}
+
+// Asignacion de una o varias sedes a un usuario Staff (Manager).
+// Aditiva: no modifica tablas ni reglas existentes de Club.
+model StaffBranch {
+  id        String   @id @default(uuid())
+  tenantId  String
+  staffId   String
+  branchId  String
+  createdAt DateTime @default(now())
+
+  tenant  Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  staff   Staff  @relation(fields: [staffId], references: [id], onDelete: Cascade)
+  branch  Branch @relation(fields: [branchId], references: [id], onDelete: Cascade)
+
+  @@unique([staffId, branchId])
+  @@index([tenantId])
+  @@index([staffId])
+  @@index([branchId])
+}
+
+// Auditoria administrativa del gimnasio (sin contenido sensible).
+model AuditLog {
+  id         String   @id @default(uuid())
+  tenantId   String
+  actorType  String   @db.VarChar(20)
+  actorId    String?  @db.VarChar(191)
+  actorRole  String   @db.VarChar(20)
+  branchId   String?  @db.VarChar(191)
+  action     String   @db.VarChar(100)
+  entityType String?  @db.VarChar(50)
+  entityId   String?  @db.VarChar(191)
+  result     String   @default("OK") @db.VarChar(20)
+  metadata   Json?
+  createdAt  DateTime @default(now())
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, createdAt])
+  @@index([tenantId, branchId, createdAt])
 }
 
 model Customer {
@@ -290,6 +333,7 @@ model Branch {
 
   tenant                Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   staff                 Staff[]
+  staffAssignments      StaffBranch[]
   payments              Payment[]
   membershipPlans       MembershipPlan[]
 

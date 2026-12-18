@@ -69,6 +69,7 @@ export default function TopHeaderSwitcher() {
   const tenantName = theme.tenantName ?? "ALL-CRM";
   const activeBranchName = theme.branchName;
   const activeBranchId = theme.branchId;
+  const isAdmin = !theme.role || theme.role === "OWNER" || theme.role === "ADMIN";
 
   // Logo ALL-CRM: versión cuadrada centrada
   const isAllCrmLogo = !isCustom;
@@ -151,7 +152,7 @@ export default function TopHeaderSwitcher() {
         </div>
 
         {/* Switcher Táctico (Condicionado por los módulos activos) */}
-        {(theme.moduleFidelizacion && theme.moduleMensajeria) ? (
+        {(theme.moduleFidelizacion && theme.moduleMensajeria && isAdmin) ? (
           <div className="flex items-center bg-black/40 p-1 rounded-xl border border-white/10 backdrop-blur-md shrink-0">
             <Link
               href="/club/dashboard"

@@ -1,10 +1,13 @@
 import { NextResponse } from 'next/server';
 import getPool from '@/lib/mysql';
+import { requireGymAdmin } from '@/lib/api-guard';
 
 export async function DELETE(
     request: Request,
     { params }: { params: Promise<{ id: string }> }
 ) {
+    const guard = await requireGymAdmin(request);
+    if (guard.errorResponse) return guard.errorResponse;
     try {
         const id = (await params).id;
         const pool = getPool();
@@ -20,6 +23,8 @@ export async function PUT(
     request: Request,
     { params }: { params: Promise<{ id: string }> }
 ) {
+    const guard = await requireGymAdmin(request);
+    if (guard.errorResponse) return guard.errorResponse;
     try {
         const id = (await params).id;
         const body = await request.json();

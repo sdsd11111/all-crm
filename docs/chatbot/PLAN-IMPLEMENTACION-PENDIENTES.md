@@ -81,6 +81,14 @@ Riesgo: coste/latencia/privacidad del proveedor; mantener feature flag apagado p
 
 ### Fase 2 · Roles, permisos y auditoría + monitor de recepción
 
+**Estado 2026-12-18: implementado en local, sin deploy (ver `FASE-2-ROLES-AUDITORIA.md`).**
+Alcance aprobado: solo Admin del gimnasio (`OWNER`/`ADMIN`) y Manager (`MANAGER`)
+con login único `/login` (email+contraseña), sedes vía `StaffBranch`, permisos en
+servidor, auditoría `AuditLog`, `/club/usuarios`, `/club/auditoria` y monitor de
+recepción operativo sin privacidad ni chatbot. Pruebas: `test:roles` 8/8,
+`test:chatbot` 21/21, `tsc` OK. Pendiente: aplicar SQL local, probar flujo con
+base local y deploy autorizado.
+
 Objetivo: operar con usuarios individuales, sede acotada y trazabilidad.
 **Requiere autorización explícita del propietario** (antes dijo roles solo planificados;
 la reunión del 9 dic pide usuarios por sede/recepción y auditoría).

@@ -10,6 +10,7 @@
     "lint": "eslint",
     "postinstall": "npm run generate",
     "test:chatbot": "tsx --test tests/chatbot/*.test.ts",
+    "test:roles": "tsx --test tests/roles/*.test.ts",
     "chatbot:worker": "tsx scripts/chatbot-worker.ts",
     "chatbot:migrate": "tsx scripts/apply-chatbot-sql.ts"
   },

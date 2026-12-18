@@ -13,6 +13,8 @@ interface ThemeContextType {
   branchName?: string
   moduleFidelizacion?: boolean
   moduleMensajeria?: boolean
+  role?: string
+  staffName?: string | null
 }
 
 const ThemeContext = createContext<ThemeContextType>({
@@ -26,6 +28,8 @@ const ThemeContext = createContext<ThemeContextType>({
   branchName: undefined,
   moduleFidelizacion: true,
   moduleMensajeria: true,
+  role: 'OWNER',
+  staffName: null,
 })
 
 export const useTheme = () => useContext(ThemeContext)
@@ -41,6 +45,8 @@ export function ThemeProvider({
   branchName,
   moduleFidelizacion = true,
   moduleMensajeria = true,
+  role = 'OWNER',
+  staffName = null,
 }: {
   children: React.ReactNode
   primaryColor?: string
@@ -52,6 +58,8 @@ export function ThemeProvider({
   branchName?: string
   moduleFidelizacion?: boolean
   moduleMensajeria?: boolean
+  role?: string
+  staffName?: string | null
 }) {
   // isCustomBranded: true si tiene logo externo (URL http o no es el logo ALL-CRM por defecto)
   const isCustomBranded = Boolean(logoUrl && !logoUrl.startsWith('/branding/'))
@@ -87,6 +95,8 @@ export function ThemeProvider({
         branchName,
         moduleFidelizacion,
         moduleMensajeria,
+        role,
+        staffName,
       }}
     >
       <style

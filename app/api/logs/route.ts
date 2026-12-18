@@ -1,7 +1,10 @@
 import { NextResponse } from 'next/server';
 import getPool from '@/lib/mysql';
+import { requireGymAdmin } from '@/lib/api-guard';
 
-export async function GET() {
+export async function GET(req: Request) {
+    const guard = await requireGymAdmin(req);
+    if (guard.errorResponse) return guard.errorResponse;
     try {
         if (!process.env.MYSQL_HOST) {
             return NextResponse.json({ error: "Falta configurar las variables de entorno (MYSQL_HOST) en Vercel." }, { status: 500 });

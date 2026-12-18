@@ -7,7 +7,7 @@ Rama local: `main`. Los cambios de IA con herramientas están en local, sin push
 - **Plano de control en ALLCRM (tablas nuevas, sin tocar Club):**
   - `ChatbotIntegration`: una integración por empresa/instancia, `enabled=false` por defecto, canales desactivados por defecto, `activationVersion`, hash de credencial y últimos 4 caracteres.
   - `ChatbotAuditEvent`: auditoría de activación, configuración y rotación de credencial.
-- **Base privada del chatbot:** `CHATBOT_DATABASE_URL` con `ChatbotSettings`. Contiene solo información operativa mínima por sede: horarios. No contiene personalidad de IA, instrucciones, servicios, beneficios, FAQ, enlaces, precios oficiales, promociones ni expedientes de privacidad.
+- **Base privada del chatbot:** `CHATBOT_DATABASE_URL` con `ChatbotSettings`. Contiene solo información operativa mínima por sede (horarios/excepciones) e información general aprobada (`generalInfo`: descripción, servicios, instalaciones, beneficios, FAQ y notas, sin precios ni horarios). No contiene personalidad de IA, instrucciones, enlaces, precios oficiales, promociones ni expedientes de privacidad.
 - **SuperAdmin:** sección `6. Chatbot IA · Módulo SaaS` en el detalle del tenant.
   - Solo SuperAdmin puede activar, desactivar o rotar la credencial.
   - La instancia debe coincidir con `Tenant.evolutionInstanceName`; no crea ni desconecta instancias de Evolution.
@@ -28,8 +28,8 @@ Rama local: `main`. Los cambios de IA con herramientas están en local, sin push
 - Puente de solo lectura con Club: reconoce `Customer` por teléfono dentro de la empresa; no crea ni modifica socios, billeteras, pagos ni evaluaciones.
 - Cola persistente (`ChatbotInboundEvent`, `ChatbotBatch`, `ChatbotConversation`, `ChatbotOutbox`) con deduplicación por empresa/instancia/mensaje, debounce de texto 2.5 s, máximo 8 s, vencimiento de memoria 720 h y control `BOT` / `HUMAN` / `PRIVACY_HOLD`.
 - Worker de texto (`npm run chatbot:worker` o `npm run chatbot:worker -- --once`): reclama lotes vencidos, revalida activación/versión, conversación y estado de Club antes de responder, llama al proveedor de IA configurado (si falta clave, deriva a recepción), guarda historial recortado y crea outbox idempotente.
-- Proveedor configurable por entorno: `CHATBOT_AI_PROVIDER=groq` con `GROQ_API_KEY` (modelo por defecto `openai/gpt-oss-120b`), `CHATBOT_AI_PROVIDER=deepseek` con `DEEPSEEK_API_KEY` (modelo por defecto `deepseek-chat`, endpoint `https://api.deepseek.com`) o `CHATBOT_AI_PROVIDER=openai` + `OPENAI_API_KEY`. Variables opcionales `DEEPSEEK_BASE_URL`/`DEEPSEEK_MODEL`. Las claves viven solo en `.env.local` del servidor, nunca en el código ni en documentos. Para la futura transcripción de audios se guardó `GEMINI_API_KEY` (validada) en `.env.local`; la implementación de audio/STT sigue pendiente.
-- Envío real por Evolution solo con `CHATBOT_SEND_ENABLED=true`; si se activa, los fallos de red quedan `UNCERTAIN` sin reintento ciego. En la demo actual permanece apagado y las respuestas quedan en outbox `PENDING`.
+- Proveedor configurable por entorno: `CHATBOT_AI_PROVIDER=groq` con `GROQ_API_KEY` (modelo por defecto `openai/gpt-oss-120b`), `CHATBOT_AI_PROVIDER=deepseek` con `DEEPSEEK_API_KEY` (modelo por defecto `deepseek-chat`, endpoint `https://api.deepseek.com`) o `CHATBOT_AI_PROVIDER=openai` + `OPENAI_API_KEY`. Variables opcionales `DEEPSEEK_BASE_URL`/`DEEPSEEK_MODEL`. Las claves viven solo en `.env.local` del servidor, nunca en el código ni en documentos. Para la transcripción de audios se usa `GEMINI_API_KEY` (el código de audio está implementado; falta un proveedor con facturación activa para habilitarlo en demo).
+- Envío real por Evolution solo con `CHATBOT_SEND_ENABLED=true`; si se activa, los fallos de red quedan `UNCERTAIN` sin reintento ciego. En producción el demo tiene `CHATBOT_SEND_ENABLED=true`; en local sin envío las respuestas quedan en outbox `PENDING`.
 - Variables nuevas: `CHATBOT_CONVERSATION_SECRET` (32+), `CHATBOT_AI_PROVIDER`, `GROQ_API_KEY`/`OPENAI_API_KEY`, `GROQ_MODEL`/`OPENAI_MODEL` (opcional), `CHATBOT_SEND_ENABLED` (por defecto apagado).
 
 ## IA con herramientas (tool calling)
@@ -39,22 +39,32 @@ Rama local: `main`. Los cambios de IA con herramientas están en local, sin push
 - Las herramientas usan únicamente el contexto del tenant cargado por el servidor (planes/sedes de `MembershipPlan`/`Branch`, configuración de sede, lectura de `Customer`/`Wallet` por `tenantId + phone`). El modelo no puede elegir `tenantId` ni cliente en los argumentos.
 - `consultar_membresia`, `consultar_saldo` y `consultar_cashback` devuelven una respuesta factual formateada directamente desde el servidor; el saldo/membresía no se envía al modelo. La billetera congelada muestra saldo efectivo `$0.00` con aviso, igual que la regla de visualización de Club.
 - `consultar_horarios` revisa excepciones por fecha antes que el horario semanal; las fechas de promociones se evalúan en `America/Guayaquil`.
-- `derivar_privacidad`, `derivar_humano` y `reiniciar_conversacion` son control determinista: cambian `controlMode` (`PRIVACY_HOLD`/`HUMAN`/`BOT`), limpian contexto según corresponda y no acceden a expedientes.
+- `derivar_privacidad` y `derivar_humano` son control del servidor: cambian `controlMode` (`PRIVACY_HOLD`/`HUMAN`) y no acceden a expedientes. El reinicio no es una tool de la IA: solo existe el comando determinista `/reset`.
 - **Información general:** `ChatbotSettings.generalInfo` (migración `0003_general_info`, aditiva) guarda por empresa descripción, servicios, instalaciones, beneficios, FAQ y notas aprobadas, sin precios/horarios/pagos. La tool `consultar_informacion_general` la expone; la disponibilidad por sede y políticas no confirmadas se derivan a recepción. Migración manual: `prisma/chatbot/migrations/0003_general_info/migration.sql` (también la aplica `scripts/apply-chatbot-sql.ts`).
 - **Sin determinismo para lenguaje natural:** privacidad, baja ambigua, atención humana y consultas comerciales los interpreta la IA con tools (`derivar_privacidad`, `derivar_humano`, consultas y respuestas). No hay filtros por palabras clave en el clasificador para esos intents. Al usar `derivar_privacidad`, el servidor pasa a `PRIVACY_HOLD`, limpia el historial comercial previo, conserva la entrada de privacidad y envía una respuesta fija; no ejecuta retiros automáticos. El determinismo queda solo para puertas técnicas: `/reset`, QR/estados Club, canal multimedia/audio, dedup y guardrails del servidor.
-- **Audios (texto a voz):** con `audioEnabled` activo en la integración, el webhook guarda solo una referencia técnica al audio (no el audio/base64); el worker descarga el audio desde Evolution (`getBase64FromMediaMessage`), lo transcribe con Gemini (`GEMINI_API_KEY`, modelo `GEMINI_TRANSCRIBE_MODEL` por defecto `gemini-2.5-flash`), descarta el temporal y procesa el texto como turno normal. Si la transcripción contiene una solicitud explícita de privacidad, va a `PRIVACY_HOLD` sin IA. Si falla la transcripción, envía acuse y deriva a `HUMAN`. La descarga/transcripción usa `lib/chatbot/audio.ts`.
+- **Audios (entrada por nota de voz):** con `audioEnabled` activo en la integración, el webhook guarda solo una referencia técnica al audio (no el audio/base64); el worker descarga el audio desde Evolution (`getBase64FromMediaMessage`), lo transcribe con Gemini (`GEMINI_API_KEY`, modelo `GEMINI_TRANSCRIBE_MODEL` por defecto `gemini-2.5-flash`), descarta el temporal y procesa el texto como turno normal. Si la transcripción contiene una solicitud explícita de privacidad, va a `PRIVACY_HOLD` sin IA. Si falla la transcripción, envía acuse y deriva a `HUMAN`. La descarga/transcripción usa `lib/chatbot/audio.ts`. En demo `audioEnabled` sigue apagado hasta validar una clave de proveedor con facturación.
 - **Reinicio:** `/reset` es el único comando que reinicia la conversación (frases naturales como `reiniciar` o `empezar de nuevo` ya no la reinician). Al procesarse, reemplaza lotes pendientes, elimina de la base la fila `ChatbotConversation` de ese número (`tenantId + instancia + conversationKey`), borra lotes y salidas anteriores, y limpia el texto de eventos de entrada de ruta bot conservando solo la clave técnica de deduplicación. Las entradas de privacidad/atención humana se conservan intactas y `/reset` no sale de `PRIVACY_HOLD`. No modifica registros de Club.
 - Coordinación con Club intacta: QR, comandos y estados pendientes `MEM`/`RET`/`EVAL` siguen decidiéndose antes de la IA en el webhook; al no haber estado pendiente, el bot retoma. No se copió ni modificó el controlador de Club.
 - Guardrails del servidor: las respuestas del modelo se validan contra precios oficiales y enlaces permitidos; una invención deriva a recepción. Las respuestas factuales del servidor se marcan `serverAuthored` y solo se valida longitud.
-- `consultar_informacion_general` queda pendiente porque aún no existe una fuente aprobada de información general por empresa; nunca se usarán `.md` para precios u horarios oficiales.
+- `consultar_informacion_general` lee únicamente `ChatbotSettings.generalInfo` aprobada por empresa; nunca se usan `.md` para precios u horarios oficiales.
+
+## Roles, auditoría y monitor (Fase 2, local)
+
+- SuperAdmin (SaaS) igual; Admin del gimnasio (`OWNER`/`ADMIN`) con todas las sedes; Manager (`MANAGER`) con login individual email+contraseña y una o varias sedes asignadas (`StaffBranch`). Detalle y pruebas en `FASE-2-ROLES-AUDITORIA.md`.
+- Login único `/login` (Admin y Manager); el Manager elige sede entre las asignadas. Permisos validados en servidor y revalidación de Staff activo en cada petición.
+- Auditoría aditiva `AuditLog` (sin contraseñas/tokens/contenido sensible), pantalla `/club/auditoria` (Admin) y gestión de Managers en `/club/usuarios` (Admin).
+- Monitor de recepción: `/club/dashboard` con datos operativos de Club filtrados por sede; sin privacidad M3–M5 ni chatbot.
 
 ## Qué NO está todavía
 
 - Pruebas de regresión completas del webhook original de Club con todos sus flujos simulados (las pruebas actuales son unitarias/sintéticas).
 - Resumen estructurado con segunda IA y purga programada de contexto vencido.
-- Audios, imágenes, estadísticas y módulo de privacidad M3–M5.
-- `consultar_informacion_general` y promociones oficiales con modelo propio en ALLCRM.
-- Push/deploy de los cambios locales de IA con herramientas (requiere autorización del propietario).
+- Imágenes, estadísticas y módulo de privacidad M3–M5 (frente Landing).
+- Promociones oficiales con modelo propio en ALLCRM.
+- Audio habilitado en demo (falta proveedor STT con facturación activa).
+- Fase 2 implementada en local (roles Admin/Manager, sedes, permisos en servidor, auditoría y monitor): falta aplicar SQL local, probar con base local y deploy autorizado.
+- Pagos en línea (Fase 3) y referidos/cashback/pareja (Fase 4); requieren decisiones aprobadas.
+- Push/deploy de los cambios locales pendientes (requiere autorización del propietario).
 - Migraciones Prisma formales; los SQL del chatbot siguen siendo manuales y aditivos.
 
 ## Nota de la demo local actual

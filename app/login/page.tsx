@@ -112,7 +112,7 @@ export default function LoginPage() {
                                         required
                                         value={username}
                                         onChange={(e) => setUsername(e.target.value)}
-                                        placeholder="admin@titanusgym.com o Titanus Gym"
+                                        placeholder="admin@titanusgym.com, manager@... o Titanus Gym"
                                         autoComplete="username"
                                         className="w-full bg-zinc-900/90 border border-zinc-800 rounded-xl py-3.5 pl-11 pr-4 text-white placeholder:text-zinc-600 focus:outline-none focus:border-[#00F5D4] focus:ring-1 focus:ring-[#00F5D4] transition-all text-sm font-medium"
                                     />

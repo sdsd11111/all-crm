@@ -1,0 +1,166 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  normalizeGymRole,
+  isGymAdmin,
+  canManageConfiguration,
+  canManageStaff,
+  canManagePlans,
+  canManageBranches,
+  canAccessBotModule,
+  canAccessAuditLog,
+  canAccessBranch,
+  filterBranchesForRole,
+  resolveBranchForRole,
+  isAdminOnlyPath,
+  canAccessPathByRole,
+} from '../../lib/permissions'
+import { sanitizeAuditMetadata } from '../../lib/audit-sanitize'
+import { signTenantToken, verifyTenantToken } from '../../lib/auth'
+import { hashPasswordSha256 } from '../../lib/password'
+
+const branches = [
+  { id: 'b-centro', name: 'Centro' },
+  { id: 'b-sur', name: 'Sur' },
+  { id: 'b-utpl', name: 'UTPL' },
+]
+
+test('roles del gimnasio: solo OWNER/ADMIN y MANAGER tienen acceso; el resto se deniega por defecto', () => {
+  assert.equal(normalizeGymRole('OWNER'), 'OWNER')
+  assert.equal(normalizeGymRole('ADMIN'), 'OWNER')
+  assert.equal(normalizeGymRole('MANAGER'), 'MANAGER')
+  assert.equal(normalizeGymRole('TRAINER'), null)
+  assert.equal(normalizeGymRole('RECEPTION'), null)
+  assert.equal(normalizeGymRole(undefined), null)
+  assert.equal(normalizeGymRole(null), null)
+
+  assert.equal(isGymAdmin('OWNER'), true)
+  assert.equal(isGymAdmin('ADMIN'), true)
+  assert.equal(isGymAdmin('MANAGER'), false)
+  assert.equal(isGymAdmin('TRAINER'), false)
+})
+
+test('permisos administrativos: solo Admin del gimnasio gestiona configuracion, planes, sedes, personal, bot y auditoria', () => {
+  for (const fn of [
+    canManageConfiguration,
+    canManageStaff,
+    canManagePlans,
+    canManageBranches,
+    canAccessBotModule,
+    canAccessAuditLog,
+  ]) {
+    assert.equal(fn('OWNER'), true)
+    assert.equal(fn('ADMIN'), true)
+    assert.equal(fn('MANAGER'), false)
+    assert.equal(fn('TRAINER'), false)
+    assert.equal(fn(undefined), false)
+  }
+})
+
+test('acceso por sede: Admin accede a todas; Manager solo a sus sedes asignadas; desconocido denegado', () => {
+  assert.equal(canAccessBranch('OWNER', [], 'b-centro'), true)
+  assert.equal(canAccessBranch('OWNER', [], 'b-utpl'), true)
+  assert.equal(canAccessBranch('MANAGER', ['b-centro', 'b-sur'], 'b-centro'), true)
+  assert.equal(canAccessBranch('MANAGER', ['b-centro', 'b-sur'], 'b-utpl'), false)
+  assert.equal(canAccessBranch('MANAGER', [], 'b-centro'), false)
+  assert.equal(canAccessBranch('MANAGER', ['b-centro'], null), false)
+  assert.equal(canAccessBranch('TRAINER', ['b-centro'], 'b-centro'), false)
+})
+
+test('filtro y resolucion de sedes por rol', () => {
+  assert.deepEqual(
+    filterBranchesForRole(branches, 'OWNER', []).map((b) => b.id),
+    ['b-centro', 'b-sur', 'b-utpl']
+  )
+  assert.deepEqual(
+    filterBranchesForRole(branches, 'MANAGER', ['b-sur', 'b-utpl']).map((b) => b.id),
+    ['b-sur', 'b-utpl']
+  )
+  assert.deepEqual(filterBranchesForRole(branches, 'TRAINER', ['b-sur']), [])
+
+  assert.equal(resolveBranchForRole('OWNER', 'b-utpl', [], 'b-centro'), 'b-utpl')
+  assert.equal(resolveBranchForRole('OWNER', undefined, [], 'b-centro'), 'b-centro')
+  assert.equal(resolveBranchForRole('MANAGER', 'b-sur', ['b-centro', 'b-sur'], 'b-centro'), 'b-sur')
+  assert.equal(resolveBranchForRole('MANAGER', 'b-utpl', ['b-centro', 'b-sur'], 'b-centro'), 'b-centro')
+  assert.equal(resolveBranchForRole('MANAGER', undefined, ['b-sur'], 'b-centro'), 'b-sur')
+  assert.equal(resolveBranchForRole('TRAINER', 'b-sur', ['b-sur'], 'b-sur'), undefined)
+})
+
+test('rutas administrativas: Manager no accede a configuracion, usuarios, auditoria ni bot', () => {
+  for (const path of [
+    '/club/configuracion',
+    '/club/usuarios',
+    '/club/auditoria',
+    '/bot-dashboard',
+    '/configuracion',
+    '/logs',
+    '/clientes/123',
+  ]) {
+    assert.equal(isAdminOnlyPath(path), true)
+    assert.equal(canAccessPathByRole('MANAGER', path), false)
+    assert.equal(canAccessPathByRole('OWNER', path), true)
+    assert.equal(canAccessPathByRole('ADMIN', path), true)
+  }
+
+  for (const path of ['/club/dashboard', '/club/evaluaciones', '/club/billetera']) {
+    assert.equal(isAdminOnlyPath(path), false)
+    assert.equal(canAccessPathByRole('MANAGER', path), true)
+  }
+})
+
+test('auditoria: redacta claves sensibles, conserva datos seguros y acota tamano/profundidad', () => {
+  const longText = 'x'.repeat(500)
+  const sanitized = sanitizeAuditMetadata({
+    action: 'STAFF_CREATE',
+    amount: 25,
+    nested: {
+      password: 'secreto',
+      apiKey: 'sk-123',
+      token: 'abc',
+      safe: 'ok',
+      deep: { a: { b: { c: 'muy profundo' } } },
+    },
+    items: [{ name: 'A', secret: 'no' }],
+    authorization: 'Bearer x',
+    cookie: 'gym_session=x',
+    cardNumber: '4111',
+    notes: longText,
+  })
+
+  assert.ok(sanitized)
+  assert.equal(sanitized!.action, 'STAFF_CREATE')
+  assert.equal(sanitized!.amount, 25)
+  const nested = sanitized!.nested as any
+  assert.equal(nested.password, '[REDACTED]')
+  assert.equal(nested.apiKey, '[REDACTED]')
+  assert.equal(nested.token, '[REDACTED]')
+  assert.equal(nested.safe, 'ok')
+  assert.equal(sanitized!.authorization, '[REDACTED]')
+  assert.equal(sanitized!.cookie, '[REDACTED]')
+  assert.equal(sanitized!.cardNumber, '[REDACTED]')
+  assert.ok(String(sanitized!.notes).length <= 203)
+  assert.equal((sanitized!.items as any[])[0].secret, '[REDACTED]')
+  assert.equal(sanitizeAuditMetadata(null), null)
+  assert.equal(sanitizeAuditMetadata(['no-es-objeto']), null)
+})
+
+test('token de tenant conserva staffId y rol para revalidacion server-side', async () => {
+  const token = await signTenantToken('t-1', 'fitzone-demo', 'MANAGER', 'b-sur', 'staff-123')
+  const payload = await verifyTenantToken(token)
+  assert.equal(payload.tenantId, 't-1')
+  assert.equal(payload.tenantSlug, 'fitzone-demo')
+  assert.equal(payload.role, 'MANAGER')
+  assert.equal(payload.branchId, 'b-sur')
+  assert.equal(payload.staffId, 'staff-123')
+
+  const ownerToken = await signTenantToken('t-1', 'titanus-gym', 'OWNER', 'b-centro')
+  const ownerPayload = await verifyTenantToken(ownerToken)
+  assert.equal(ownerPayload.role, 'OWNER')
+  assert.equal(ownerPayload.staffId, undefined)
+})
+
+test('hash de contrasena es SHA-256 estable', () => {
+  assert.equal(hashPasswordSha256('prueba123').length, 64)
+  assert.equal(hashPasswordSha256('prueba123'), hashPasswordSha256('prueba123'))
+  assert.notEqual(hashPasswordSha256('prueba123'), hashPasswordSha256('prueba124'))
+})

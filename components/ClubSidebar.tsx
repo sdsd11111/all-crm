@@ -10,13 +10,18 @@ import {
   Settings,
   LogOut,
   X,
+  Users,
+  History,
 } from "lucide-react";
+import { useTheme } from "@/components/ThemeProvider";
 
 export const clubNavItems = [
-  { name: "Recepción & Caja", href: "/club/dashboard", icon: LayoutDashboard },
-  { name: "Podio Coaches", href: "/club/evaluaciones", icon: Trophy },
-  { name: "Billetera & Canjes", href: "/club/billetera", icon: Wallet },
-  { name: "Configuración QR", href: "/club/configuracion", icon: Settings },
+  { name: "Recepción & Caja", href: "/club/dashboard", icon: LayoutDashboard, adminOnly: false },
+  { name: "Podio Coaches", href: "/club/evaluaciones", icon: Trophy, adminOnly: false },
+  { name: "Billetera & Canjes", href: "/club/billetera", icon: Wallet, adminOnly: false },
+  { name: "Configuración QR", href: "/club/configuracion", icon: Settings, adminOnly: true },
+  { name: "Usuarios & Managers", href: "/club/usuarios", icon: Users, adminOnly: true },
+  { name: "Auditoría", href: "/club/auditoria", icon: History, adminOnly: true },
 ];
 
 interface ClubSidebarProps {
@@ -27,7 +32,10 @@ interface ClubSidebarProps {
 export default function ClubSidebar({ onCloseMobile, isMobileDrawer = false }: ClubSidebarProps) {
   const pathname = usePathname();
   const router = useRouter();
+  const theme = useTheme();
   const [waConnected, setWaConnected] = useState<boolean | null>(null);
+  const isAdmin = !theme.role || theme.role === "OWNER" || theme.role === "ADMIN";
+  const visibleNavItems = clubNavItems.filter((item) => isAdmin || !item.adminOnly);
 
   useEffect(() => {
     async function checkWaStatus() {
@@ -80,7 +88,7 @@ export default function ClubSidebar({ onCloseMobile, isMobileDrawer = false }: C
         </div>
 
         <nav className="space-y-1.5">
-          {clubNavItems.map((item) => {
+          {visibleNavItems.map((item) => {
             const Icon = item.icon;
             const isActive = pathname === item.href;
 
@@ -114,6 +122,15 @@ export default function ClubSidebar({ onCloseMobile, isMobileDrawer = false }: C
       </div>
 
       <div className="space-y-3">
+        {theme.staffName && (
+          <div className="p-3 rounded-xl bg-[var(--bg-card,#05101C)] border border-[var(--border-card,rgba(0,245,212,0.15))] text-xs">
+            <span className="text-zinc-500 block text-[10px] uppercase tracking-wider">Sesión</span>
+            <span className="text-white font-bold block truncate">{theme.staffName}</span>
+            <span className="text-zinc-400 text-[11px]">
+              {isAdmin ? "Administrador" : "Manager"}
+            </span>
+          </div>
+        )}
         {/* Status WhatsApp Dinámico */}
         <div className="p-3 rounded-xl bg-[var(--bg-card,#05101C)] border border-[var(--border-card,rgba(0,245,212,0.15))] text-xs">
           <div className="flex items-center justify-between mb-1">

@@ -1,13 +1,16 @@
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { getTenantFromRequest } from '@/lib/getTenant'
+import { isGymAdmin, normalizeGymRole } from '@/lib/permissions'
 
-// GET /api/club/wallet/audit: Obtiene métricas de billetera y lista de socios con saldo para la sede activa
+// GET /api/club/wallet/audit: métricas de billetera y socios con saldo
 export async function GET(req: Request) {
   try {
-    const { tenantId, branchId } = await getTenantFromRequest(req)
+    const { tenantId, role, branchId, allowedBranchIds } = await getTenantFromRequest(req)
+    if (!normalizeGymRole(role)) {
+      return NextResponse.json({ error: 'Rol sin acceso' }, { status: 403 })
+    }
 
-    // MÉTRICAS GLOBALES: el total circulante y canjeado es de TODO el gimnasio
     const allWallets = await prisma.wallet.findMany({
       where: { tenantId },
       include: { customer: true },
@@ -17,32 +20,43 @@ export async function GET(req: Request) {
       where: { tenantId },
     })
 
-    // Métricas: totalBalance cuenta el saldo activo en circulación
-    const totalBalance = allWallets.reduce((acc, curr) => acc + Number(curr.balance), 0)
-    const redeemed = allTransactions
-      .filter((t) => t.type === 'REDEEMED')
-      .reduce((acc, curr) => acc + Number(curr.amount), 0)
-
-    // LISTA DE CLIENTES: solo los que han operado (pagado) en la sede activa
-    // Si no hay sede activa, se muestran todos los socios
-    let customerIds: string[] | null = null
+    // Socios que han operado (pagado) en la sede activa
+    let branchCustomerIds: string[] | null = null
     if (branchId) {
       const branchPayments = await prisma.payment.findMany({
         where: { tenantId, branchId },
         select: { customerId: true },
         distinct: ['customerId'],
       })
-      customerIds = branchPayments.map((p) => p.customerId)
+      branchCustomerIds = branchPayments.map((p) => p.customerId)
     }
 
-    const filteredWallets = customerIds !== null
-      ? allWallets.filter((w) => customerIds!.includes(w.customerId))
+    const isAdmin = isGymAdmin(role)
+    let metricWallets = allWallets
+    let metricTransactions = allTransactions
+
+    if (!isAdmin) {
+      if (!branchId || !allowedBranchIds.includes(branchId)) {
+        return NextResponse.json({ error: 'No autorizado para operar esta sede' }, { status: 403 })
+      }
+      const allowedIds = new Set(branchCustomerIds ?? [])
+      metricWallets = allWallets.filter((w) => allowedIds.has(w.customerId))
+      const metricWalletIds = new Set(metricWallets.map((w) => w.id))
+      metricTransactions = allTransactions.filter((t) => metricWalletIds.has(t.walletId))
+    }
+
+    const totalBalance = metricWallets.reduce((acc, curr) => acc + Number(curr.balance), 0)
+    const redeemed = metricTransactions
+      .filter((t) => t.type === 'REDEEMED')
+      .reduce((acc, curr) => acc + Number(curr.amount), 0)
+
+    const filteredWallets = branchCustomerIds !== null
+      ? allWallets.filter((w) => branchCustomerIds!.includes(w.customerId))
       : allWallets
 
     const now = new Date()
     const customers = filteredWallets.map((w) => {
       const expiry = w.customer.membershipExpiry ? new Date(w.customer.membershipExpiry) : null
-      // Fecha límite de cashback: Vencimiento de membresía + 30 días de gracia
       const cashbackDeadline = expiry ? new Date(expiry.getTime() + 30 * 24 * 60 * 60 * 1000) : null
 
       const activeBalance = Number(w.balance)

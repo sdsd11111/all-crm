@@ -1,18 +1,29 @@
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { getTenantFromRequest } from '@/lib/getTenant'
+import { canManagePlans, normalizeGymRole } from '@/lib/permissions'
+import { recordAudit } from '@/lib/audit'
 
-// GET /api/club/plans: Lista los planes de membresía, filtrable por branchId si se requiere
+function planAppliesToBranch(plan: { branchId: string | null }, branchId: string): boolean {
+  if (!plan.branchId) return true
+  return plan.branchId
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .includes(branchId)
+}
+
+// GET /api/club/plans: Lista los planes de membresía visibles según rol y sede
 export async function GET(req: Request) {
   try {
-    const { tenantId, branchId: cookieBranchId } = await getTenantFromRequest(req)
+    const { tenantId, role, branchId: activeBranchId, allowedBranchIds } = await getTenantFromRequest(req)
     const { searchParams } = new URL(req.url)
     const queryBranchId = searchParams.get('branchId')
-    
-    // Si se pasa branchId='all', devuelve todos sin filtro de branch
-    const targetBranchId = queryBranchId === 'all' 
-      ? undefined 
-      : (queryBranchId || cookieBranchId || undefined)
+    const normalizedRole = normalizeGymRole(role)
+
+    if (!normalizedRole) {
+      return NextResponse.json({ error: 'Rol sin acceso' }, { status: 403 })
+    }
 
     const plans = await prisma.membershipPlan.findMany({
       where: { tenantId },
@@ -22,14 +33,27 @@ export async function GET(req: Request) {
       },
     })
 
-    // Si hay targetBranchId, filtramos los que apliquen a esa sede (o sean globales o contengan el id en lista)
-    const filteredPlans = targetBranchId
-      ? plans.filter((p) => {
-          if (!p.branchId) return true // Global / todas las sedes
-          const ids = p.branchId.split(',').map((s) => s.trim())
-          return ids.includes(targetBranchId)
-        })
-      : plans
+    let filteredPlans = plans
+
+    if (normalizedRole === 'MANAGER') {
+      const targetBranchId =
+        queryBranchId && queryBranchId !== 'all' && allowedBranchIds.includes(queryBranchId)
+          ? queryBranchId
+          : activeBranchId
+
+      filteredPlans = targetBranchId
+        ? plans.filter((plan) => planAppliesToBranch(plan, targetBranchId))
+        : []
+    } else {
+      const targetBranchId =
+        queryBranchId === 'all'
+          ? undefined
+          : queryBranchId || activeBranchId || undefined
+
+      filteredPlans = targetBranchId
+        ? plans.filter((plan) => planAppliesToBranch(plan, targetBranchId))
+        : plans
+    }
 
     return NextResponse.json({ success: true, plans: filteredPlans })
   } catch (error: any) {
@@ -38,17 +62,23 @@ export async function GET(req: Request) {
   }
 }
 
-// POST /api/club/plans: Crea un nuevo plan de membresía asociado a una o varias sedes
+// POST /api/club/plans: Crea un nuevo plan (Admin only)
 export async function POST(req: Request) {
   try {
-    const { tenantId, branchId: cookieBranchId } = await getTenantFromRequest(req)
+    const { tenantId, role, staffId, branchId: activeBranchId } = await getTenantFromRequest(req)
+    if (!canManagePlans(role)) {
+      return NextResponse.json(
+        { error: 'No autorizado: solo el administrador puede gestionar planes' },
+        { status: 403 }
+      )
+    }
+
     const { name, price, durationDays, cashbackAmount, branchId, branchIds, targetBranchId } = await req.json()
 
     if (!name || price === undefined) {
       return NextResponse.json({ error: 'Nombre y precio son obligatorios' }, { status: 400 })
     }
 
-    // Permitir branchIds como array ej ["id1", "id2"] o string separado por coma
     let finalBranchId: string | null = null
     if (Array.isArray(branchIds)) {
       finalBranchId = branchIds.filter(Boolean).join(',') || null
@@ -56,8 +86,8 @@ export async function POST(req: Request) {
       finalBranchId = targetBranchId || null
     } else if (branchId !== undefined) {
       finalBranchId = branchId || null
-    } else if (cookieBranchId) {
-      finalBranchId = cookieBranchId
+    } else if (activeBranchId) {
+      finalBranchId = activeBranchId
     }
 
     const plan = await prisma.membershipPlan.create({
@@ -75,6 +105,16 @@ export async function POST(req: Request) {
       },
     })
 
+    await recordAudit({
+      tenantId,
+      actor: { type: 'OWNER', id: staffId ?? null, role },
+      branchId: finalBranchId || activeBranchId || null,
+      action: 'PLAN_CREATE',
+      entityType: 'MembershipPlan',
+      entityId: plan.id,
+      metadata: { name: plan.name, branchId: finalBranchId },
+    })
+
     return NextResponse.json({ success: true, plan })
   } catch (error: any) {
     const status = error?.status || 500
@@ -82,17 +122,23 @@ export async function POST(req: Request) {
   }
 }
 
-// PUT /api/club/plans: Edita un plan existente
+// PUT /api/club/plans: Edita un plan existente (Admin only)
 export async function PUT(req: Request) {
   try {
-    const { tenantId } = await getTenantFromRequest(req)
+    const { tenantId, role, staffId } = await getTenantFromRequest(req)
+    if (!canManagePlans(role)) {
+      return NextResponse.json(
+        { error: 'No autorizado: solo el administrador puede gestionar planes' },
+        { status: 403 }
+      )
+    }
+
     const { id, name, price, durationDays, cashbackAmount, isActive, branchId, branchIds } = await req.json()
 
     if (!id) {
       return NextResponse.json({ error: 'ID es obligatorio' }, { status: 400 })
     }
 
-    // Verificar pertenencia al tenant
     const existing = await prisma.membershipPlan.findFirst({
       where: { id, tenantId },
     })
@@ -123,6 +169,15 @@ export async function PUT(req: Request) {
       },
     })
 
+    await recordAudit({
+      tenantId,
+      actor: { type: 'OWNER', id: staffId ?? null, role },
+      action: 'PLAN_UPDATE',
+      entityType: 'MembershipPlan',
+      entityId: updated.id,
+      metadata: { name: updated.name, branchId: updated.branchId },
+    })
+
     return NextResponse.json({ success: true, plan: updated })
   } catch (error: any) {
     const status = error?.status || 500
@@ -130,10 +185,17 @@ export async function PUT(req: Request) {
   }
 }
 
-// DELETE /api/club/plans?id=... : Elimina un plan
+// DELETE /api/club/plans?id=... : Elimina un plan (Admin only)
 export async function DELETE(req: Request) {
   try {
-    const { tenantId } = await getTenantFromRequest(req)
+    const { tenantId, role, staffId } = await getTenantFromRequest(req)
+    if (!canManagePlans(role)) {
+      return NextResponse.json(
+        { error: 'No autorizado: solo el administrador puede gestionar planes' },
+        { status: 403 }
+      )
+    }
+
     const { searchParams } = new URL(req.url)
     const id = searchParams.get('id')
 
@@ -153,10 +215,18 @@ export async function DELETE(req: Request) {
       where: { id },
     })
 
+    await recordAudit({
+      tenantId,
+      actor: { type: 'OWNER', id: staffId ?? null, role },
+      action: 'PLAN_DELETE',
+      entityType: 'MembershipPlan',
+      entityId: existing.id,
+      metadata: { name: existing.name },
+    })
+
     return NextResponse.json({ success: true, message: 'Plan eliminado' })
   } catch (error: any) {
     const status = error?.status || 500
     return NextResponse.json({ error: error.message }, { status })
   }
 }
-

@@ -1,27 +1,17 @@
 import { NextResponse } from 'next/server';
 import QRCode from 'qrcode';
 import { getTenantFromRequest } from '@/lib/getTenant';
+import { canAccessBotModule } from '@/lib/permissions';
 
 async function fetchQrCode(req: Request) {
-    let apiUrl = process.env.EVOLUTION_API_URL || 'http://178.238.238.158:8080';
-    let apiKey = process.env.EVOLUTION_API_KEY || '42a447c1-3d74-4b52-9571-042c174f7621';
-    let instanceName = process.env.EVOLUTION_INSTANCE_NAME || 'gym_bot';
+    const { tenant, role } = await getTenantFromRequest(req);
+    if (!canAccessBotModule(role)) {
+        return NextResponse.json({ success: false, error: 'No autorizado' }, { status: 403 });
+    }
 
-    // Obtener la instancia del tenant actual
-    try {
-        const { tenant } = await getTenantFromRequest(req);
-        if (tenant) {
-            if (tenant.evolutionInstanceName) {
-                instanceName = tenant.evolutionInstanceName;
-            }
-            if (tenant.evolutionApiUrl) {
-                apiUrl = tenant.evolutionApiUrl;
-            }
-            if (tenant.evolutionApiKey) {
-                apiKey = tenant.evolutionApiKey;
-            }
-        }
-    } catch {}
+    const apiUrl = tenant?.evolutionApiUrl || process.env.EVOLUTION_API_URL || 'http://178.238.238.158:8080';
+    const apiKey = tenant?.evolutionApiKey || process.env.EVOLUTION_API_KEY || '';
+    const instanceName = tenant?.evolutionInstanceName || process.env.EVOLUTION_INSTANCE_NAME || 'gym_bot';
 
     const response = await fetch(
         `${apiUrl}/instance/connect/${instanceName}`,
@@ -37,7 +27,6 @@ async function fetchQrCode(req: Request) {
 
     if (data.code || data.base64) {
         try {
-            // Si viene base64 directo
             if (data.base64) {
                 const base64Data = data.base64.replace(/^data:image\/png;base64,/, '');
                 const buffer = Buffer.from(base64Data, 'base64');
@@ -50,7 +39,6 @@ async function fetchQrCode(req: Request) {
                 });
             }
 
-            // Si viene la cadena de código QR
             const qrImageBuffer = await QRCode.toBuffer(data.code, {
                 type: 'png',
                 width: 512,
@@ -83,6 +71,9 @@ export async function POST(req: Request) {
     try {
         return await fetchQrCode(req);
     } catch (error: any) {
+        if (error?.status && error.status < 500) {
+            return NextResponse.json({ success: false, error: error.message }, { status: error.status });
+        }
         console.error('Error fetching QR code:', error);
         return NextResponse.json({
             success: false,
@@ -95,6 +86,9 @@ export async function GET(req: Request) {
     try {
         return await fetchQrCode(req);
     } catch (error: any) {
+        if (error?.status && error.status < 500) {
+            return NextResponse.json({ success: false, error: error.message }, { status: error.status });
+        }
         console.error('Error fetching QR code:', error);
         return NextResponse.json({
             success: false,

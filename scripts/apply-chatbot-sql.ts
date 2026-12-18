@@ -35,6 +35,7 @@ async function applyFiles(url: string, label: string, files: string[]) {
 async function main() {
   await applyFiles(process.env.DATABASE_URL || '', 'DATABASE_URL', [
     'prisma/sql/20261216_chatbot_integration.sql',
+    'prisma/sql/20261218_roles_audit.sql',
   ])
   await applyFiles(process.env.CHATBOT_DATABASE_URL || '', 'CHATBOT_DATABASE_URL', [
     'prisma/chatbot/migrations/0001_init/migration.sql',

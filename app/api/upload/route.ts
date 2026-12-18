@@ -1,7 +1,10 @@
 import { NextResponse } from 'next/server';
 import getPool from '@/lib/mysql';
+import { requireGymAdmin } from '@/lib/api-guard';
 
 export async function POST(request: Request) {
+    const guard = await requireGymAdmin(request);
+    if (guard.errorResponse) return guard.errorResponse;
     try {
         const formData = await request.formData();
         const file = formData.get('file') as File;

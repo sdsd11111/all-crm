@@ -1,6 +1,9 @@
 import { NextResponse } from 'next/server';
+import { requireGymAdmin } from '@/lib/api-guard';
 
 export async function POST(request: Request) {
+    const guard = await requireGymAdmin(request);
+    if (guard.errorResponse) return guard.errorResponse;
     try {
         const { phoneNumber, message } = await request.json();
 

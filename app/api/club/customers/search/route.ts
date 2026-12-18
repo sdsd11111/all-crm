@@ -1,26 +1,36 @@
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { getTenantFromRequest } from '@/lib/getTenant'
+import { isGymAdmin, normalizeGymRole } from '@/lib/permissions'
 
 // GET /api/club/customers/search?q=...: Búsqueda rápida de socio para el Monitor de Recepción
 export async function GET(req: Request) {
   try {
-    const { tenantId } = await getTenantFromRequest(req)
+    const { tenantId, role, branchId, allowedBranchIds } = await getTenantFromRequest(req)
+    if (!normalizeGymRole(role)) {
+      return NextResponse.json({ error: 'Rol sin acceso' }, { status: 403 })
+    }
+
     const { searchParams } = new URL(req.url)
     const q = (searchParams.get('q') || '').trim()
 
+    const baseWhere: any = { tenantId }
+    if (!isGymAdmin(role)) {
+      if (!branchId || !allowedBranchIds.includes(branchId)) {
+        return NextResponse.json({ customers: [] })
+      }
+      baseWhere.payments = { some: { tenantId, branchId } }
+    }
+
+    if (q) {
+      baseWhere.OR = [
+        { name: { contains: q } },
+        { phone: { contains: q } },
+      ]
+    }
+
     const customers = await prisma.customer.findMany({
-      where: {
-        tenantId,
-        ...(q
-          ? {
-              OR: [
-                { name: { contains: q } },
-                { phone: { contains: q } },
-              ],
-            }
-          : {}),
-      },
+      where: baseWhere,
       include: {
         wallets: true,
       },
@@ -43,4 +53,3 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: error.message }, { status })
   }
 }
-
