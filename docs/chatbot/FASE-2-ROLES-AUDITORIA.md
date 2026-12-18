@@ -16,9 +16,12 @@ deploy y sin tocar el VPS. No contiene credenciales.
 
 ## 2. Modelo de datos (aditivo)
 
-- `Staff` ya existía con `role`, `email`, `passwordHash`, `isActive`; no se
-  modificaron tablas existentes de Club.
-- Nueva tabla `StaffBranch`: asigna una o varias sedes a un usuario Manager
+- `Staff` ya existía con `role`, `email`, `passwordHash`, `isActive`; se agregan
+  dos columnas aditivas: `username` (usuario de ingreso único, sin email) y
+  `loginEnabled` (habilitar/deshabilitar acceso al panel sin desactivar a la
+  persona como personal/coach de Club). No se modificaron reglas ni tablas
+  funcionales existentes de Club.
+- Nueva tabla `StaffBranch`: asigna una o varias sedes a un usuario del panel
   (`tenantId`, `staffId`, `branchId`, único por staff+sede).
 - Nueva tabla `AuditLog`: auditoría administrativa (`tenantId`, `actorType`,
   `actorId`, `actorRole`, `branchId`, `action`, `entityType`, `entityId`,
@@ -26,17 +29,28 @@ deploy y sin tocar el VPS. No contiene credenciales.
 - Migración SQL aditiva e idempotente:
   `prisma/sql/20261218_roles_audit.sql` (también incluida en
   `scripts/apply-chatbot-sql.ts` para cuando el propietario autorice el deploy).
-- Prisma schema actualizado (`StaffBranch`, `AuditLog` y relaciones aditivas).
+  Script local dedicado: `npm run roles:migrate` (bloquea explícitamente el host
+  del VPS y la base `titanus_gym`; ya aplicado solo en la copia local
+  `All-crmlocal-3139301239`).
+- Prisma schema actualizado (`Staff.username/loginEnabled`, `StaffBranch`,
+  `AuditLog` y relaciones aditivas). `npx prisma generate` ejecutado.
 
 ## 3. Autenticación y sesión
 
 - `/api/auth/login` mantiene intacto el login del propietario
   (`ownerEmail`/`ownerPasswordHash`, compatibilidad `Titanus Gym`) y agrega el
-  login individual de Manager con **email + contraseña** (SHA-256, igual que el
-  esquema existente del propietario).
-- El token del Manager incluye `staffId`; `getTenantFromRequest` **revalida en
-  cada petición** que el Staff siga activo, su rol real y sus sedes activas.
-  Un Manager desactivado pierde acceso inmediatamente aunque su token siga vigente.
+  login individual de usuarios operativos con **usuario + contraseña** (SHA-256,
+  igual que el esquema existente del propietario). El campo de usuario acepta
+  letras/números/punto/guion/guion bajo (3–30, minúsculas) y es único.
+- Cualquier miembro activo del personal del gimnasio puede recibir usuario desde
+  `/club/usuarios` (eligiéndolo por nombre con autocompletado de todo el gimnasio
+  o creando un nombre nuevo); conserva su rol/ficha de personal y opera el panel
+  como Manager con las sedes asignadas en `StaffBranch`.
+- `username` define la cuenta de panel; `loginEnabled` controla el acceso al panel
+  sin cambiar `isActive` del personal de Club. El token incluye `staffId`;
+  `getTenantFromRequest` **revalida en cada petición** que el Staff siga activo,
+  con acceso habilitado, `username` presente y sus sedes activas. Desactivar un
+  usuario corta su acceso inmediatamente aunque su token siga vigente.
 - Si el gimnasio está inactivo, se deniega el acceso.
 - El login devuelve solo las sedes permitidas: el Admin ve todas las sedes de su
   empresa; el Manager solo las asignadas. Con varias sedes se muestra el selector
@@ -108,18 +122,22 @@ Helpers en `lib/permissions.ts` (probados con tests) y `lib/api-guard.ts`:
 - `ClubSidebar`: muestra sesión/rol y oculta Gestión/Configuración a Managers;
   Admin ve `Configuración QR`, `Usuarios & Managers` y `Auditoría`.
 - `TopHeaderSwitcher`: oculta el cambio al módulo Bot & Mensajes al Manager.
-- Nueva página `/club/usuarios` (Admin): crear/editar Managers, asignar una o
-  varias sedes, cambiar contraseña opcional y activar/desactivar.
+- Nueva página `/club/usuarios` (Admin, antes “Usuarios & Managers”): crear/editar
+  usuarios, asignar una o varias sedes, cambiar contraseña opcional y
+  activar/desactivar. Nombre con autocompletado desde el personal de todo el
+  gimnasio; campos Usuario y Contraseña con botón **Generar** automático
+  (`lib/user-credentials.ts`).
 - Nueva página `/club/auditoria` (Admin): listado de eventos recientes.
 - `app/club/layout.tsx`: resuelve rol y sedes reales desde DB (revalidando Staff
   activo); fallback legacy de Titanus se conserva y su cuenta sigue como Admin.
 
 ## 7. Pruebas
 
-- Nuevo `tests/roles/roles.test.ts` (8 pruebas): roles, denegación por defecto,
+- Nuevo `tests/roles/roles.test.ts` (10 pruebas): roles, denegación por defecto,
   permisos administrativos, acceso/filtro/resolución de sedes, rutas admin,
-  redacción de auditoría, token con `staffId` y hash de contraseña.
-- `npm run test:roles`: 8/8 OK.
+  redacción de auditoría, token con `staffId`, hash de contraseña, validación y
+  generación automática de usuario/contraseña.
+- `npm run test:roles`: 10/10 OK.
 - `npm run test:chatbot`: 21/21 OK (regresión del chatbot intacta).
 - `npx tsc --noEmit`: OK.
 - `npx prisma generate`: OK.
@@ -130,17 +148,19 @@ Helpers en `lib/permissions.ts` (probados con tests) y `lib/api-guard.ts`:
 ## 8. Cómo probar en local
 
 1. Base local (nunca producción/VPS): aplicar la migración aditiva con
-   `npm run chatbot:migrate` (requiere `DATABASE_URL` local) o ejecutar
-   `prisma/sql/20261218_roles_audit.sql` en la copia local.
+   `npm run roles:migrate` (bloquea VPS/`titanus_gym`; ya aplicada en la copia
+   local `All-crmlocal-3139301239`).
 2. Iniciar ALLCRM local (`npm run dev`) y entrar con el dueño a `/login`.
-3. En `/club/usuarios`, crear un Manager con una o dos sedes.
-4. Cerrar sesión e ingresar con el email/contraseña del Manager en `/login`:
+3. En `/club/usuarios`, crear un usuario eligiendo personal del gimnasio (o
+   escribiendo un nombre), generar usuario/contraseña y asignar una o dos sedes.
+4. Cerrar sesión e ingresar con el usuario/contraseña en `/login`:
    elegir sede si tiene varias; verificar que dashboard/podio/billetera solo
    muestran su sede; que no aparecen Configuración/Usuarios/Auditoría/Bot;
    que las APIs administrativas responden 403.
-5. Revisar `/club/auditoria` con el Admin (login, creación de Manager, cambio
-   de sede, aprobación de pago, etc.). Verificar que nunca aparecen contraseñas
-   ni tokens.
+5. Revisar `/club/auditoria` con el Admin (login, creación de usuario, cambio
+   de sede, aprobación de pago, etc.). Es el historial de quién hizo qué y cuándo,
+   sin contraseñas ni tokens. Si faltara la tabla en otra base, la API responde
+   con aviso de aplicar `npm run roles:migrate` en vez de romper la pantalla.
 6. Desactivar el Manager desde `/club/usuarios` y comprobar que su sesión deja
    de operar en la siguiente petición.
 7. Regresión: la cuenta actual de Titanus y el flujo de Club (sin cambios en el
@@ -148,7 +168,8 @@ Helpers en `lib/permissions.ts` (probados con tests) y `lib/api-guard.ts`:
 
 ## 9. Pendientes / notas
 
-- No se aplicó la migración en ningún servidor ni se hizo commit/deploy.
+- No se aplicó la migración en ningún servidor/VPS; solo en la base local de
+  prueba `All-crmlocal-3139301239`. No se hizo deploy.
 - El propietario debe revisar y luego hacer commit/push/deploy cuando autorice;
   `deploy_all_crm.ps1` llama a `apply-chatbot-sql.ts`, que ahora aplica también
   `20261218_roles_audit.sql` (aditiva).

@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { signTenantToken, TENANT_COOKIE_NAME } from '@/lib/auth'
 import { hashPasswordSha256 } from '@/lib/password'
-import { normalizeGymRole } from '@/lib/permissions'
+import { normalizeUsernameInput } from '@/lib/user-credentials'
 import { recordAudit } from '@/lib/audit'
 
 const DEFAULT_LEGACY_PASSWORD = 'Contraseña123.'
@@ -152,9 +152,10 @@ export async function POST(request: Request) {
       return response
     }
 
-    // 3. Login individual de Manager (Staff con rol MANAGER y sedes asignadas)
+    // 3. Login individual de usuario operativo (Staff con username habilitado)
+    const loginUsername = normalizeUsernameInput(inputIdentifier)
     const staff = await prisma.staff.findFirst({
-      where: { email: inputIdentifier },
+      where: { username: loginUsername },
       include: {
         branchAssignments: {
           include: { branch: true },
@@ -162,7 +163,7 @@ export async function POST(request: Request) {
       },
     })
 
-    if (!staff || !staff.isActive || normalizeGymRole(staff.role) !== 'MANAGER') {
+    if (!staff || !staff.isActive || !staff.loginEnabled || !staff.username || !staff.passwordHash) {
       return NextResponse.json(
         { success: false, error: 'Credenciales Incorrectas' },
         { status: 401 }
@@ -170,7 +171,7 @@ export async function POST(request: Request) {
     }
 
     const staffPasswordHash = hashPasswordSha256(password)
-    if (!staff.passwordHash || staff.passwordHash !== staffPasswordHash) {
+    if (staff.passwordHash !== staffPasswordHash) {
       return NextResponse.json(
         { success: false, error: 'Credenciales Incorrectas' },
         { status: 401 }
@@ -198,7 +199,9 @@ export async function POST(request: Request) {
         assignedBranchIds.add(assignment.branchId)
       }
     }
-    if (staff.branchId) assignedBranchIds.add(staff.branchId)
+    if (assignedBranchIds.size === 0 && staff.branchId) {
+      assignedBranchIds.add(staff.branchId)
+    }
 
     const branches = assignedBranchIds.size > 0
       ? await prisma.branch.findMany({

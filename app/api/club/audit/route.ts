@@ -28,6 +28,12 @@ export async function GET(req: Request) {
 
     return NextResponse.json({ logs })
   } catch (error: any) {
+    if (error?.code === 'P2021' || error?.code === 'P2022') {
+      return NextResponse.json(
+        { error: 'Falta aplicar la migración local de auditoría (ejecuta: npm run roles:migrate).' },
+        { status: 409 }
+      )
+    }
     const status = error?.status || 500
     return NextResponse.json({ error: error.message }, { status })
   }

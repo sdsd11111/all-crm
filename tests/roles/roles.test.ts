@@ -18,6 +18,12 @@ import {
 import { sanitizeAuditMetadata } from '../../lib/audit-sanitize'
 import { signTenantToken, verifyTenantToken } from '../../lib/auth'
 import { hashPasswordSha256 } from '../../lib/password'
+import {
+  generatePassword,
+  generateUsername,
+  isValidUsername,
+  normalizeUsernameInput,
+} from '../../lib/user-credentials'
 
 const branches = [
   { id: 'b-centro', name: 'Centro' },
@@ -163,4 +169,28 @@ test('hash de contrasena es SHA-256 estable', () => {
   assert.equal(hashPasswordSha256('prueba123').length, 64)
   assert.equal(hashPasswordSha256('prueba123'), hashPasswordSha256('prueba123'))
   assert.notEqual(hashPasswordSha256('prueba123'), hashPasswordSha256('prueba124'))
+})
+
+test('usuario normal: validacion, normalizacion y generacion automatica', () => {
+  assert.equal(normalizeUsernameInput('  Ana.Torres  '), 'ana.torres')
+  assert.equal(isValidUsername('ana.torres482'), true)
+  assert.equal(isValidUsername('ab'), false)
+  assert.equal(isValidUsername('ana torres'), false)
+  assert.equal(isValidUsername('ana@correo.com'), false)
+
+  const generated = generateUsername('Sofía Caicedo')
+  assert.equal(isValidUsername(generated), true)
+  assert.ok(generated.startsWith('sofia.caicedo'))
+  assert.ok(generated.length <= 30)
+  assert.notEqual(generateUsername('Ana Torres'), generateUsername('Ana Torres'))
+})
+
+test('contrasena automatica: 12 caracteres con mayuscula, minuscula y digito', () => {
+  const pwd = generatePassword(12)
+  assert.equal(pwd.length, 12)
+  assert.match(pwd, /[A-Z]/)
+  assert.match(pwd, /[a-z]/)
+  assert.match(pwd, /[0-9]/)
+  assert.notEqual(generatePassword(12), generatePassword(12))
+  assert.equal(generatePassword(4).length, 8)
 })

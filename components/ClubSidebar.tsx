@@ -20,7 +20,7 @@ export const clubNavItems = [
   { name: "Podio Coaches", href: "/club/evaluaciones", icon: Trophy, adminOnly: false },
   { name: "Billetera & Canjes", href: "/club/billetera", icon: Wallet, adminOnly: false },
   { name: "Configuración QR", href: "/club/configuracion", icon: Settings, adminOnly: true },
-  { name: "Usuarios & Managers", href: "/club/usuarios", icon: Users, adminOnly: true },
+  { name: "Usuarios", href: "/club/usuarios", icon: Users, adminOnly: true },
   { name: "Auditoría", href: "/club/auditoria", icon: History, adminOnly: true },
 ];
 

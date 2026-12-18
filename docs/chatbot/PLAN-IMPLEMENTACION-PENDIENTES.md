@@ -82,12 +82,14 @@ Riesgo: coste/latencia/privacidad del proveedor; mantener feature flag apagado p
 ### Fase 2 · Roles, permisos y auditoría + monitor de recepción
 
 **Estado 2026-12-18: implementado en local, sin deploy (ver `FASE-2-ROLES-AUDITORIA.md`).**
-Alcance aprobado: solo Admin del gimnasio (`OWNER`/`ADMIN`) y Manager (`MANAGER`)
-con login único `/login` (email+contraseña), sedes vía `StaffBranch`, permisos en
-servidor, auditoría `AuditLog`, `/club/usuarios`, `/club/auditoria` y monitor de
-recepción operativo sin privacidad ni chatbot. Pruebas: `test:roles` 8/8,
-`test:chatbot` 21/21, `tsc` OK. Pendiente: aplicar SQL local, probar flujo con
-base local y deploy autorizado.
+Alcance aprobado: solo Admin del gimnasio (`OWNER`/`ADMIN`) y usuario operativo
+(`MANAGER` vinculado a Staff con `username` sin email) con login único `/login`,
+sedes vía `StaffBranch`, permisos en servidor, auditoría `AuditLog`,
+`/club/usuarios` (nombre autocompletado del personal, usuario/contraseña
+generables), `/club/auditoria` y monitor de recepción operativo sin privacidad ni
+chatbot. Pruebas: `test:roles` 10/10, `test:chatbot` 21/21, `tsc` OK, `next build`
+OK. Migración local aplicada solo en `All-crmlocal-3139301239`; pendiente deploy
+autorizado.
 
 Objetivo: operar con usuarios individuales, sede acotada y trazabilidad.
 **Requiere autorización explícita del propietario** (antes dijo roles solo planificados;

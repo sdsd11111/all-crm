@@ -50,9 +50,9 @@ Rama local: `main`. Los cambios de IA con herramientas están en local, sin push
 
 ## Roles, auditoría y monitor (Fase 2, local)
 
-- SuperAdmin (SaaS) igual; Admin del gimnasio (`OWNER`/`ADMIN`) con todas las sedes; Manager (`MANAGER`) con login individual email+contraseña y una o varias sedes asignadas (`StaffBranch`). Detalle y pruebas en `FASE-2-ROLES-AUDITORIA.md`.
-- Login único `/login` (Admin y Manager); el Manager elige sede entre las asignadas. Permisos validados en servidor y revalidación de Staff activo en cada petición.
-- Auditoría aditiva `AuditLog` (sin contraseñas/tokens/contenido sensible), pantalla `/club/auditoria` (Admin) y gestión de Managers en `/club/usuarios` (Admin).
+- SuperAdmin (SaaS) igual; Admin del gimnasio (`OWNER`/`ADMIN`) con todas las sedes; usuario operativo vinculado a Staff con `username` sin email, `loginEnabled` y una o varias sedes (`StaffBranch`). Detalle y pruebas en `FASE-2-ROLES-AUDITORIA.md`.
+- Login único `/login` (Admin y usuario operativo); el usuario elige sede entre las asignadas. Permisos validados en servidor y revalidación de Staff activo/acceso/sedes en cada petición.
+- Auditoría aditiva `AuditLog` (sin contraseñas/tokens/contenido sensible), pantalla `/club/auditoria` (Admin) y gestión de usuarios en `/club/usuarios` (Admin) con nombre autocompletado del personal y generadores de usuario/contraseña.
 - Monitor de recepción: `/club/dashboard` con datos operativos de Club filtrados por sede; sin privacidad M3–M5 ni chatbot.
 
 ## Qué NO está todavía

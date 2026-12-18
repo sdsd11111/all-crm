@@ -12,7 +12,8 @@
     "test:chatbot": "tsx --test tests/chatbot/*.test.ts",
     "test:roles": "tsx --test tests/roles/*.test.ts",
     "chatbot:worker": "tsx scripts/chatbot-worker.ts",
-    "chatbot:migrate": "tsx scripts/apply-chatbot-sql.ts"
+    "chatbot:migrate": "tsx scripts/apply-chatbot-sql.ts",
+    "roles:migrate": "tsx scripts/apply-roles-sql.ts"
   },
   "dependencies": {
     "@prisma/client": "^5.22.0",

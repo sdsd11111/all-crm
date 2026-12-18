@@ -109,7 +109,9 @@ model Staff {
   branchId     String?       // Sucursal a la que pertenece
   name         String
   email        String?       @unique
+  username     String?       @unique
   passwordHash String?
+  loginEnabled Boolean       @default(true) // Acceso al panel (no afecta su rol en Club)
   role         String        @default("TRAINER") // OWNER | TRAINER | MANAGER
   avatarUrl    String?
   isActive     Boolean       @default(true)

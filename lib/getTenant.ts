@@ -67,7 +67,7 @@ async function buildTenantContext(payload: TenantJWTPayload): Promise<TenantRequ
   let userName: string | null = null
 
   if (payload.staffId) {
-    // Los usuarios Staff se revalidan en cada peticion: activo, rol real y sedes vigentes.
+    // Los usuarios Staff se revalidan en cada peticion: activos, acceso habilitado y sedes vigentes.
     const staff = await prisma.staff.findFirst({
       where: { id: payload.staffId, tenantId: tenant.id },
       include: {
@@ -76,36 +76,34 @@ async function buildTenantContext(payload: TenantJWTPayload): Promise<TenantRequ
         },
       },
     })
-    if (!staff || !staff.isActive) {
+    if (!staff || !staff.isActive || !staff.loginEnabled || !staff.username) {
       throw new AuthError('Usuario inactivo o no autorizado', 401)
     }
-    role = normalizeGymRole(staff.role)
-    if (!role) {
-      throw new AuthError('Rol sin acceso al panel', 403)
-    }
+    // Cualquier miembro del personal con usuario habilitado opera como Manager (sedes asignadas).
+    role = 'MANAGER'
     userName = staff.name
 
-    if (role === 'MANAGER') {
-      const assigned = new Set<string>()
-      for (const item of staff.branchAssignments) {
-        if (item.branch?.isActive && item.branch.tenantId === tenant.id) {
-          assigned.add(item.branchId)
-        }
+    const assigned = new Set<string>()
+    for (const item of staff.branchAssignments) {
+      if (item.branch?.isActive && item.branch.tenantId === tenant.id) {
+        assigned.add(item.branchId)
       }
-      if (staff.branchId) assigned.add(staff.branchId)
-      const activeBranches = await prisma.branch.findMany({
-        where: {
-          tenantId: tenant.id,
-          isActive: true,
-          ...(assigned.size > 0 ? { id: { in: Array.from(assigned) } } : { id: '__none__' }),
-        },
-        orderBy: [{ isMain: 'desc' }, { createdAt: 'asc' }],
-        select: { id: true },
-      })
-      allowedBranchIds = activeBranches.map((branch) => branch.id)
-      if (allowedBranchIds.length === 0) {
-        throw new AuthError('Usuario sin sedes activas asignadas', 403)
-      }
+    }
+    if (assigned.size === 0 && staff.branchId) {
+      assigned.add(staff.branchId)
+    }
+    const activeBranches = await prisma.branch.findMany({
+      where: {
+        tenantId: tenant.id,
+        isActive: true,
+        ...(assigned.size > 0 ? { id: { in: Array.from(assigned) } } : { id: '__none__' }),
+      },
+      orderBy: [{ isMain: 'desc' }, { createdAt: 'asc' }],
+      select: { id: true },
+    })
+    allowedBranchIds = activeBranches.map((branch) => branch.id)
+    if (allowedBranchIds.length === 0) {
+      throw new AuthError('Usuario sin sedes activas asignadas', 403)
     }
   } else if (!role) {
     throw new AuthError('Rol sin acceso al panel', 403)

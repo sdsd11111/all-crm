@@ -1,8 +1,9 @@
 'use client'
 
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import axios from 'axios'
-import { Users, Plus, Save, X, ShieldCheck, Power } from 'lucide-react'
+import { Users, Plus, Save, X, ShieldCheck, Power, Wand2, UserCheck } from 'lucide-react'
+import { generatePassword, generateUsername } from '@/lib/user-credentials'
 
 interface BranchOption {
   id: string
@@ -11,19 +12,28 @@ interface BranchOption {
   isMain: boolean
 }
 
-interface ManagerUser {
+interface PanelUser {
   id: string
   name: string
-  email: string | null
-  role: string
+  username: string | null
+  staffRole?: string
   isActive: boolean
   branchIds: string[]
   createdAt: string
 }
 
-export default function ManagersPage() {
-  const [users, setUsers] = useState<ManagerUser[]>([])
+interface StaffOption {
+  id: string
+  name: string
+  role: string
+  branchName: string | null
+  hasUser: boolean
+}
+
+export default function UsersPage() {
+  const [users, setUsers] = useState<PanelUser[]>([])
   const [branches, setBranches] = useState<BranchOption[]>([])
+  const [staffOptions, setStaffOptions] = useState<StaffOption[]>([])
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState('')
@@ -31,16 +41,20 @@ export default function ManagersPage() {
 
   const [editingId, setEditingId] = useState<string | null>(null)
   const [name, setName] = useState('')
-  const [email, setEmail] = useState('')
+  const [selectedStaffId, setSelectedStaffId] = useState<string | null>(null)
+  const [nameDropdownOpen, setNameDropdownOpen] = useState(false)
+  const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [branchIds, setBranchIds] = useState<string[]>([])
 
   async function loadData() {
     try {
       setLoading(true)
+      setError('')
       const res = await axios.get('/api/club/staff-users')
       setUsers(res.data.users || [])
       setBranches(res.data.branches || [])
+      setStaffOptions(res.data.staffOptions || [])
     } catch (e: any) {
       setError(e.response?.data?.error || 'No se pudieron cargar los usuarios')
     } finally {
@@ -52,19 +66,42 @@ export default function ManagersPage() {
     loadData()
   }, [])
 
+  const filteredStaffOptions = useMemo(() => {
+    const query = name
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim()
+    return staffOptions
+      .filter((item) => !item.hasUser)
+      .filter((item) => {
+        if (!query) return true
+        const candidate = item.name
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toLowerCase()
+        return candidate.includes(query)
+      })
+      .slice(0, 8)
+  }, [staffOptions, name])
+
   function resetForm() {
     setEditingId(null)
     setName('')
-    setEmail('')
+    setSelectedStaffId(null)
+    setNameDropdownOpen(false)
+    setUsername('')
     setPassword('')
     setBranchIds([])
     setError('')
   }
 
-  function startEdit(user: ManagerUser) {
+  function startEdit(user: PanelUser) {
     setEditingId(user.id)
     setName(user.name)
-    setEmail(user.email || '')
+    setSelectedStaffId(null)
+    setNameDropdownOpen(false)
+    setUsername(user.username || '')
     setPassword('')
     setBranchIds(user.branchIds || [])
     setMessage('')
@@ -75,12 +112,24 @@ export default function ManagersPage() {
     setBranchIds((prev) => (prev.includes(id) ? prev.filter((b) => b !== id) : [...prev, id]))
   }
 
+  function handleGenerateUsername() {
+    setUsername(generateUsername(name))
+  }
+
+  function handleGeneratePassword() {
+    setPassword(generatePassword(12))
+  }
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     setError('')
     setMessage('')
     if (branchIds.length === 0) {
-      setError('Selecciona al menos una sede para el Manager')
+      setError('Selecciona al menos una sede para el usuario')
+      return
+    }
+    if (!username.trim() || !password.trim()) {
+      setError(editingId ? 'El usuario es obligatorio' : 'Usuario y contraseña son obligatorios')
       return
     }
     try {
@@ -89,30 +138,31 @@ export default function ManagersPage() {
         await axios.put('/api/club/staff-users', {
           id: editingId,
           name,
-          email,
+          username,
           ...(password.trim() ? { password } : {}),
           branchIds,
         })
-        setMessage('Manager actualizado correctamente.')
+        setMessage('Usuario actualizado correctamente.')
       } else {
         await axios.post('/api/club/staff-users', {
+          ...(selectedStaffId ? { staffId: selectedStaffId } : {}),
           name,
-          email,
+          username,
           password,
           branchIds,
         })
-        setMessage('Manager creado correctamente.')
+        setMessage('Usuario creado correctamente.')
       }
       resetForm()
       await loadData()
     } catch (e: any) {
-      setError(e.response?.data?.error || 'No se pudo guardar el Manager')
+      setError(e.response?.data?.error || 'No se pudo guardar el usuario')
     } finally {
       setSaving(false)
     }
   }
 
-  async function toggleActive(user: ManagerUser) {
+  async function toggleActive(user: PanelUser) {
     try {
       setError('')
       setMessage('')
@@ -120,7 +170,7 @@ export default function ManagersPage() {
         id: user.id,
         isActive: !user.isActive,
       })
-      setMessage(user.isActive ? 'Manager desactivado.' : 'Manager reactivado.')
+      setMessage(user.isActive ? 'Usuario desactivado.' : 'Usuario reactivado.')
       await loadData()
     } catch (e: any) {
       setError(e.response?.data?.error || 'No se pudo cambiar el estado')
@@ -135,10 +185,10 @@ export default function ManagersPage() {
           Administración
         </div>
         <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-white">
-          Usuarios & Managers
+          Usuarios
         </h1>
         <p className="text-sm text-zinc-400 mt-1">
-          Crea usuarios individuales con acceso operativo. Cada Manager solo puede operar las sedes que le asignes.
+          Crea usuarios operativos desde el personal del gimnasio. Cada usuario ingresa con su usuario y contraseña en /login y solo opera las sedes asignadas.
         </p>
       </div>
 
@@ -160,7 +210,7 @@ export default function ManagersPage() {
         <div className="flex items-center justify-between gap-3">
           <h2 className="text-sm font-black uppercase tracking-wider text-white flex items-center gap-2">
             {editingId ? <Save className="w-4 h-4 text-[var(--color-primary,#00F5D4)]" /> : <Plus className="w-4 h-4 text-[var(--color-primary,#00F5D4)]" />}
-            {editingId ? 'Editar Manager' : 'Nuevo Manager'}
+            {editingId ? 'Editar usuario' : 'Nuevo usuario'}
           </h2>
           {editingId && (
             <button
@@ -174,7 +224,7 @@ export default function ManagersPage() {
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div>
+          <div className="relative">
             <label className="block text-[11px] font-bold text-zinc-300 uppercase tracking-wider mb-1">
               Nombre
             </label>
@@ -182,39 +232,115 @@ export default function ManagersPage() {
               type="text"
               required
               value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Ej: Ana Torres"
-              className="w-full px-3 py-2 bg-black border border-white/10 rounded text-sm text-white focus:outline-none focus:border-[var(--color-primary,#00F5D4)]"
-            />
-          </div>
-          <div>
-            <label className="block text-[11px] font-bold text-zinc-300 uppercase tracking-wider mb-1">
-              Email (usuario de ingreso)
-            </label>
-            <input
-              type="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="manager@sede.com"
+              onChange={(e) => {
+                setName(e.target.value)
+                setSelectedStaffId(null)
+                if (!editingId) setNameDropdownOpen(true)
+              }}
+              onFocus={() => {
+                if (!editingId) setNameDropdownOpen(true)
+              }}
+              onBlur={() => {
+                setTimeout(() => setNameDropdownOpen(false), 120)
+              }}
+              placeholder="Escribe y elige del personal del gimnasio"
               autoComplete="off"
               className="w-full px-3 py-2 bg-black border border-white/10 rounded text-sm text-white focus:outline-none focus:border-[var(--color-primary,#00F5D4)]"
             />
+            {!editingId && nameDropdownOpen && (
+              <div className="absolute z-30 mt-1 w-full max-h-64 overflow-y-auto rounded border border-white/15 bg-zinc-950 shadow-2xl">
+                {filteredStaffOptions.length === 0 ? (
+                  <div className="px-3 py-2 text-xs text-zinc-500">
+                    {staffOptions.some((s) => !s.hasUser)
+                      ? 'Sin coincidencias. Puedes crear el nombre igualmente.'
+                      : 'Todo el personal activo ya tiene usuario.'}
+                  </div>
+                ) : (
+                  filteredStaffOptions.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault()
+                        setName(item.name)
+                        setSelectedStaffId(item.id)
+                        setNameDropdownOpen(false)
+                      }}
+                      className="w-full text-left px-3 py-2 hover:bg-white/10 flex items-center justify-between gap-2"
+                    >
+                      <span className="text-xs font-bold text-white">{item.name}</span>
+                      <span className="text-[10px] text-zinc-400">
+                        {item.role}
+                        {item.branchName ? ` · ${item.branchName}` : ''}
+                      </span>
+                    </button>
+                  ))
+                )}
+              </div>
+            )}
+            {selectedStaffId && (
+              <p className="mt-1 text-[11px] text-emerald-400 flex items-center gap-1">
+                <UserCheck className="w-3 h-3" />
+                Personal seleccionado del gimnasio
+              </p>
+            )}
+            {!editingId && !selectedStaffId && name.trim().length > 0 && (
+              <p className="mt-1 text-[11px] text-zinc-500">
+                Si no eliges a alguien de la lista, se crea un usuario nuevo con ese nombre.
+              </p>
+            )}
           </div>
+
+          <div>
+            <label className="block text-[11px] font-bold text-zinc-300 uppercase tracking-wider mb-1">
+              Usuario
+            </label>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                required
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder="ej: ana.torres482"
+                autoComplete="off"
+                className="w-full px-3 py-2 bg-black border border-white/10 rounded text-sm text-white focus:outline-none focus:border-[var(--color-primary,#00F5D4)]"
+              />
+              <button
+                type="button"
+                onClick={handleGenerateUsername}
+                title="Generar usuario automáticamente"
+                className="px-3 py-2 rounded border border-white/10 text-[11px] font-bold text-zinc-300 hover:text-white hover:border-white/30 flex items-center gap-1.5 shrink-0"
+              >
+                <Wand2 className="w-3.5 h-3.5" />
+                Generar
+              </button>
+            </div>
+          </div>
+
           <div>
             <label className="block text-[11px] font-bold text-zinc-300 uppercase tracking-wider mb-1">
               Contraseña {editingId ? '(opcional)' : ''}
             </label>
-            <input
-              type="password"
-              required={!editingId}
-              minLength={6}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder={editingId ? 'Dejar vacío para mantener' : 'Mínimo 6 caracteres'}
-              autoComplete="new-password"
-              className="w-full px-3 py-2 bg-black border border-white/10 rounded text-sm text-white focus:outline-none focus:border-[var(--color-primary,#00F5D4)]"
-            />
+            <div className="flex gap-2">
+              <input
+                type="text"
+                required={!editingId}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder={editingId ? 'Dejar vacío para mantener' : 'Genera o escribe una'}
+                autoComplete="off"
+                className="w-full px-3 py-2 bg-black border border-white/10 rounded text-sm text-white font-mono focus:outline-none focus:border-[var(--color-primary,#00F5D4)]"
+              />
+              <button
+                type="button"
+                onClick={handleGeneratePassword}
+                title="Generar contraseña automáticamente"
+                className="px-3 py-2 rounded border border-white/10 text-[11px] font-bold text-zinc-300 hover:text-white hover:border-white/30 flex items-center gap-1.5 shrink-0"
+              >
+                <Wand2 className="w-3.5 h-3.5" />
+                Generar
+              </button>
+            </div>
           </div>
         </div>
 
@@ -251,7 +377,7 @@ export default function ManagersPage() {
           style={{ backgroundColor: 'var(--color-primary, #00F5D4)' }}
         >
           <Save className="w-4 h-4" />
-          {saving ? 'Guardando...' : editingId ? 'Guardar cambios' : 'Crear Manager'}
+          {saving ? 'Guardando...' : editingId ? 'Guardar cambios' : 'Crear usuario'}
         </button>
       </form>
 
@@ -259,7 +385,7 @@ export default function ManagersPage() {
         <div className="px-6 py-4 border-b border-white/10 flex items-center justify-between">
           <h2 className="text-sm font-black uppercase tracking-wider text-white flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-[var(--color-primary,#00F5D4)]" />
-            Managers del gimnasio
+            Usuarios del gimnasio
           </h2>
           <span className="text-xs text-zinc-400 font-mono">{users.length} usuarios</span>
         </div>
@@ -268,7 +394,7 @@ export default function ManagersPage() {
           <div className="p-6 text-sm text-zinc-400">Cargando...</div>
         ) : users.length === 0 ? (
           <div className="p-6 text-sm text-zinc-400">
-            Aún no hay usuarios Manager. Crea el primero arriba.
+            Aún no hay usuarios. Crea el primero arriba.
           </div>
         ) : (
           <div className="divide-y divide-white/5">
@@ -287,10 +413,10 @@ export default function ManagersPage() {
                       {user.isActive ? 'Activo' : 'Inactivo'}
                     </span>
                     <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded border border-white/10 text-zinc-400">
-                      Manager
+                      Usuario
                     </span>
                   </div>
-                  <p className="text-xs text-zinc-400">{user.email}</p>
+                  <p className="text-xs text-zinc-400 font-mono">@{user.username}</p>
                   <p className="text-[11px] text-zinc-500">
                     Sedes:{' '}
                     {user.branchIds

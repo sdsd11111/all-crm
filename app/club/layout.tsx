@@ -83,25 +83,23 @@ export default async function ClubLayout({
             },
           },
         })
-        if (!staff || !staff.isActive) redirect('/login')
-        const normalizedRole = normalizeGymRole(staff.role)
-        if (!normalizedRole) redirect('/login')
-        role = normalizedRole
+        if (!staff || !staff.isActive || !staff.loginEnabled || !staff.username) redirect('/login')
+        role = 'MANAGER'
         staffName = staff.name
 
-        if (role === 'MANAGER') {
-          const assigned = new Set<string>()
-          for (const item of staff.branchAssignments) {
-            if (item.branch?.isActive && item.branch.tenantId === tenantId) {
-              assigned.add(item.branchId)
-            }
+        const assigned = new Set<string>()
+        for (const item of staff.branchAssignments) {
+          if (item.branch?.isActive && item.branch.tenantId === tenantId) {
+            assigned.add(item.branchId)
           }
-          if (staff.branchId) assigned.add(staff.branchId)
-          allowedBranchIds = activeBranches
-            .filter((branch) => assigned.has(branch.id))
-            .map((branch) => branch.id)
-          if (allowedBranchIds.length === 0) redirect('/login')
         }
+        if (assigned.size === 0 && staff.branchId) {
+          assigned.add(staff.branchId)
+        }
+        allowedBranchIds = activeBranches
+          .filter((branch) => assigned.has(branch.id))
+          .map((branch) => branch.id)
+        if (allowedBranchIds.length === 0) redirect('/login')
       } else {
         const normalizedRole = normalizeGymRole(payload.role)
         if (!normalizedRole) redirect('/login')

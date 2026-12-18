@@ -1,6 +1,11 @@
--- ALLCRM · Fase 2: roles por sede (StaffBranch) y auditoria administrativa (AuditLog).
--- Migracion aditiva e idempotente. NO modifica tablas ni reglas existentes de Club.
+-- ALLCRM · Fase 2: roles por sede (StaffBranch), usuarios de panel (Staff.username/loginEnabled)
+-- y auditoria administrativa (AuditLog).
+-- Migracion aditiva e idempotente. NO modifica reglas existentes de Club.
 -- No ejecutar contra produccion sin autorizacion del propietario.
+
+ALTER TABLE `Staff` ADD COLUMN IF NOT EXISTS `username` VARCHAR(191) NULL;
+ALTER TABLE `Staff` ADD COLUMN IF NOT EXISTS `loginEnabled` BOOLEAN NOT NULL DEFAULT TRUE;
+CREATE UNIQUE INDEX IF NOT EXISTS `Staff_username_key` ON `Staff` (`username`);
 
 CREATE TABLE IF NOT EXISTS `StaffBranch` (
   `id` VARCHAR(191) NOT NULL,
