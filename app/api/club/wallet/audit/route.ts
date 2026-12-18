@@ -2,13 +2,14 @@ import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { getTenantFromRequest } from '@/lib/getTenant'
 import { isGymAdmin, normalizeGymRole } from '@/lib/permissions'
+import { hasAnyPanelModule } from '@/lib/panel-modules'
 
 // GET /api/club/wallet/audit: métricas de billetera y socios con saldo
 export async function GET(req: Request) {
   try {
-    const { tenantId, role, branchId, allowedBranchIds } = await getTenantFromRequest(req)
-    if (!normalizeGymRole(role)) {
-      return NextResponse.json({ error: 'Rol sin acceso' }, { status: 403 })
+    const { tenantId, role, branchId, allowedBranchIds, panelModules } = await getTenantFromRequest(req)
+    if (!normalizeGymRole(role) || !hasAnyPanelModule(role, panelModules, ['dashboard', 'billetera'])) {
+      return NextResponse.json({ error: 'No autorizado para billetera o caja' }, { status: 403 })
     }
 
     const allWallets = await prisma.wallet.findMany({

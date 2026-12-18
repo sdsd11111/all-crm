@@ -1,12 +1,16 @@
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { getTenantFromRequest } from '@/lib/getTenant'
+import { hasPanelModule } from '@/lib/panel-modules'
 
 // GET /api/club/qr/check?token=MEM-XXXXXX
 // Verifica si el token sigue activo o si ya fue consumido por el webhook de WhatsApp
 export async function GET(req: Request) {
   try {
-    const { tenantId } = await getTenantFromRequest(req)
+    const { tenantId, role, panelModules } = await getTenantFromRequest(req)
+    if (!hasPanelModule(role, panelModules, 'dashboard')) {
+      return NextResponse.json({ error: 'No autorizado para el módulo de Recepción & Caja' }, { status: 403 })
+    }
     const { searchParams } = new URL(req.url)
     const token = searchParams.get('token')
 

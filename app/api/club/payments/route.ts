@@ -3,13 +3,17 @@ import { prisma } from '@/lib/prisma'
 import { sendWhatsAppMessage } from '@/lib/evolution'
 import { getTenantFromRequest } from '@/lib/getTenant'
 import { canAccessBranch, normalizeGymRole } from '@/lib/permissions'
+import { hasPanelModule } from '@/lib/panel-modules'
 import { recordAudit } from '@/lib/audit'
 import { isCouplePlanName } from '@/lib/couple-plan'
 
 // GET: Lista pagos pendientes en caja para el tenant autenticado y la sucursal activa
 export async function GET(req: Request) {
   try {
-    const { tenantId, branchId } = await getTenantFromRequest(req)
+    const { tenantId, branchId, role, panelModules } = await getTenantFromRequest(req)
+    if (!normalizeGymRole(role) || !hasPanelModule(role, panelModules, 'dashboard')) {
+      return NextResponse.json({ error: 'No autorizado para el módulo de Recepción & Caja' }, { status: 403 })
+    }
 
     const whereClause: any = { tenantId, status: 'PENDING' }
     if (branchId) {
@@ -35,9 +39,9 @@ export async function GET(req: Request) {
 // POST: Aprobar o rechazar un pago y acreditar cashback a la Wallet
 export async function POST(req: Request) {
   try {
-    const { tenantId, role, staffId, allowedBranchIds, branchId: activeBranchId } = await getTenantFromRequest(req)
-    if (!normalizeGymRole(role)) {
-      return NextResponse.json({ error: 'Rol sin acceso' }, { status: 403 })
+    const { tenantId, role, staffId, allowedBranchIds, branchId: activeBranchId, panelModules } = await getTenantFromRequest(req)
+    if (!normalizeGymRole(role) || !hasPanelModule(role, panelModules, 'dashboard')) {
+      return NextResponse.json({ error: 'No autorizado para el módulo de Recepción & Caja' }, { status: 403 })
     }
     const {
       paymentId,

@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma'
 import { signTenantToken, TENANT_COOKIE_NAME } from '@/lib/auth'
 import { hashPasswordSha256 } from '@/lib/password'
 import { normalizeUsernameInput } from '@/lib/user-credentials'
+import { parsePanelModules } from '@/lib/panel-modules'
 import { recordAudit } from '@/lib/audit'
 
 const DEFAULT_LEGACY_PASSWORD = 'Contraseña123.'
@@ -223,12 +224,14 @@ export async function POST(request: Request) {
     }
 
     const firstBranch = branches.find((b) => b.isMain) || branches[0]
+    const panelModules = parsePanelModules(staff.panelModules)
     const token = await signTenantToken(
       staffTenant.id,
       staffTenant.slug,
       'MANAGER',
       firstBranch.id,
-      staff.id
+      staff.id,
+      panelModules
     )
     await recordAudit({
       tenantId: staffTenant.id,
@@ -246,6 +249,7 @@ export async function POST(request: Request) {
       token,
       role: 'MANAGER',
       staffName: staff.name,
+      modules: panelModules,
       branches,
     })
 

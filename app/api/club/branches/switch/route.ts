@@ -8,7 +8,7 @@ import { recordAudit } from '@/lib/audit'
 // POST /api/club/branches/switch - Mint a new JWT with the selected branchId
 export async function POST(req: Request) {
   try {
-    const { tenantId, tenantSlug, role, allowedBranchIds, staffId } = await getTenantFromRequest(req)
+    const { tenantId, tenantSlug, role, allowedBranchIds, staffId, panelModules } = await getTenantFromRequest(req)
 
     const body = await req.json()
     const { branchId } = body
@@ -44,7 +44,8 @@ export async function POST(req: Request) {
       tenantSlug,
       effectiveRole,
       branchId,
-      staffId
+      staffId,
+      panelModules
     )
 
     await recordAudit({

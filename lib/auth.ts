@@ -12,6 +12,7 @@ export interface TenantJWTPayload {
   role?: string
   branchId?: string
   staffId?: string
+  modules?: string[]
 }
 
 export interface SuperAdminJWTPayload {
@@ -26,11 +27,13 @@ export async function signTenantToken(
   tenantSlug: string,
   role: string = 'OWNER',
   branchId?: string,
-  staffId?: string
+  staffId?: string,
+  modules?: string[]
 ): Promise<string> {
   const payload: Record<string, unknown> = { tenantId, tenantSlug, role }
   if (branchId) payload.branchId = branchId
   if (staffId) payload.staffId = staffId
+  if (modules && modules.length > 0) payload.modules = modules
   return new SignJWT(payload)
     .setProtectedHeader({ alg: 'HS256' })
     .setIssuedAt()
@@ -52,6 +55,9 @@ export async function verifyTenantToken(token: string): Promise<TenantJWTPayload
     role: (payload.role as string) || 'OWNER',
     branchId: (payload.branchId as string) || undefined,
     staffId: (payload.staffId as string) || undefined,
+    modules: Array.isArray(payload.modules)
+      ? payload.modules.filter((item): item is string => typeof item === 'string')
+      : undefined,
   }
 }
 

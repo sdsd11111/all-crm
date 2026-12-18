@@ -2,12 +2,13 @@ import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import crypto from 'crypto'
 import { getTenantFromRequest } from '@/lib/getTenant'
+import { hasPanelModule } from '@/lib/panel-modules'
 
 // Función para obtener el número real conectado actualmente a la instancia de Evolution
 async function getEvolutionLiveNumber(instanceName?: string | null): Promise<string | null> {
   try {
     const evoUrl = process.env.EVOLUTION_API_URL || 'http://178.238.238.158:8080'
-    const evoKey = process.env.EVOLUTION_API_KEY || '42a447c1-3d74-4b52-9571-042c174f7621'
+    const evoKey = process.env.EVOLUTION_API_KEY || ''
     const evoInst = instanceName || process.env.EVOLUTION_INSTANCE_NAME || 'gym_bot'
 
     const evoRes = await fetch(`${evoUrl}/instance/fetchInstances`, {
@@ -30,7 +31,10 @@ async function getEvolutionLiveNumber(instanceName?: string | null): Promise<str
 // POST /api/club/qr/generate: Genera un token QR dinámico y efímero (válido por 15 minutos)
 export async function POST(req: Request) {
   try {
-    const { tenantId, tenant } = await getTenantFromRequest(req)
+    const { tenantId, tenant, role, panelModules } = await getTenantFromRequest(req)
+    if (!hasPanelModule(role, panelModules, 'dashboard')) {
+      return NextResponse.json({ error: 'No autorizado para el módulo de Recepción & Caja' }, { status: 403 })
+    }
     const { type } = await req.json() // 'MEMBERSHIP' | 'RETAIL' | 'EVALUATION'
 
     if (!type || !['MEMBERSHIP', 'RETAIL', 'EVALUATION'].includes(type)) {

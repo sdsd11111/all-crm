@@ -87,7 +87,9 @@ Alcance aprobado: solo Admin del gimnasio (`OWNER`/`ADMIN`) y usuario operativo
 sedes vía `StaffBranch`, permisos en servidor, auditoría `AuditLog`,
 `/club/usuarios` (nombre autocompletado del personal, usuario/contraseña
 generables), `/club/auditoria` y monitor de recepción operativo sin privacidad ni
-chatbot. Pruebas: `test:roles` 12/12, `test:chatbot` 21/21, `tsc` OK, `next build`
+chatbot. Módulos por usuario (`dashboard`, `evaluaciones`, `billetera`) y
+solicitudes pendientes arriba en dashboard. Pruebas: `test:roles` 14/14,
+`test:chatbot` 21/21, `tsc` OK, `next build`
 OK. Migración local aplicada solo en `All-crmlocal-3139301239`; pendiente deploy
 autorizado.
 

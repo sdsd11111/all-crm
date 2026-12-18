@@ -1,6 +1,7 @@
 import { prisma } from '@/lib/prisma'
 import { verifyTenantToken, TENANT_COOKIE_NAME, TenantJWTPayload } from '@/lib/auth'
 import { normalizeGymRole } from '@/lib/permissions'
+import { ALL_PANEL_MODULES, parsePanelModules, type PanelModuleKey } from '@/lib/panel-modules'
 
 export class AuthError extends Error {
   status: number
@@ -17,6 +18,7 @@ export type TenantRequestContext = TenantJWTPayload & {
   staffId?: string
   tenant?: any
   allowedBranchIds: string[]
+  panelModules: PanelModuleKey[]
   userName?: string | null
   isAdmin: boolean
 }
@@ -64,6 +66,7 @@ async function buildTenantContext(payload: TenantJWTPayload): Promise<TenantRequ
 
   let role = normalizeGymRole(payload.role)
   let allowedBranchIds: string[] = []
+  let panelModules: PanelModuleKey[] = [...ALL_PANEL_MODULES]
   let userName: string | null = null
 
   if (payload.staffId) {
@@ -81,6 +84,7 @@ async function buildTenantContext(payload: TenantJWTPayload): Promise<TenantRequ
     }
     // Cualquier miembro del personal con usuario habilitado opera como Manager (sedes asignadas).
     role = 'MANAGER'
+    panelModules = parsePanelModules(staff.panelModules)
     userName = staff.name
 
     const assigned = new Set<string>()
@@ -150,6 +154,7 @@ async function buildTenantContext(payload: TenantJWTPayload): Promise<TenantRequ
     staffId: payload.staffId,
     tenant,
     allowedBranchIds,
+    panelModules,
     userName,
     isAdmin: role === 'OWNER',
   }
@@ -176,6 +181,7 @@ async function legacyTitanusContext(): Promise<TenantRequestContext> {
     branchId: allowedBranchIds[0],
     tenant: titanus,
     allowedBranchIds,
+    panelModules: [...ALL_PANEL_MODULES],
     userName: null,
     isAdmin: true,
   }

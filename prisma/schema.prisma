@@ -112,6 +112,7 @@ model Staff {
   username     String?       @unique
   passwordHash String?
   loginEnabled Boolean       @default(true) // Acceso al panel (no afecta su rol en Club)
+  panelModules String?       @db.VarChar(255) // Modulos del panel: dashboard,evaluaciones,billetera (null = todos)
   role         String        @default("TRAINER") // OWNER | TRAINER | MANAGER
   avatarUrl    String?
   isActive     Boolean       @default(true)

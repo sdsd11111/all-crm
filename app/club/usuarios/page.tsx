@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useState } from 'react'
 import axios from 'axios'
 import { Users, Plus, Save, X, ShieldCheck, Power, Wand2, UserCheck } from 'lucide-react'
 import { generatePassword, generateUsername } from '@/lib/user-credentials'
+import { ALL_PANEL_MODULES, PANEL_MODULES } from '@/lib/panel-modules'
 
 interface BranchOption {
   id: string
@@ -19,6 +20,7 @@ interface PanelUser {
   staffRole?: string
   isActive: boolean
   branchIds: string[]
+  modules: string[]
   createdAt: string
 }
 
@@ -48,6 +50,7 @@ export default function UsersPage() {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [branchIds, setBranchIds] = useState<string[]>([])
+  const [modules, setModules] = useState<string[]>([...ALL_PANEL_MODULES])
 
   async function loadData() {
     try {
@@ -95,6 +98,7 @@ export default function UsersPage() {
     setUsername('')
     setPassword('')
     setBranchIds([])
+    setModules([...ALL_PANEL_MODULES])
     setError('')
   }
 
@@ -106,12 +110,17 @@ export default function UsersPage() {
     setUsername(user.username || '')
     setPassword('')
     setBranchIds(user.branchIds || [])
+    setModules(user.modules && user.modules.length > 0 ? user.modules : [...ALL_PANEL_MODULES])
     setMessage('')
     setError('')
   }
 
   function toggleBranch(id: string) {
     setBranchIds((prev) => (prev.includes(id) ? prev.filter((b) => b !== id) : [...prev, id]))
+  }
+
+  function toggleModule(key: string) {
+    setModules((prev) => (prev.includes(key) ? prev.filter((m) => m !== key) : [...prev, key]))
   }
 
   function handleGenerateUsername() {
@@ -130,6 +139,10 @@ export default function UsersPage() {
       setError('Selecciona al menos una sede para el usuario')
       return
     }
+    if (modules.length === 0) {
+      setError('Selecciona al menos un módulo de acceso para el usuario')
+      return
+    }
     if (!username.trim() || !password.trim()) {
       setError(editingId ? 'El usuario es obligatorio' : 'Usuario y contraseña son obligatorios')
       return
@@ -143,6 +156,7 @@ export default function UsersPage() {
           username,
           ...(password.trim() ? { password } : {}),
           branchIds,
+          modules,
         })
         setMessage('Usuario actualizado correctamente.')
       } else {
@@ -152,6 +166,7 @@ export default function UsersPage() {
           username,
           password,
           branchIds,
+          modules,
         })
         setMessage('Usuario creado correctamente.')
       }
@@ -384,6 +399,34 @@ export default function UsersPage() {
           </div>
         </div>
 
+        <div>
+          <label className="block text-[11px] font-bold text-zinc-300 uppercase tracking-wider mb-2">
+            Módulos con acceso
+          </label>
+          <div className="flex flex-wrap gap-2">
+            {PANEL_MODULES.map((mod) => {
+              const checked = modules.includes(mod.key)
+              return (
+                <button
+                  key={mod.key}
+                  type="button"
+                  onClick={() => toggleModule(mod.key)}
+                  className={`px-3 py-2 rounded border text-xs font-bold transition-all ${
+                    checked
+                      ? 'bg-[var(--color-primary,#00F5D4)]/15 border-[var(--color-primary,#00F5D4)] text-white'
+                      : 'bg-black border-white/10 text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  {mod.label}
+                </button>
+              )
+            })}
+          </div>
+          <p className="mt-1.5 text-[11px] text-zinc-500">
+            El usuario solo verá y podrá usar los módulos seleccionados.
+          </p>
+        </div>
+
         <button
           type="submit"
           disabled={saving}
@@ -436,6 +479,12 @@ export default function UsersPage() {
                     {user.branchIds
                       .map((id) => branches.find((b) => b.id === id)?.name || id)
                       .join(', ') || 'Sin sedes'}
+                  </p>
+                  <p className="text-[11px] text-zinc-500">
+                    Módulos:{' '}
+                    {(user.modules && user.modules.length > 0 ? user.modules : [...ALL_PANEL_MODULES])
+                      .map((key) => PANEL_MODULES.find((m) => m.key === key)?.label || key)
+                      .join(', ') || 'Sin módulos'}
                   </p>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">

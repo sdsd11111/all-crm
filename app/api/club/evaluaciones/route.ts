@@ -1,11 +1,15 @@
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { getTenantFromRequest } from '@/lib/getTenant'
+import { hasPanelModule } from '@/lib/panel-modules'
 
 // GET /api/club/evaluaciones: Obtiene el ranking real de entrenadores filtrado estrictamente por la sucursal activa
 export async function GET(req: Request) {
   try {
-    const { tenantId, branchId } = await getTenantFromRequest(req)
+    const { tenantId, branchId, role, panelModules } = await getTenantFromRequest(req)
+    if (!hasPanelModule(role, panelModules, 'evaluaciones')) {
+      return NextResponse.json({ error: 'No autorizado para el módulo de Podio Coaches' }, { status: 403 })
+    }
 
     const whereClause: any = { tenantId, isActive: true }
     if (branchId) {

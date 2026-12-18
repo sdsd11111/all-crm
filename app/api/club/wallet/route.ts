@@ -4,14 +4,15 @@ import { sendWhatsAppMessage } from '@/lib/evolution'
 import { getTenantFromRequest } from '@/lib/getTenant'
 import { canManagerAccessCustomer } from '@/lib/branch-scope'
 import { normalizeGymRole } from '@/lib/permissions'
+import { hasAnyPanelModule } from '@/lib/panel-modules'
 import { recordAudit } from '@/lib/audit'
 
 // POST /api/club/wallet: Canjea saldo de la billetera en recepción para el tenant autenticado
 export async function POST(req: Request) {
   try {
-    const { tenantId, role, staffId, branchId, allowedBranchIds } = await getTenantFromRequest(req)
-    if (!normalizeGymRole(role)) {
-      return NextResponse.json({ error: 'Rol sin acceso' }, { status: 403 })
+    const { tenantId, role, staffId, branchId, allowedBranchIds, panelModules } = await getTenantFromRequest(req)
+    if (!normalizeGymRole(role) || !hasAnyPanelModule(role, panelModules, ['dashboard', 'billetera'])) {
+      return NextResponse.json({ error: 'No autorizado para billetera o caja' }, { status: 403 })
     }
     const { customerId, amountToRedeem, description } = await req.json()
 

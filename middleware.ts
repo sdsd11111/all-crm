@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import type { NextRequest } from 'next/server'
 import { verifyTenantToken, verifySuperAdminToken, TENANT_COOKIE_NAME, SUPERADMIN_COOKIE_NAME } from '@/lib/auth'
 import { canAccessPathByRole } from '@/lib/permissions'
+import { canAccessClubPathByModules, firstAllowedClubPath } from '@/lib/panel-modules'
 
 function checkLegacyTitanusSession(session: string): boolean {
   try {
@@ -58,12 +59,14 @@ export async function middleware(request: NextRequest) {
   const legacyCookie = request.cookies.get('titanus_session')?.value
   let isTenantValid = false
   let tenantRole: string | undefined
+  let tenantModules: string[] | undefined
 
   if (tenantCookie) {
     try {
       const payload = await verifyTenantToken(tenantCookie)
       isTenantValid = true
       tenantRole = payload.role || 'OWNER'
+      tenantModules = payload.modules
     } catch {
       isTenantValid = false
     }
@@ -78,15 +81,17 @@ export async function middleware(request: NextRequest) {
   // Si ingresa a la raíz '/', redirigir según estado de autenticación
   if (pathname === '/') {
     if (isTenantValid) {
-      return NextResponse.redirect(new URL('/club/dashboard', request.url))
+      const home = firstAllowedClubPath(tenantRole || 'OWNER', tenantModules)
+      return NextResponse.redirect(new URL(home, request.url))
     }
     return NextResponse.redirect(new URL('/login', request.url))
   }
 
-  // Si un tenant autenticado visita /login, redirigir a /club/dashboard
+  // Si un tenant autenticado visita /login, redirigir a su primer módulo permitido
   if (pathname === '/login') {
     if (isTenantValid) {
-      return NextResponse.redirect(new URL('/club/dashboard', request.url))
+      const home = firstAllowedClubPath(tenantRole || 'OWNER', tenantModules)
+      return NextResponse.redirect(new URL(home, request.url))
     }
     return NextResponse.next()
   }
@@ -100,8 +105,12 @@ export async function middleware(request: NextRequest) {
   // El Manager solo opera sedes asignadas: dashboard, podio, billetera y seleccion de sede.
   if (isTenantValid) {
     const role = tenantRole || 'OWNER'
+    const home = firstAllowedClubPath(role, tenantModules)
     if (!canAccessPathByRole(role, pathname)) {
-      return NextResponse.redirect(new URL('/club/dashboard', request.url))
+      return NextResponse.redirect(new URL(home, request.url))
+    }
+    if (pathname.startsWith('/club') && !canAccessClubPathByModules(role, tenantModules, pathname)) {
+      return NextResponse.redirect(new URL(home, request.url))
     }
   }
 

@@ -16,12 +16,12 @@ import {
 import { useTheme } from "@/components/ThemeProvider";
 
 export const clubNavItems = [
-  { name: "Recepción & Caja", href: "/club/dashboard", icon: LayoutDashboard, adminOnly: false },
-  { name: "Podio Coaches", href: "/club/evaluaciones", icon: Trophy, adminOnly: false },
-  { name: "Billetera & Canjes", href: "/club/billetera", icon: Wallet, adminOnly: false },
-  { name: "Configuración QR", href: "/club/configuracion", icon: Settings, adminOnly: true },
-  { name: "Usuarios", href: "/club/usuarios", icon: Users, adminOnly: true },
-  { name: "Auditoría", href: "/club/auditoria", icon: History, adminOnly: true },
+  { name: "Recepción & Caja", href: "/club/dashboard", icon: LayoutDashboard, adminOnly: false, module: "dashboard" },
+  { name: "Podio Coaches", href: "/club/evaluaciones", icon: Trophy, adminOnly: false, module: "evaluaciones" },
+  { name: "Billetera & Canjes", href: "/club/billetera", icon: Wallet, adminOnly: false, module: "billetera" },
+  { name: "Configuración QR", href: "/club/configuracion", icon: Settings, adminOnly: true, module: null },
+  { name: "Usuarios", href: "/club/usuarios", icon: Users, adminOnly: true, module: null },
+  { name: "Auditoría", href: "/club/auditoria", icon: History, adminOnly: true, module: null },
 ];
 
 interface ClubSidebarProps {
@@ -35,7 +35,14 @@ export default function ClubSidebar({ onCloseMobile, isMobileDrawer = false }: C
   const theme = useTheme();
   const [waConnected, setWaConnected] = useState<boolean | null>(null);
   const isAdmin = !theme.role || theme.role === "OWNER" || theme.role === "ADMIN";
-  const visibleNavItems = clubNavItems.filter((item) => isAdmin || !item.adminOnly);
+  const allowedModules = theme.modules && theme.modules.length > 0
+    ? theme.modules
+    : ["dashboard", "evaluaciones", "billetera"];
+  const visibleNavItems = clubNavItems.filter((item) => {
+    if (item.adminOnly) return isAdmin;
+    if (isAdmin) return true;
+    return !item.module || allowedModules.includes(item.module);
+  });
 
   useEffect(() => {
     async function checkWaStatus() {

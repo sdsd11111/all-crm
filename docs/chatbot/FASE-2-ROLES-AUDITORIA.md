@@ -19,8 +19,14 @@ deploy y sin tocar el VPS. No contiene credenciales.
 - `Staff` ya existía con `role`, `email`, `passwordHash`, `isActive`; se agregan
   dos columnas aditivas: `username` (usuario de ingreso único, sin email) y
   `loginEnabled` (habilitar/deshabilitar acceso al panel sin desactivar a la
-  persona como personal/coach de Club). No se modificaron reglas ni tablas
-  funcionales existentes de Club.
+  persona como personal/coach de Club) y `panelModules` (módulos habilitados:
+  `dashboard`, `evaluaciones`, `billetera`; `null` = todos por compatibilidad).
+  No se modificaron reglas ni tablas funcionales existentes de Club.
+- **Módulos por usuario:** el Admin elige en `/club/usuarios` qué módulos puede
+  usar cada usuario (Recepción & Caja, Podio Coaches, Billetera & Canjes). Se
+  valida en el token, middleware/rutas, menú lateral y APIs del servidor; el
+  Admin conserva todos los módulos. El dashboard muestra primero “Solicitudes
+  Pendientes en Mostrador”.
 - Nueva tabla `StaffBranch`: asigna una o varias sedes a un usuario del panel
   (`tenantId`, `staffId`, `branchId`, único por staff+sede).
 - Nueva tabla `AuditLog`: auditoría administrativa (`tenantId`, `actorType`,
@@ -144,12 +150,13 @@ Helpers en `lib/permissions.ts` (probados con tests) y `lib/api-guard.ts`:
 
 ## 7. Pruebas
 
-- Nuevo `tests/roles/roles.test.ts` (12 pruebas): roles, denegación por defecto,
+- Nuevo `tests/roles/roles.test.ts` (14 pruebas): roles, denegación por defecto,
   permisos administrativos, acceso/filtro/resolución de sedes, rutas admin,
   redacción de auditoría, token con `staffId`, hash de contraseña, validación y
   generación automática de usuario/contraseña y agrupación de personal repetido
-  por sede (incluidas variantes de nombre con apellido extra).
-- `npm run test:roles`: 12/12 OK.
+  por sede (incluidas variantes de nombre con apellido extra), módulos por
+  usuario y plan pareja.
+- `npm run test:roles`: 14/14 OK.
 - `npm run test:chatbot`: 21/21 OK (regresión del chatbot intacta).
 - `npx tsc --noEmit`: OK.
 - `npx prisma generate`: OK.

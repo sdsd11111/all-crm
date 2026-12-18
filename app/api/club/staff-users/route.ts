@@ -5,6 +5,12 @@ import { canManageStaff } from '@/lib/permissions'
 import { hashPasswordSha256 } from '@/lib/password'
 import { isValidUsername, normalizeUsernameInput } from '@/lib/user-credentials'
 import { groupStaffOptions } from '@/lib/staff-grouping'
+import {
+  ALL_PANEL_MODULES,
+  normalizePanelModules,
+  parsePanelModules,
+  serializePanelModules,
+} from '@/lib/panel-modules'
 import { recordAudit } from '@/lib/audit'
 
 function safeUser(user: any) {
@@ -16,6 +22,7 @@ function safeUser(user: any) {
     staffRole: user.role,
     isActive: Boolean(user.isActive && user.loginEnabled),
     branchIds: assigned,
+    modules: parsePanelModules(user.panelModules),
     createdAt: user.createdAt,
     updatedAt: user.updatedAt,
   }
@@ -142,6 +149,11 @@ export async function POST(req: Request) {
     if (!branchIds) {
       return NextResponse.json({ error: 'Selecciona al menos una sede activa válida' }, { status: 400 })
     }
+    const modules =
+      body?.modules === undefined ? [...ALL_PANEL_MODULES] : normalizePanelModules(body.modules)
+    if (!modules) {
+      return NextResponse.json({ error: 'Selecciona al menos un módulo de acceso' }, { status: 400 })
+    }
     if (await usernameTaken(username)) {
       return NextResponse.json({ error: 'Ese usuario ya está en uso' }, { status: 409 })
     }
@@ -181,6 +193,7 @@ export async function POST(req: Request) {
             username,
             passwordHash: hashPasswordSha256(password),
             loginEnabled: true,
+            panelModules: serializePanelModules(modules),
           },
         })
         user = await tx.staff.findUniqueOrThrow({ where: { id: targetStaff.id } })
@@ -193,6 +206,7 @@ export async function POST(req: Request) {
             username,
             passwordHash: hashPasswordSha256(password),
             loginEnabled: true,
+            panelModules: serializePanelModules(modules),
             role: 'MANAGER',
             isActive: true,
           },
@@ -223,6 +237,7 @@ export async function POST(req: Request) {
         name: result.name,
         linkedExistingStaff: Boolean(targetStaff),
         branchIds,
+        modules,
       },
     })
 
@@ -290,6 +305,15 @@ export async function PUT(req: Request) {
       data.loginEnabled = Boolean(body.isActive)
     }
 
+    let newModules: ReturnType<typeof normalizePanelModules> = null
+    if (body.modules !== undefined) {
+      newModules = normalizePanelModules(body.modules)
+      if (!newModules) {
+        return NextResponse.json({ error: 'Selecciona al menos un módulo de acceso' }, { status: 400 })
+      }
+      data.panelModules = serializePanelModules(newModules)
+    }
+
     let newBranchIds: string[] | null = null
     if (body.branchIds !== undefined) {
       newBranchIds = await resolveBranchIds(tenantId, body.branchIds)
@@ -332,6 +356,7 @@ export async function PUT(req: Request) {
         name: manager.name,
         isActive: manager.isActive && manager.loginEnabled,
         ...(newBranchIds ? { branchIds: newBranchIds } : {}),
+        ...(newModules ? { modules: newModules } : {}),
         passwordChanged: Boolean(data.passwordHash),
       },
     })

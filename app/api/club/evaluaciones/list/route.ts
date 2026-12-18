@@ -1,11 +1,15 @@
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { getTenantFromRequest } from '@/lib/getTenant'
+import { hasPanelModule } from '@/lib/panel-modules'
 
 // GET /api/club/evaluaciones/list: Retorna las evaluaciones con detalle de opiniones y estrellas filtradas por sede
 export async function GET(req: Request) {
   try {
-    const { tenantId, branchId } = await getTenantFromRequest(req)
+    const { tenantId, branchId, role, panelModules } = await getTenantFromRequest(req)
+    if (!hasPanelModule(role, panelModules, 'evaluaciones')) {
+      return NextResponse.json({ error: 'No autorizado para el módulo de Podio Coaches' }, { status: 403 })
+    }
     const { searchParams } = new URL(req.url)
     const coachFilter = searchParams.get('coachId')
     const starsFilter = searchParams.get('stars')

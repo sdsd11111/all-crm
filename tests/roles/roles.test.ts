@@ -26,6 +26,15 @@ import {
 } from '../../lib/user-credentials'
 import { groupStaffOptions } from '../../lib/staff-grouping'
 import { isCouplePlanName } from '../../lib/couple-plan'
+import {
+  ALL_PANEL_MODULES,
+  canAccessClubPathByModules,
+  firstAllowedClubPath,
+  hasPanelModule,
+  normalizePanelModules,
+  parsePanelModules,
+  serializePanelModules,
+} from '../../lib/panel-modules'
 
 const branches = [
   { id: 'b-centro', name: 'Centro' },
@@ -220,6 +229,32 @@ test('personal repetido por sede se agrupa como una persona con varias sedes', (
   const sofia = grouped.find((g) => g.key === 'sofia caicedo')
   assert.ok(sofia)
   assert.equal(sofia!.hasUser, true)
+})
+
+test('modulos por usuario: parseo, validacion, permisos, rutas y primer modulo permitido', () => {
+  assert.deepEqual(parsePanelModules(null), ALL_PANEL_MODULES)
+  assert.deepEqual(parsePanelModules('dashboard,billetera'), ['dashboard', 'billetera'])
+  assert.deepEqual(parsePanelModules('invalido'), ALL_PANEL_MODULES)
+
+  assert.deepEqual(normalizePanelModules(['dashboard', 'evaluaciones']), ['dashboard', 'evaluaciones'])
+  assert.equal(normalizePanelModules([]), null)
+  assert.equal(normalizePanelModules(['dashboard', 'otro']), null)
+  assert.equal(normalizePanelModules('dashboard'), null)
+
+  assert.equal(serializePanelModules(['billetera', 'billetera', 'dashboard']), 'billetera,dashboard')
+
+  assert.equal(hasPanelModule('OWNER', [], 'billetera'), true)
+  assert.equal(hasPanelModule('MANAGER', ['dashboard'], 'dashboard'), true)
+  assert.equal(hasPanelModule('MANAGER', ['dashboard'], 'billetera'), false)
+  assert.equal(hasPanelModule('MANAGER', undefined, 'evaluaciones'), true)
+  assert.equal(hasPanelModule('TRAINER', ['dashboard'], 'dashboard'), false)
+
+  assert.equal(canAccessClubPathByModules('MANAGER', ['dashboard', 'billetera'], '/club/billetera'), true)
+  assert.equal(canAccessClubPathByModules('MANAGER', ['dashboard', 'billetera'], '/club/evaluaciones'), false)
+  assert.equal(canAccessClubPathByModules('OWNER', [], '/club/evaluaciones'), true)
+  assert.equal(firstAllowedClubPath('MANAGER', ['evaluaciones', 'billetera']), '/club/evaluaciones')
+  assert.equal(firstAllowedClubPath('MANAGER', ['billetera']), '/club/billetera')
+  assert.equal(firstAllowedClubPath('OWNER', ['billetera']), '/club/dashboard')
 })
 
 test('deteccion de plan pareja por nombre oficial', () => {

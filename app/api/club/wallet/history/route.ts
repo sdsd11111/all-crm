@@ -3,13 +3,14 @@ import { prisma } from '@/lib/prisma'
 import { getTenantFromRequest } from '@/lib/getTenant'
 import { canManagerAccessCustomer } from '@/lib/branch-scope'
 import { normalizeGymRole } from '@/lib/permissions'
+import { hasAnyPanelModule } from '@/lib/panel-modules'
 
 // GET /api/club/wallet/history?customerId=...&page=1&pageSize=20&type=ALL&dateFrom=&dateTo=
 export async function GET(req: Request) {
   try {
-    const { tenantId, role, branchId, allowedBranchIds } = await getTenantFromRequest(req)
-    if (!normalizeGymRole(role)) {
-      return NextResponse.json({ error: 'Rol sin acceso' }, { status: 403 })
+    const { tenantId, role, branchId, allowedBranchIds, panelModules } = await getTenantFromRequest(req)
+    if (!normalizeGymRole(role) || !hasAnyPanelModule(role, panelModules, ['dashboard', 'billetera'])) {
+      return NextResponse.json({ error: 'No autorizado para billetera o caja' }, { status: 403 })
     }
     const { searchParams } = new URL(req.url)
     const customerId = searchParams.get('customerId')

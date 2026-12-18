@@ -552,6 +552,196 @@ export default function ReceptionDashboard() {
         </div>
       </div>
 
+      {/* Cola en Vivo desde Base de Datos Real (primero en la página para resaltar solicitudes) */}
+      <div className="bg-[var(--bg-card,#05101C)] border border-[var(--border-card,rgba(0,245,212,0.35))] rounded-2xl p-6 shadow-2xl">
+        <div className="flex items-center justify-between mb-6">
+          <div className="flex items-center gap-3">
+            <div
+              className="w-3 h-3 rounded-full animate-pulse"
+              style={{ backgroundColor: 'var(--color-primary, #00F5D4)' }}
+            ></div>
+            <h2 className="text-lg font-bold text-white">Solicitudes Pendientes en Mostrador</h2>
+          </div>
+          <span className="text-xs text-zinc-500 font-mono">
+            {payments.length} solicitud(es) esperando aprobación
+          </span>
+        </div>
+
+        {payments.length === 0 ? (
+          <div className="text-center py-12 text-zinc-500 text-sm border border-dashed border-white/10 rounded-xl">
+            No hay pagos pendientes de aprobación en este momento.
+          </div>
+        ) : (
+          <div className="divide-y divide-white/10">
+            {payments.map((item) => (
+              <div
+                key={item.id}
+                className="py-4 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-white/5 px-3 rounded-xl transition-all"
+              >
+                <div className="flex items-center gap-4">
+                  <div
+                    className="w-10 h-10 rounded-full bg-zinc-900 flex items-center justify-center font-bold border"
+                    style={{
+                      color: 'var(--color-primary, #00F5D4)',
+                      borderColor: 'color-mix(in srgb, var(--color-primary, #00F5D4) 30%, transparent)'
+                    }}
+                  >
+                    {item.customer?.name?.charAt(0) || 'S'}
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold text-white text-sm">{item.customer?.name}</span>
+                      <span className="text-xs text-zinc-400">+{item.customer?.phone}</span>
+                    </div>
+                    <div className="text-xs text-zinc-400 mt-0.5">
+                      {item.description} &bull;{' '}
+                      <span className="font-bold" style={{ color: 'var(--color-primary, #00F5D4)' }}>
+                        +${Number(item.cashbackAmt).toFixed(2)} USD Cashback ({Number(item.cashbackPct)}%)
+                      </span>
+                    </div>
+
+                    {/* Plan pareja: seleccionar segundo socio */}
+                    {item.type === 'MEMBERSHIP' && isCouplePlanName(item.description) && (
+                      <div className="mt-2 flex items-center gap-2">
+                        {partnerSelected[item.id] ? (
+                          <div
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold border"
+                            style={{
+                              backgroundColor: 'color-mix(in srgb, var(--color-primary, #00F5D4) 12%, transparent)',
+                              borderColor: 'color-mix(in srgb, var(--color-primary, #00F5D4) 30%, transparent)',
+                              color: 'var(--color-primary, #00F5D4)',
+                            }}
+                          >
+                            <UserCheck className="w-3.5 h-3.5" />
+                            <span>Pareja: {partnerSelected[item.id].name} (+{partnerSelected[item.id].phone?.slice(-4)})</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPartnerSelected(prev => {
+                                  const next = { ...prev }
+                                  delete next[item.id]
+                                  return next
+                                })
+                              }}
+                              className="ml-1 text-zinc-400 hover:text-white"
+                              title="Quitar pareja"
+                            >
+                              ×
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPartnerSearchPaymentId(item.id)
+                              setPartnerQuery('')
+                            }}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-zinc-900 border border-white/10 text-zinc-400 hover:text-[var(--color-primary,#00F5D4)] hover:border-[var(--color-primary,#00F5D4)]/30 transition-all"
+                          >
+                            <UserPlus className="w-3 h-3" />
+                            <span>Buscar pareja (segundo socio)</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Selector de Referido para Membresías */}
+                    {item.type === 'MEMBERSHIP' && (
+                      <div className="mt-2 flex items-center gap-2">
+                        {referralSelected[item.id] ? (
+                          <div
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold border"
+                            style={{
+                              backgroundColor: 'color-mix(in srgb, var(--accent-gold, #F59E0B) 12%, transparent)',
+                              borderColor: 'color-mix(in srgb, var(--accent-gold, #F59E0B) 30%, transparent)',
+                              color: 'var(--accent-gold, #F59E0B)',
+                            }}
+                          >
+                            <Gift className="w-3.5 h-3.5" />
+                            <span>Referido por: {referralSelected[item.id].name} (+{referralSelected[item.id].phone?.slice(-4)})</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setReferralSelected(prev => {
+                                  const next = { ...prev }
+                                  delete next[item.id]
+                                  return next
+                                })
+                              }}
+                              className="ml-1 text-zinc-400 hover:text-white"
+                              title="Quitar referente"
+                            >
+                              ✕
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReferralSearchPaymentId(item.id)
+                              setReferralQuery('')
+                            }}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-zinc-900 border border-white/10 text-zinc-400 hover:text-amber-400 hover:border-amber-400/30 transition-all"
+                          >
+                            <UserPlus className="w-3 h-3" />
+                            <span>¿Fue referido por un socio?</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-4">
+                  <span className="text-lg font-black text-white">
+                    ${Number(item.amount).toFixed(2)} USD
+                  </span>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={() => {
+                        setSelectedCustomer({
+                          id: item.customer.id,
+                          name: item.customer.name,
+                          phone: item.customer.phone,
+                          balance: Number(item.customer.wallets?.[0]?.balance || 0),
+                        })
+                        setIsDrawerOpen(true)
+                      }}
+                      className="p-2 rounded-lg bg-zinc-900 text-zinc-300 hover:text-white hover:bg-zinc-800 transition-all text-xs flex items-center gap-1 border border-white/10"
+                      title="Inspeccionar billetera"
+                    >
+                      Billetera
+                      <ChevronRight className="w-4 h-4" />
+                    </button>
+
+                    <button
+                      disabled={loading}
+                      onClick={() => handleApprove(item.id, item.type, Number(item.amount))}
+                      className="px-3.5 py-2 rounded-xl text-black text-xs font-black transition-all flex items-center gap-1.5 shadow-md disabled:opacity-50"
+                      style={{
+                        backgroundColor: 'var(--color-primary, #00F5D4)'
+                      }}
+                    >
+                      <CheckCircle2 className="w-4 h-4 text-black" />
+                      Aprobar
+                    </button>
+
+                    <button
+                      disabled={loading}
+                      onClick={() => handleReject(item.id)}
+                      className="p-2 rounded-xl bg-zinc-900 text-zinc-400 border border-white/10 text-xs hover:bg-red-500/20 hover:text-red-400 hover:border-red-500/30 transition-all disabled:opacity-50"
+                    >
+                      <XCircle className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
       {/* SECCIÓN RESUMEN GENERAL (Modo Dual: Global por defecto / Socio Enfocado al buscar) */}
       <div className="space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -913,196 +1103,6 @@ export default function ReceptionDashboard() {
             </button>
           </div>
         </div>
-      </div>
-
-      {/* Cola en Vivo desde Base de Datos Real */}
-      <div className="bg-[var(--bg-card,#05101C)] border border-[var(--border-card,rgba(0,245,212,0.15))] rounded-2xl p-6">
-        <div className="flex items-center justify-between mb-6">
-          <div className="flex items-center gap-3">
-            <div
-              className="w-3 h-3 rounded-full animate-pulse"
-              style={{ backgroundColor: 'var(--color-primary, #00F5D4)' }}
-            ></div>
-            <h2 className="text-lg font-bold text-white">Solicitudes Pendientes en Mostrador</h2>
-          </div>
-          <span className="text-xs text-zinc-500 font-mono">
-            {payments.length} solicitud(es) esperando aprobación
-          </span>
-        </div>
-
-        {payments.length === 0 ? (
-          <div className="text-center py-12 text-zinc-500 text-sm border border-dashed border-white/10 rounded-xl">
-            No hay pagos pendientes de aprobación en este momento.
-          </div>
-        ) : (
-          <div className="divide-y divide-white/10">
-            {payments.map((item) => (
-              <div
-                key={item.id}
-                className="py-4 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-white/5 px-3 rounded-xl transition-all"
-              >
-                <div className="flex items-center gap-4">
-                  <div
-                    className="w-10 h-10 rounded-full bg-zinc-900 flex items-center justify-center font-bold border"
-                    style={{
-                      color: 'var(--color-primary, #00F5D4)',
-                      borderColor: 'color-mix(in srgb, var(--color-primary, #00F5D4) 30%, transparent)'
-                    }}
-                  >
-                    {item.customer?.name?.charAt(0) || 'S'}
-                  </div>
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-bold text-white text-sm">{item.customer?.name}</span>
-                      <span className="text-xs text-zinc-400">+{item.customer?.phone}</span>
-                    </div>
-                    <div className="text-xs text-zinc-400 mt-0.5">
-                      {item.description} &bull;{' '}
-                      <span className="font-bold" style={{ color: 'var(--color-primary, #00F5D4)' }}>
-                        +${Number(item.cashbackAmt).toFixed(2)} USD Cashback ({Number(item.cashbackPct)}%)
-                      </span>
-                    </div>
-
-                    {/* Plan pareja: seleccionar segundo socio */}
-                    {item.type === 'MEMBERSHIP' && isCouplePlanName(item.description) && (
-                      <div className="mt-2 flex items-center gap-2">
-                        {partnerSelected[item.id] ? (
-                          <div
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold border"
-                            style={{
-                              backgroundColor: 'color-mix(in srgb, var(--color-primary, #00F5D4) 12%, transparent)',
-                              borderColor: 'color-mix(in srgb, var(--color-primary, #00F5D4) 30%, transparent)',
-                              color: 'var(--color-primary, #00F5D4)',
-                            }}
-                          >
-                            <UserCheck className="w-3.5 h-3.5" />
-                            <span>Pareja: {partnerSelected[item.id].name} (+{partnerSelected[item.id].phone?.slice(-4)})</span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setPartnerSelected(prev => {
-                                  const next = { ...prev }
-                                  delete next[item.id]
-                                  return next
-                                })
-                              }}
-                              className="ml-1 text-zinc-400 hover:text-white"
-                              title="Quitar pareja"
-                            >
-                              ×
-                            </button>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setPartnerSearchPaymentId(item.id)
-                              setPartnerQuery('')
-                            }}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-zinc-900 border border-white/10 text-zinc-400 hover:text-[var(--color-primary,#00F5D4)] hover:border-[var(--color-primary,#00F5D4)]/30 transition-all"
-                          >
-                            <UserPlus className="w-3 h-3" />
-                            <span>Buscar pareja (segundo socio)</span>
-                          </button>
-                        )}
-                      </div>
-                    )}
-
-                    {/* Selector de Referido para Membresías */}
-                    {item.type === 'MEMBERSHIP' && (
-                      <div className="mt-2 flex items-center gap-2">
-                        {referralSelected[item.id] ? (
-                          <div
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold border"
-                            style={{
-                              backgroundColor: 'color-mix(in srgb, var(--accent-gold, #F59E0B) 12%, transparent)',
-                              borderColor: 'color-mix(in srgb, var(--accent-gold, #F59E0B) 30%, transparent)',
-                              color: 'var(--accent-gold, #F59E0B)',
-                            }}
-                          >
-                            <Gift className="w-3.5 h-3.5" />
-                            <span>Referido por: {referralSelected[item.id].name} (+{referralSelected[item.id].phone?.slice(-4)})</span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setReferralSelected(prev => {
-                                  const next = { ...prev }
-                                  delete next[item.id]
-                                  return next
-                                })
-                              }}
-                              className="ml-1 text-zinc-400 hover:text-white"
-                              title="Quitar referente"
-                            >
-                              ✕
-                            </button>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setReferralSearchPaymentId(item.id)
-                              setReferralQuery('')
-                            }}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-zinc-900 border border-white/10 text-zinc-400 hover:text-amber-400 hover:border-amber-400/30 transition-all"
-                          >
-                            <UserPlus className="w-3 h-3" />
-                            <span>¿Fue referido por un socio?</span>
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-4">
-                  <span className="text-lg font-black text-white">
-                    ${Number(item.amount).toFixed(2)} USD
-                  </span>
-
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => {
-                        setSelectedCustomer({
-                          id: item.customer.id,
-                          name: item.customer.name,
-                          phone: item.customer.phone,
-                          balance: Number(item.customer.wallets?.[0]?.balance || 0),
-                        })
-                        setIsDrawerOpen(true)
-                      }}
-                      className="p-2 rounded-lg bg-zinc-900 text-zinc-300 hover:text-white hover:bg-zinc-800 transition-all text-xs flex items-center gap-1 border border-white/10"
-                      title="Inspeccionar billetera"
-                    >
-                      Billetera
-                      <ChevronRight className="w-4 h-4" />
-                    </button>
-
-                    <button
-                      disabled={loading}
-                      onClick={() => handleApprove(item.id, item.type, Number(item.amount))}
-                      className="px-3.5 py-2 rounded-xl text-black text-xs font-black transition-all flex items-center gap-1.5 shadow-md disabled:opacity-50"
-                      style={{
-                        backgroundColor: 'var(--color-primary, #00F5D4)'
-                      }}
-                    >
-                      <CheckCircle2 className="w-4 h-4 text-black" />
-                      Aprobar
-                    </button>
-
-                    <button
-                      disabled={loading}
-                      onClick={() => handleReject(item.id)}
-                      className="p-2 rounded-xl bg-zinc-900 text-zinc-400 border border-white/10 text-xs hover:bg-red-500/20 hover:text-red-400 hover:border-red-500/30 transition-all disabled:opacity-50"
-                    >
-                      <XCircle className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
       </div>
 
       {/* Modal de Proyección QR Matricial Real */}

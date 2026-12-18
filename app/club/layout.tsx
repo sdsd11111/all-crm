@@ -4,6 +4,7 @@ import { redirect } from 'next/navigation'
 import { prisma } from '@/lib/prisma'
 import { verifyTenantToken, TENANT_COOKIE_NAME } from '@/lib/auth'
 import { normalizeGymRole } from '@/lib/permissions'
+import { ALL_PANEL_MODULES, parsePanelModules, type PanelModuleKey } from '@/lib/panel-modules'
 import { ThemeProvider } from '@/components/ThemeProvider'
 import TopHeaderSwitcher from '@/components/TopHeaderSwitcher'
 import ClubSidebar from '@/components/ClubSidebar'
@@ -28,6 +29,7 @@ export default async function ClubLayout({
   let moduleMensajeria = true
   let role: string = 'OWNER'
   let staffName: string | null = null
+  let panelModules: PanelModuleKey[] = [...ALL_PANEL_MODULES]
 
   if (gymSession) {
     try {
@@ -86,6 +88,7 @@ export default async function ClubLayout({
         if (!staff || !staff.isActive || !staff.loginEnabled || !staff.username) redirect('/login')
         role = 'MANAGER'
         staffName = staff.name
+        panelModules = parsePanelModules(staff.panelModules)
 
         const assigned = new Set<string>()
         for (const item of staff.branchAssignments) {
@@ -171,6 +174,7 @@ export default async function ClubLayout({
       moduleMensajeria={moduleMensajeria}
       role={role}
       staffName={staffName}
+      modules={panelModules}
     >
       <div className="min-h-screen bg-[var(--bg-app,#03080F)] text-white flex flex-col transition-colors duration-300">
         <TopHeaderSwitcher />

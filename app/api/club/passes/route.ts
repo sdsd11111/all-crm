@@ -4,13 +4,14 @@ import { sendWhatsAppMessage } from '@/lib/evolution'
 import { getTenantFromRequest } from '@/lib/getTenant'
 import { isGymAdmin, normalizeGymRole } from '@/lib/permissions'
 import { canManagerAccessCustomer } from '@/lib/branch-scope'
+import { hasPanelModule } from '@/lib/panel-modules'
 import { recordAudit } from '@/lib/audit'
 
 export async function GET(req: Request) {
   try {
-    const { tenantId, role, branchId, allowedBranchIds } = await getTenantFromRequest(req)
-    if (!normalizeGymRole(role)) {
-      return NextResponse.json({ error: 'Rol sin acceso' }, { status: 403 })
+    const { tenantId, role, branchId, allowedBranchIds, panelModules } = await getTenantFromRequest(req)
+    if (!normalizeGymRole(role) || !hasPanelModule(role, panelModules, 'dashboard')) {
+      return NextResponse.json({ error: 'No autorizado para el módulo de Recepción & Caja' }, { status: 403 })
     }
 
     const { searchParams } = new URL(req.url)
@@ -106,10 +107,10 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
-    const { tenantId, role, staffId, branchId, allowedBranchIds } = await getTenantFromRequest(req)
+    const { tenantId, role, staffId, branchId, allowedBranchIds, panelModules } = await getTenantFromRequest(req)
     const normalizedRole = normalizeGymRole(role)
-    if (!normalizedRole) {
-      return NextResponse.json({ error: 'Rol sin acceso' }, { status: 403 })
+    if (!normalizedRole || !hasPanelModule(role, panelModules, 'dashboard')) {
+      return NextResponse.json({ error: 'No autorizado para el módulo de Recepción & Caja' }, { status: 403 })
     }
 
     const body = await req.json()
