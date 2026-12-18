@@ -64,8 +64,11 @@ export async function POST(req: Request) {
     // Si el módulo no está activado para esta empresa/instancia, continúa Club sin cambios.
     const chatbotMessageId =
       typeof message.key?.id === 'string' && message.key.id.trim() ? message.key.id.trim() : null
+    const audioNode = message.message?.audio || message.message?.audioMessage
+    const isAudio = Boolean(audioNode)
+    const audioMimeType = typeof audioNode?.mimetype === 'string' ? audioNode.mimetype : null
     const hasMedia = Boolean(
-      message.message?.audio ||
+      audioNode ||
       message.message?.image ||
       message.message?.video ||
       message.message?.document ||
@@ -84,6 +87,8 @@ export async function POST(req: Request) {
         messageId: chatbotMessageId,
         text: rawText,
         hasMedia,
+        isAudio,
+        audioMimeType,
       })
       if (chatbotRouting.stop) {
         return NextResponse.json({ status: chatbotRouting.status || 'chatbot_handled' })

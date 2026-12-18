@@ -11,6 +11,7 @@ import {
 import { getActiveClubStateTypesReadOnly, lookupCustomerReadOnly } from './club-bridge'
 import { HUMAN_REPLY, PRIVACY_REPLY } from './tools'
 import { sendTextViaEvolution } from './evolution-send'
+import { encodeAudioMarker } from './audio'
 
 export type ChatbotIngressInput = {
   tenantId: string
@@ -21,6 +22,8 @@ export type ChatbotIngressInput = {
   messageId: string | null
   text: string
   hasMedia: boolean
+  isAudio?: boolean
+  audioMimeType?: string | null
 }
 
 export type ChatbotIngressResult = {
@@ -71,11 +74,23 @@ export async function routeIncomingMessageToChatbot(
 ): Promise<ChatbotIngressResult> {
   if (!input.instanceName) return { stop: false }
 
-  let integration: { tenantId: string; enabled: boolean; textEnabled: boolean; activationVersion: number } | null
+  let integration: {
+    tenantId: string
+    enabled: boolean
+    textEnabled: boolean
+    audioEnabled: boolean
+    activationVersion: number
+  } | null
   try {
     const row = await prisma.chatbotIntegration.findUnique({
       where: { evolutionInstanceName: input.instanceName },
-      select: { tenantId: true, enabled: true, textEnabled: true, activationVersion: true },
+      select: {
+        tenantId: true,
+        enabled: true,
+        textEnabled: true,
+        audioEnabled: true,
+        activationVersion: true,
+      },
     })
     integration = row && row.tenantId === input.tenantId ? row : null
   } catch (error) {
@@ -84,7 +99,12 @@ export async function routeIncomingMessageToChatbot(
     return { stop: false }
   }
 
-  if (!integration || !integration.enabled || !integration.textEnabled) {
+  const audioAllowed = Boolean(input.isAudio && integration?.audioEnabled)
+  if (
+    !integration ||
+    !integration.enabled ||
+    (!integration.textEnabled && !audioAllowed)
+  ) {
     return { stop: false }
   }
 
@@ -112,6 +132,8 @@ export async function routeIncomingMessageToChatbot(
   const initialRoute = classifyIncomingMessage({
     text: input.text,
     hasMedia: input.hasMedia,
+    isAudio: Boolean(input.isAudio),
+    audioEnabled: audioAllowed,
     clubState,
   })
 
@@ -208,7 +230,16 @@ async function recordHandoff(
       if (conversation) {
         await tx.chatbotConversation.update({
           where: conversationWhere,
-          data: { controlMode },
+          data:
+            controlMode === 'PRIVACY_HOLD'
+              ? {
+                  controlMode,
+                  history: [],
+                  sessionVersion: { increment: 1 },
+                  lastCommercialInboundAt: null,
+                  expiresAt: null,
+                }
+              : { controlMode },
         })
       } else {
         await tx.chatbotConversation.create({
@@ -307,7 +338,14 @@ async function enqueueBotMessage(
   const maxWaitAt = new Date(now.getTime() + CHATBOT_POLICY.maxBatchWaitMs)
   const expiresAt = new Date(now.getTime() + CHATBOT_POLICY.memoryMs)
   const text = input.text.slice(0, CHATBOT_POLICY.maxIncomingTextLength)
-  const resetRequested = isResetCommand(input.text)
+  // Para audio el lote guarda una referencia técnica (no el audio ni el base64).
+  const part = input.isAudio
+    ? encodeAudioMarker({
+        messageId: input.messageId!,
+        mimeType: input.audioMimeType?.slice(0, 100) ?? null,
+      })
+    : text
+  const resetRequested = !input.isAudio && isResetCommand(input.text)
 
   try {
     return await db.$transaction(async (tx) => {
@@ -319,7 +357,7 @@ async function enqueueBotMessage(
           conversationKey,
           remoteJid: input.remoteJid,
           route: 'bot',
-          text,
+          text: input.isAudio ? null : text,
           status: 'QUEUED',
         },
       })
@@ -359,7 +397,7 @@ async function enqueueBotMessage(
         await tx.chatbotBatch.update({
           where: conversationWhere,
           data: {
-            parts: [...oldParts, text],
+            parts: [...oldParts, part],
             dueAt: new Date(Math.min(maxWaitAt.getTime(), Math.max(new Date(batch.dueAt).getTime(), dueAt.getTime()))),
           },
         })
@@ -369,7 +407,7 @@ async function enqueueBotMessage(
           where: conversationWhere,
           update: {
             remoteJid: input.remoteJid,
-            parts: [text],
+            parts: [part],
             status: 'PENDING',
             activationVersion: integration.activationVersion,
             startedAt: now,
@@ -383,7 +421,7 @@ async function enqueueBotMessage(
             instanceName: input.instanceName!,
             conversationKey,
             remoteJid: input.remoteJid,
-            parts: [text],
+            parts: [part],
             status: 'PENDING',
             activationVersion: integration.activationVersion,
             startedAt: now,

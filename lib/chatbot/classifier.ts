@@ -1,4 +1,4 @@
-export type IngressRoute = 'club' | 'bot' | 'privacy' | 'human' | 'media'
+export type IngressRoute = 'club' | 'bot' | 'privacy' | 'human' | 'media' | 'audio'
 
 export type ClubStateSnapshot = {
   hasCustomer: boolean
@@ -15,6 +15,8 @@ export type ClubStateSnapshot = {
 export type IngressClassificationInput = {
   text: string
   hasMedia: boolean
+  isAudio?: boolean
+  audioEnabled?: boolean
   clubState: ClubStateSnapshot
 }
 
@@ -90,7 +92,16 @@ export function classifyIncomingMessage(input: IngressClassificationInput): Ingr
   }
 
   if (input.hasMedia) {
-    return isPrivacyRequest(rawText) ? 'privacy' : 'media'
+    if (isPrivacyRequest(rawText)) return 'privacy'
+    const hasPendingClubState =
+      state.pendingName ||
+      state.pendingBranch ||
+      state.pendingCoach ||
+      state.pendingStars ||
+      state.pendingComment ||
+      state.pendingPlan
+    if (input.isAudio && input.audioEnabled && !hasPendingClubState) return 'audio'
+    return 'media'
   }
 
   if (isStrictQrCommand(rawText)) return 'club'

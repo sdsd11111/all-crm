@@ -32,6 +32,12 @@ import {
   executeBotTool,
   type BotToolContext,
 } from '../../lib/chatbot/tools'
+import {
+  decodeAudioMarker,
+  encodeAudioMarker,
+  isAudioMarker,
+  transcribeAudioWithGemini,
+} from '../../lib/chatbot/audio'
 
 const branches = [
   {
@@ -407,9 +413,39 @@ test('clasificador de entrada: Club, bot, privacidad, humano y multimedia', () =
   assert.equal(classify('Retiren mi foto de los anuncios', { controlledByHuman: true }), 'privacy')
   assert.equal(classify('Retiren mi foto de los anuncios', { privacyHold: true }), 'privacy')
 
-  // Multimedia fuera del piloto de texto.
+  // Multimedia fuera del piloto de texto; audio habilitado va al bot si no hay estado Club pendiente.
   assert.equal(classify('', {}, true), 'media')
   assert.equal(classify('Retiren mi foto', {}, true), 'privacy')
+  assert.equal(
+    classifyIncomingMessage({
+      text: '',
+      hasMedia: true,
+      isAudio: true,
+      audioEnabled: true,
+      clubState: emptyState,
+    }),
+    'audio'
+  )
+  assert.equal(
+    classifyIncomingMessage({
+      text: '',
+      hasMedia: true,
+      isAudio: true,
+      audioEnabled: false,
+      clubState: emptyState,
+    }),
+    'media'
+  )
+  assert.equal(
+    classifyIncomingMessage({
+      text: '',
+      hasMedia: true,
+      isAudio: true,
+      audioEnabled: true,
+      clubState: { ...emptyState, pendingName: true },
+    }),
+    'media'
+  )
 
   // /reset es el único comando de reinicio; las frases naturales ya no borran la conversación.
   assert.equal(isResetCommand('/reset'), true)
@@ -967,6 +1003,48 @@ test('IA con herramientas: loop de tool calling, respuesta sensible directa y pr
   } finally {
     restoreEnv()
   }
+})
+
+test('audio: marcador técnico sin audio y transcripción Gemini', async () => {
+  const marker = encodeAudioMarker({ messageId: 'AUDIO-123', mimeType: 'audio/ogg; codecs=opus' })
+  assert.equal(isAudioMarker(marker), true)
+  assert.deepEqual(decodeAudioMarker(marker), { messageId: 'AUDIO-123', mimeType: 'audio/ogg; codecs=opus' })
+  assert.equal(decodeAudioMarker('texto normal'), null)
+  assert.equal(isAudioMarker('texto normal'), false)
+  assert.equal(JSON.stringify(marker).includes('base64'), false)
+
+  const savedKey = process.env.GEMINI_API_KEY
+  delete process.env.GEMINI_API_KEY
+  try {
+    const noKey = await transcribeAudioWithGemini({ base64: 'QUJD', mimeType: 'audio/ogg' }, fetch, {})
+    assert.equal(noKey.ok, false)
+    assert.match(noKey.error, /GEMINI_API_KEY/)
+  } finally {
+    if (savedKey !== undefined) process.env.GEMINI_API_KEY = savedKey
+  }
+
+  let requestUrl = ''
+  let requestBody: Record<string, unknown> = {}
+  const headersSeen: Record<string, string> = {}
+  const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    requestUrl = String(input)
+    requestBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+    Object.assign(headersSeen, init?.headers as Record<string, string>)
+    return new Response(
+      JSON.stringify({ candidates: [{ content: { parts: [{ text: 'Hola desde una nota de voz' }] } }] }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    )
+  }) as typeof fetch
+  const result = await transcribeAudioWithGemini(
+    { base64: 'QUJD', mimeType: 'audio/ogg; codecs=opus' },
+    fakeFetch,
+    { GEMINI_API_KEY: 'test-gemini-key' }
+  )
+  assert.deepEqual(result, { ok: true, text: 'Hola desde una nota de voz' })
+  assert.match(requestUrl, /generativelanguage\.googleapis\.com\/v1beta\/models\/gemini-2\.5-flash:generateContent$/)
+  assert.equal(headersSeen['x-goog-api-key'], 'test-gemini-key')
+  const contents = requestBody.contents as Array<{ parts: Array<{ inline_data?: { mime_type: string; data: string } }> }>
+  assert.deepEqual(contents[0].parts[0].inline_data, { mime_type: 'audio/ogg', data: 'QUJD' })
 })
 
 test('credencial de chatbot: hash, prefijo y lectura Bearer', () => {

@@ -9,7 +9,13 @@ import { generateBotReply, type AiTurn, type BotAiContext, type BotAiResult } fr
 import { isPrivacyRequest, isResetCommand } from './classifier'
 import { validateBotReply } from './guardrails'
 import { hasActiveClubStateReadOnly, lookupCustomerReadOnly } from './club-bridge'
-import type { BotToolContext } from './tools'
+import { PRIVACY_REPLY, type BotToolContext } from './tools'
+import {
+  decodeAudioMarker,
+  isAudioMarker,
+  transcribeWhatsAppAudio,
+  type GeminiTranscriptionResult,
+} from './audio'
 import { sendTextViaEvolution, type EvolutionSendResult } from './evolution-send'
 
 const RESET_REPLY = 'Listo, reiniciamos la conversación. ¿En qué puedo ayudarte?'
@@ -19,6 +25,12 @@ export type WorkerOptions = {
   workerId?: string
   ai?: (context: BotAiContext) => Promise<BotAiResult>
   send?: (input: { tenantId: string; instanceName: string; phone: string; text: string }) => Promise<EvolutionSendResult>
+  transcribeAudio?: (input: {
+    tenantId: string
+    instanceName: string
+    messageId: string
+    mimeType: string | null
+  }) => Promise<GeminiTranscriptionResult>
 }
 
 export type WorkerResult = { processed: boolean; status: string }
@@ -50,13 +62,24 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
 
   const integration = await prisma.chatbotIntegration.findUnique({
     where: { evolutionInstanceName: batch.instanceName },
-    select: { tenantId: true, enabled: true, textEnabled: true, activationVersion: true },
+    select: {
+      tenantId: true,
+      enabled: true,
+      textEnabled: true,
+      audioEnabled: true,
+      activationVersion: true,
+    },
   })
+  const rawParts = Array.isArray(batch.parts)
+    ? (batch.parts as unknown[]).filter((part): part is string => typeof part === 'string')
+    : []
+  const hasAudioPart = rawParts.some(isAudioMarker)
+  const channelAllowed = hasAudioPart ? Boolean(integration?.audioEnabled) : Boolean(integration?.textEnabled)
   if (
     !integration ||
     integration.tenantId !== batch.tenantId ||
     !integration.enabled ||
-    !integration.textEnabled ||
+    !channelAllowed ||
     integration.activationVersion !== batch.activationVersion
   ) {
     return drop('cancelled_integration')
@@ -121,14 +144,50 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
     }
   }
 
-  const parts = Array.isArray(batch.parts)
-    ? (batch.parts as unknown[]).filter((part): part is string => typeof part === 'string')
-    : []
-  const message = parts.join('\n').trim().slice(0, CHATBOT_POLICY.maxIncomingTextLength * 4)
-  if (!message) return drop('cancelled_empty_message')
+  if (rawParts.length === 0) return drop('cancelled_empty_message')
+  const audioParts = rawParts.filter(isAudioMarker)
+  if (audioParts.length > 2) return drop('cancelled_too_many_audio')
+
+  // Los audios se descargan y transcriben en el worker; nunca se guarda el audio.
+  const transcribe =
+    options.transcribeAudio ?? ((input) => transcribeWhatsAppAudio(input))
+  let audioFailed = false
+  const resolvedParts: string[] = []
+  for (const part of rawParts) {
+    if (!isAudioMarker(part)) {
+      resolvedParts.push(part)
+      continue
+    }
+    const marker = decodeAudioMarker(part)
+    if (!marker) {
+      audioFailed = true
+      continue
+    }
+    try {
+      const transcription = await transcribe({
+        tenantId: batch.tenantId,
+        instanceName: batch.instanceName,
+        messageId: marker.messageId,
+        mimeType: marker.mimeType,
+      })
+      if (transcription.ok && transcription.text.trim()) {
+        resolvedParts.push(transcription.text.trim())
+      } else {
+        audioFailed = true
+        const reason = transcription.ok ? 'transcripción vacía' : transcription.error
+        console.error('No se pudo transcribir audio del chatbot:', reason)
+      }
+    } catch (error) {
+      audioFailed = true
+      console.error('No se pudo transcribir audio del chatbot:', (error as Error).message)
+    }
+  }
+  const message = resolvedParts.join('\n').trim().slice(0, CHATBOT_POLICY.maxIncomingTextLength * 4)
+  if (!message && !audioFailed) return drop('cancelled_empty_message')
 
   const history = Array.isArray(conversation.history) ? (conversation.history as unknown as AiTurn[]) : []
   const resetRequested = isResetCommand(message)
+  const userHistoryContent = message || '[audio]'
   const ai = options.ai ?? generateBotReply
   // Solo se pasa al modelo contexto reciente y datos públicos a través de tools.
   // Nombre, teléfono, saldo y membresía se quedan en toolContext server-side.
@@ -158,8 +217,23 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
   }
 
   let result: BotAiResult
-  if (resetRequested) {
+  if (!message && audioFailed) {
+    result = {
+      reply: 'No pude escuchar tu audio. Te derivamos con recepción para ayudarte.',
+      handoff: true,
+      controlMode: 'HUMAN',
+      serverAuthored: true,
+    }
+  } else if (resetRequested) {
     result = { reply: RESET_REPLY, handoff: false, reset: true, serverAuthored: true }
+  } else if (isPrivacyRequest(message)) {
+    // Si una nota de voz contiene una solicitud explícita de privacidad, no va al modelo.
+    result = {
+      reply: PRIVACY_REPLY,
+      handoff: true,
+      controlMode: 'PRIVACY_HOLD',
+      serverAuthored: true,
+    }
   } else {
     try {
       const raw = await ai(context)
@@ -241,7 +315,7 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
     ? []
     : [
         ...history,
-        { role: 'user' as const, content: message },
+        { role: 'user' as const, content: userHistoryContent },
         { role: 'assistant' as const, content: result.reply },
       ].slice(-12)
   const conversationUpdate = privacyHold
