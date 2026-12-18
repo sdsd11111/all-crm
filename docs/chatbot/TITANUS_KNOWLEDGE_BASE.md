@@ -131,8 +131,8 @@ La única referencia pública de pago es la sesión diaria UTPL de $3.
 - [ ] Confirmar requisitos y condiciones de cada membresía.
 - [ ] Confirmar métodos de pago y datos/enlaces autorizados (o indicar solo presencial).
 - [ ] Confirmar qué planes permiten acceso a las tres sedes.
-- [ ] Confirmar horarios de clases de bailoterapia, MMA y calistenia.
-- [ ] Confirmar servicios/equipamiento por sede (especialmente UTPL).
+- [ ] **Preguntar en reunión posterior:** confirmar horarios de clases de bailoterapia, MMA y calistenia (hoy NO publicados; solo existe horario general de apertura por sede).
+- [ ] **Preguntar en reunión posterior:** confirmar disponibilidad exacta de disciplinas y servicios por sede (especialmente UTPL: gimnasio, bailoterapia, calistenia, MMA). Hoy la info general solo dice que se confirme en recepción.
 - [ ] Confirmar matrícula, edad mínima y documentación.
 - [ ] Confirmar congelamientos, cancelaciones, reembolsos y transferencias.
 - [ ] Confirmar pases Gymbro y condiciones de referidos.
