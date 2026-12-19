@@ -50,6 +50,7 @@ function clubStateFrom(types: string[], hasCustomer: boolean): ClubStateSnapshot
   return {
     hasCustomer,
     pendingName: has('AWAITING_NAME'),
+    pendingCedula: has('AWAITING_CEDULA'),
     pendingBranch: has('BRANCH_SELECTION'),
     pendingCoach: has('EVAL_SELECT_COACH'),
     pendingStars: has('EVAL_WAITING_STARS'),

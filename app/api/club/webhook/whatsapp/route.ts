@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { sendWhatsAppMessage, sendWhatsAppMedia } from '@/lib/evolution'
 import { routeIncomingMessageToChatbot } from '@/lib/chatbot/ingress'
+import { isValidCedula, normalizeCedula } from '@/lib/cedula'
 
 export async function POST(req: Request) {
   try {
@@ -127,8 +128,78 @@ export async function POST(req: Request) {
     const hasRealName = customer.name &&
       !customer.name.startsWith('Socio ') &&
       customer.name.trim().length > 2
+    const hasCedula = Boolean(customer.cedula && isValidCedula(customer.cedula))
 
     // Verificar si está esperando que responda su nombre
+    // Verificar si está esperando cédula (después del nombre o antes de continuar un QR)
+    const pendingCedulaCapture = await prisma.qrToken.findFirst({
+      where: {
+        tenantId: tenant.id,
+        type: 'AWAITING_CEDULA',
+        token: { startsWith: `CEDULA_${phone}|` },
+        expiresAt: { gt: new Date() },
+      },
+    })
+
+    if (pendingCedulaCapture) {
+      const cedula = normalizeCedula(rawText)
+      if (!isValidCedula(cedula)) {
+        await sendWhatsAppMessage(
+          phone,
+          `❌ La cédula debe tener *10 dígitos*.\n\nPor favor escríbela de nuevo (solo números). Ejemplo: _1712345678_`,
+          evoInstance
+        )
+        return NextResponse.json({ status: 'invalid_cedula' })
+      }
+
+      const duplicateCedula = await prisma.customer.findFirst({
+        where: { tenantId: tenant.id, cedula, NOT: { id: customer.id } },
+        select: { id: true },
+      })
+      if (duplicateCedula) {
+        await prisma.qrToken.deleteMany({
+          where: { tenantId: tenant.id, token: { startsWith: `CEDULA_${phone}|` } },
+        })
+        await sendWhatsAppMessage(
+          phone,
+          `⚠️ Esa cédula ya está registrada en nuestro sistema con otro número.\n\nPor favor consulta en recepción para ayudarte.`,
+          evoInstance
+        )
+        return NextResponse.json({ status: 'cedula_duplicate' })
+      }
+
+      await prisma.customer.update({
+        where: { id: customer.id },
+        data: { cedula },
+      })
+      customer.cedula = cedula
+
+      const actionMatch = pendingCedulaCapture.token.match(/\|ACTION:([^|]+)/)
+      const tokenMatch = pendingCedulaCapture.token.match(/\|TOKEN:([^|]+)/)
+      const pendingAction = actionMatch ? actionMatch[1] : 'MEM'
+      const pendingToken = tokenMatch ? tokenMatch[1] : ''
+
+      await prisma.qrToken.deleteMany({
+        where: { tenantId: tenant.id, token: { startsWith: `CEDULA_${phone}|` } },
+      })
+
+      await sendWhatsAppMessage(
+        phone,
+        `✅ *Cédula registrada:* ${cedula}\n\nAhora continuemos con tu solicitud...`,
+        evoInstance
+      )
+
+      return await continuePendingQrFlow(
+        tenant,
+        customer,
+        phone,
+        evoInstance,
+        pendingAction,
+        pendingToken,
+        currentBalance
+      )
+    }
+
     const pendingNameCapture = await prisma.qrToken.findFirst({
       where: {
         tenantId: tenant.id,
@@ -141,7 +212,7 @@ export async function POST(req: Request) {
     if (pendingNameCapture) {
       // El cliente responde con su nombre
       const nameInput = rawText.trim()
-      if (nameInput.length >= 2) {
+      if (nameInput.length >= 2 && !/^\d+$/.test(nameInput)) {
         // Guardar nombre en BD
         await prisma.customer.update({
           where: { id: customer.id },
@@ -161,53 +232,41 @@ export async function POST(req: Request) {
           where: { tenantId: tenant.id, token: { startsWith: `NAME_${phone}|` } },
         })
 
+        if (!hasCedula) {
+          await prisma.qrToken.deleteMany({
+            where: { tenantId: tenant.id, token: { startsWith: `CEDULA_${phone}|` } },
+          })
+          await prisma.qrToken.create({
+            data: {
+              tenantId: tenant.id,
+              type: 'AWAITING_CEDULA',
+              token: `CEDULA_${phone}|ACTION:${pendingAction}|TOKEN:${pendingToken}`,
+              expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+            },
+          })
+          await sendWhatsAppMessage(
+            phone,
+            `✅ *¡Perfecto, ${nameInput}!* Tu nombre quedó registrado.\n\nPara completar tu registro, escribe tu *número de cédula* (10 dígitos):\n_(Ejemplo: 1712345678)_`,
+            evoInstance
+          )
+          return NextResponse.json({ status: 'awaiting_cedula_after_name' })
+        }
+
         await sendWhatsAppMessage(
           phone,
           `✅ *¡Perfecto, ${nameInput}!* Tu nombre quedó registrado en nuestro sistema. 🎉\n\nAhora continuemos con tu solicitud...`,
           evoInstance
         )
 
-        // Continuar con el flujo que el cliente tenía pendiente
-        if (pendingAction) {
-          const branches = await prisma.branch.findMany({
-            where: { tenantId: tenant.id, isActive: true },
-            orderBy: [{ isMain: 'desc' }, { createdAt: 'asc' }],
-          })
-
-          let explicitBranch: any = null
-          for (const b of branches) {
-            if (pendingToken.includes(`-${b.code}`) || pendingToken.endsWith(b.code)) {
-              explicitBranch = b
-              break
-            }
-          }
-
-          if (explicitBranch) {
-            return await dispatchBranchFlow(tenant, customer, phone, evoInstance, explicitBranch, pendingAction, currentBalance)
-          }
-          if (branches.length <= 1) {
-            return await dispatchBranchFlow(tenant, customer, phone, evoInstance, branches[0] || null, pendingAction, currentBalance)
-          }
-
-          // Multi-sede: preguntar sede
-          let branchMenu = `📍 *¿EN QUÉ SEDE TE ENCUENTRAS HOY?*\n\nResponde con el número de tu sede:\n\n`
-          branches.forEach((b, idx) => {
-            const crown = b.isMain ? ' 👑 (Matriz)' : ''
-            branchMenu += `*${idx + 1}.* Sede ${b.name}${crown}\n`
-          })
-          branchMenu += `\n_Responde solo con el número (ej: *1* o *2*)._`
-          await sendWhatsAppMessage(phone, branchMenu, evoInstance)
-          await prisma.qrToken.create({
-            data: {
-              tenantId: tenant.id,
-              type: 'BRANCH_SELECTION',
-              token: `BRANCH_SEL_${phone}|ACTION:${pendingAction}`,
-              expiresAt: new Date(Date.now() + 10 * 60 * 1000),
-            },
-          })
-          return NextResponse.json({ status: 'name_captured_branch_prompted' })
-        }
-        return NextResponse.json({ status: 'name_captured' })
+        return await continuePendingQrFlow(
+          tenant,
+          customer,
+          phone,
+          evoInstance,
+          pendingAction,
+          pendingToken,
+          currentBalance
+        )
       } else {
         // Nombre muy corto, pedir de nuevo
         await sendWhatsAppMessage(
@@ -646,6 +705,8 @@ export async function POST(req: Request) {
       where: {
         tenantId: tenant.id,
         OR: [
+          { token: { startsWith: `NAME_${phone}|` } },
+          { token: { startsWith: `CEDULA_${phone}|` } },
           { token: { startsWith: `BRANCH_SEL_${phone}|` } },
           { token: { startsWith: `EVAL_COACH_SEL_${phone}` } },
           { token: { startsWith: `EVAL_STARS_${phone}` } },
@@ -666,25 +727,49 @@ export async function POST(req: Request) {
     // El flujo QR se guarda y se retoma automáticamente en cuanto
     // el cliente responde con su nombre.
     // -------------------------------------------------------------
-    if (!hasRealName) {
+    // INTERCEPTOR DE REGISTRO: nombre real y cédula antes de continuar con el QR
+    if (!hasRealName || !hasCedula) {
       await prisma.qrToken.deleteMany({
-        where: { tenantId: tenant.id, token: { startsWith: `NAME_${phone}|` } },
-      })
-      await prisma.qrToken.create({
-        data: {
+        where: {
           tenantId: tenant.id,
-          type: 'AWAITING_NAME',
-          token: `NAME_${phone}|ACTION:${actionType}|TOKEN:${tokenExtracted}`,
-          expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+          OR: [
+            { token: { startsWith: `NAME_${phone}|` } },
+            { token: { startsWith: `CEDULA_${phone}|` } },
+          ],
         },
       })
 
+      if (!hasRealName) {
+        await prisma.qrToken.create({
+          data: {
+            tenantId: tenant.id,
+            type: 'AWAITING_NAME',
+            token: `NAME_${phone}|ACTION:${actionType}|TOKEN:${tokenExtracted}`,
+            expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+          },
+        })
+        await sendWhatsAppMessage(
+          phone,
+          `👋 *¡Bienvenido/a a ${tenant.name}!*\n\nPara registrarte en nuestro sistema de beneficios y cashback, necesitamos tu nombre completo.\n\n📝 Por favor escribe tu *nombre y apellido*:\n_(Ejemplo: Ana García)_`,
+          evoInstance
+        )
+        return NextResponse.json({ status: 'awaiting_name' })
+      }
+
+      await prisma.qrToken.create({
+        data: {
+          tenantId: tenant.id,
+          type: 'AWAITING_CEDULA',
+          token: `CEDULA_${phone}|ACTION:${actionType}|TOKEN:${tokenExtracted}`,
+          expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+        },
+      })
       await sendWhatsAppMessage(
         phone,
-        `👋 *¡Bienvenido/a a ${tenant.name}!*\n\nPara registrarte en nuestro sistema de beneficios y cashback, necesitamos tu nombre completo. 😊\n\n✍️ Por favor escribe tu *nombre y apellido*:\n_(Ejemplo: Ana García)_`,
+        `Hola *${customer.name}*! Para completar tu registro, escribe tu *número de cédula* (10 dígitos):\n_(Ejemplo: 1712345678)_`,
         evoInstance
       )
-      return NextResponse.json({ status: 'awaiting_name' })
+      return NextResponse.json({ status: 'awaiting_cedula' })
     }
 
     // Obtener las sucursales del gimnasio
@@ -748,6 +833,58 @@ export async function POST(req: Request) {
 }
 
 // Función auxiliar para enrutar hacia el flujo de la sede escogida
+// Continúa el flujo QR pendiente después de capturar nombre/cédula.
+async function continuePendingQrFlow(
+  tenant: any,
+  customer: any,
+  phone: string,
+  evoInstance: string,
+  pendingAction: string,
+  pendingToken: string,
+  currentBalance: number
+) {
+  const branches = await prisma.branch.findMany({
+    where: { tenantId: tenant.id, isActive: true },
+    orderBy: [{ isMain: 'desc' }, { createdAt: 'asc' }],
+  })
+
+  let explicitBranch: any = null
+  for (const b of branches) {
+    if (pendingToken.includes(`-${b.code}`) || pendingToken.endsWith(b.code)) {
+      explicitBranch = b
+      break
+    }
+  }
+
+  if (explicitBranch) {
+    return await dispatchBranchFlow(tenant, customer, phone, evoInstance, explicitBranch, pendingAction, currentBalance)
+  }
+  if (branches.length <= 1) {
+    return await dispatchBranchFlow(tenant, customer, phone, evoInstance, branches[0] || null, pendingAction, currentBalance)
+  }
+
+  let branchMenu = `📍 *¿EN QUÉ SEDE TE ENCUENTRAS HOY?*\n\nResponde con el número de tu sede:\n\n`
+  branches.forEach((b, idx) => {
+    const crown = b.isMain ? ' 👑 (Matriz)' : ''
+    branchMenu += `*${idx + 1}.* Sede ${b.name}${crown}\n`
+  })
+  branchMenu += `\n_Responde solo con el número (ej: *1* o *2*)._`
+  await sendWhatsAppMessage(phone, branchMenu, evoInstance)
+
+  await prisma.qrToken.deleteMany({
+    where: { tenantId: tenant.id, token: { startsWith: `BRANCH_SEL_${phone}|` } },
+  })
+  await prisma.qrToken.create({
+    data: {
+      tenantId: tenant.id,
+      type: 'BRANCH_SELECTION',
+      token: `BRANCH_SEL_${phone}|ACTION:${pendingAction}`,
+      expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+    },
+  })
+  return NextResponse.json({ status: 'name_captured_branch_prompted' })
+}
+
 async function dispatchBranchFlow(
   tenant: any,
   customer: any,

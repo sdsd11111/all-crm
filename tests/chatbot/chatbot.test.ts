@@ -364,6 +364,7 @@ test('clasificador de entrada: Club, bot, privacidad, humano y multimedia', () =
   const emptyState: ClubStateSnapshot = {
     hasCustomer: false,
     pendingName: false,
+    pendingCedula: false,
     pendingBranch: false,
     pendingCoach: false,
     pendingStars: false,
@@ -384,6 +385,8 @@ test('clasificador de entrada: Club, bot, privacidad, humano y multimedia', () =
   // Comandos y estados deterministas de Club.
   assert.equal(classify('Hola, mi código es MEM-SUR-7A9B'), 'club')
   assert.equal(classify('Ana García', { pendingName: true }), 'club')
+  assert.equal(classify('1712345678', { pendingCedula: true }), 'club')
+  assert.equal(classify('1234567890', { pendingCedula: true }), 'club')
   assert.equal(classify('Excelente atención', { pendingComment: true }), 'club')
   assert.equal(classify('2', { pendingBranch: true }), 'club')
   assert.equal(classify('5', { pendingStars: true }), 'club')

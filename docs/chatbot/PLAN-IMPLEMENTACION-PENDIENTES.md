@@ -180,6 +180,8 @@ cálculos revisados por administración, Club/cashback existente sin regresiones
 
 ### Fase 5 · Registro con cédula / vínculo sistema externo (si se aprueba)
 
+**Estado 2026-12-19 (parcial, local):** captura de cédula implementada en los flujos QR de Club (`MEM`/`RET`/`EVAL`) tras el nombre, guardada en `Customer.cedula` con nombre+teléfono y duplicado por empresa; no expuesta al chatbot/IA. Ver `CLUB-CEDULA.md`. Queda pendiente el vínculo con sistema contable/externo y validaciones/consentimiento formales.
+
 Objetivo: evaluar añadir cédula al registro de socios y vincular con sistema contable/externo.
 Tareas: evaluar necesidad real, privacidad (base legal/consentimiento), formato/validación,
 deduplicación, almacenamiento separado, API de integración; no implementar sin definición.

@@ -11,6 +11,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS `Staff_username_key` ON `Staff` (`username`);
 
 ALTER TABLE `Customer` ADD COLUMN IF NOT EXISTS `isLead` BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE `Customer` ADD COLUMN IF NOT EXISTS `leadSource` VARCHAR(50) NULL;
+ALTER TABLE `Customer` ADD COLUMN IF NOT EXISTS `cedula` VARCHAR(20) NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS `Customer_tenantId_cedula_key` ON `Customer` (`tenantId`, `cedula`);
 
 ALTER TABLE `Payment` ADD COLUMN IF NOT EXISTS `partnerCustomerId` VARCHAR(191) NULL;
 CREATE INDEX IF NOT EXISTS `Payment_partnerCustomerId_idx` ON `Payment` (`partnerCustomerId`);

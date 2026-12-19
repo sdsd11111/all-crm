@@ -63,6 +63,7 @@ export async function hasActiveClubStateReadOnly(tenantId: string, phone: string
       expiresAt: { gt: now },
       OR: [
         { token: { startsWith: `NAME_${phone}|` } },
+        { token: { startsWith: `CEDULA_${phone}|` } },
         { token: { startsWith: `BRANCH_SEL_${phone}|` } },
         { token: { startsWith: `EVAL_COACH_SEL_${phone}` } },
         { token: { startsWith: `EVAL_STARS_${phone}` } },
@@ -86,6 +87,7 @@ export async function getActiveClubStateTypesReadOnly(
       expiresAt: { gt: now },
       OR: [
         { token: { startsWith: `NAME_${phone}|` } },
+        { token: { startsWith: `CEDULA_${phone}|` } },
         { token: { startsWith: `BRANCH_SEL_${phone}|` } },
         { token: { startsWith: `EVAL_COACH_SEL_${phone}` } },
         { token: { startsWith: `EVAL_STARS_${phone}` } },

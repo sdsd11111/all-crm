@@ -3,6 +3,7 @@ export type IngressRoute = 'club' | 'bot' | 'privacy' | 'human' | 'media' | 'aud
 export type ClubStateSnapshot = {
   hasCustomer: boolean
   pendingName: boolean
+  pendingCedula: boolean
   pendingBranch: boolean
   pendingCoach: boolean
   pendingStars: boolean
@@ -89,6 +90,7 @@ export function classifyIncomingMessage(input: IngressClassificationInput): Ingr
   if (input.hasMedia) {
     const hasPendingClubState =
       state.pendingName ||
+      state.pendingCedula ||
       state.pendingBranch ||
       state.pendingCoach ||
       state.pendingStars ||
@@ -103,6 +105,11 @@ export function classifyIncomingMessage(input: IngressClassificationInput): Ingr
   // El resto del lenguaje natural (incluidas privacidad y atención humana) lo interpreta la IA con tools.
 
   // Estados conversacionales de Club: solo se respeta la entrada esperada.
+  if (state.pendingCedula) {
+    if (isCommercialQuery(rawText)) return 'bot'
+    return 'club'
+  }
+
   if (state.pendingName) {
     if (looksLikePersonName(rawText)) return 'club'
     if (isCommercialQuery(rawText)) return 'bot'

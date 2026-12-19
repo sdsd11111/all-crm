@@ -26,6 +26,7 @@ import {
 } from '../../lib/user-credentials'
 import { groupStaffOptions } from '../../lib/staff-grouping'
 import { isCouplePlanName } from '../../lib/couple-plan'
+import { isValidCedula, normalizeCedula } from '../../lib/cedula'
 import {
   ALL_PANEL_MODULES,
   canAccessClubPathByModules,
@@ -255,6 +256,16 @@ test('modulos por usuario: parseo, validacion, permisos, rutas y primer modulo p
   assert.equal(firstAllowedClubPath('MANAGER', ['evaluaciones', 'billetera']), '/club/evaluaciones')
   assert.equal(firstAllowedClubPath('MANAGER', ['billetera']), '/club/billetera')
   assert.equal(firstAllowedClubPath('OWNER', ['billetera']), '/club/dashboard')
+})
+
+test('cedula: normalizacion y validacion basica de 10 digitos', () => {
+  assert.equal(normalizeCedula('171234567-8'), '1712345678')
+  assert.equal(normalizeCedula('  17 123 456 78 '), '1712345678')
+  assert.equal(isValidCedula('1712345678'), true)
+  assert.equal(isValidCedula('171234567-8'), true)
+  assert.equal(isValidCedula('12345'), false)
+  assert.equal(isValidCedula('17123456789'), false)
+  assert.equal(isValidCedula('abcdefghij'), false)
 })
 
 test('deteccion de plan pareja por nombre oficial', () => {

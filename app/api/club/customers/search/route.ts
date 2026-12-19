@@ -27,6 +27,7 @@ export async function GET(req: Request) {
       baseWhere.OR = [
         { name: { contains: q } },
         { phone: { contains: q } },
+        { cedula: { contains: q.replace(/\D/g, '') || q } },
       ]
     }
 
@@ -44,6 +45,7 @@ export async function GET(req: Request) {
         id: c.id,
         name: c.name,
         phone: c.phone,
+        cedula: c.cedula || null,
         membershipActive: c.membershipActive,
         balance: c.wallets[0] ? Number(c.wallets[0].balance) : 0,
         createdAt: c.createdAt,
