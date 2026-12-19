@@ -104,7 +104,7 @@ export async function transcribeAudioWithGemini(
   if (!input.base64 || input.base64.length > MAX_AUDIO_BASE64_CHARS) {
     return { ok: false, error: 'Audio vacío o demasiado grande para transcribir' }
   }
-  const model = (env.GEMINI_TRANSCRIBE_MODEL || 'gemini-2.5-flash').trim()
+  const model = (env.GEMINI_TRANSCRIBE_MODEL || 'gemini-3.5-flash-lite').trim()
   const mimeType = normalizeMimeType(input.mimeType)
   try {
     const response = await fetchImpl(

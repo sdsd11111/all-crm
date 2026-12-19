@@ -15,10 +15,10 @@ No contiene credenciales. Alcance: **ALLCRM y chatbot**. Los cambios de
   privacidad por tools (`derivar_privacidad`), humano (`derivar_humano`), `/reset`
   determinista, guardrails y coordinación Club.
 - Audio: código listo en `03c31f5` (marca técnica en lote → descarga de Evolution →
-  transcripción Gemini → borrado temporal → turno normal), pero:
-  - `audioEnabled=0` en demo hasta validar proveedor;
-  - key Gemini devolvió 403 por falta de facturación; key Groq 403;
-  - pendiente key válida (Gemini con billing, Groq/Whisper u OpenAI) y prueba con nota de voz real.
+  transcripción Gemini → borrado temporal → turno normal). Estado 2026-12-19:
+  - clave Gemini validada localmente (texto y audio corto OK);
+  - default `GEMINI_TRANSCRIBE_MODEL=gemini-3.5-flash-lite` (`gemini-2.5-flash` da 404 con claves nuevas);
+  - `audioEnabled=0` en demo; pendiente deploy, activar flag solo para `fitzone-demo` y prueba con nota de voz real.
 - Pendientes de contenido para el bot (no bloquean código): horarios de clases y
   disponibilidad de disciplinas por sede (documentados en `TITANUS_KNOWLEDGE_BASE.md`
   para preguntar en reunión); pagos/políticas → derivar a humano.

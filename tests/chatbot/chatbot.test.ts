@@ -1044,7 +1044,7 @@ test('audio: marcador técnico sin audio y transcripción Gemini', async () => {
     { GEMINI_API_KEY: 'test-gemini-key' }
   )
   assert.deepEqual(result, { ok: true, text: 'Hola desde una nota de voz' })
-  assert.match(requestUrl, /generativelanguage\.googleapis\.com\/v1beta\/models\/gemini-2\.5-flash:generateContent$/)
+  assert.match(requestUrl, /generativelanguage\.googleapis\.com\/v1beta\/models\/gemini-3\.5-flash-lite:generateContent$/)
   assert.equal(headersSeen['x-goog-api-key'], 'test-gemini-key')
   const contents = requestBody.contents as Array<{ parts: Array<{ inline_data?: { mime_type: string; data: string } }> }>
   assert.deepEqual(contents[0].parts[0].inline_data, { mime_type: 'audio/ogg', data: 'QUJD' })

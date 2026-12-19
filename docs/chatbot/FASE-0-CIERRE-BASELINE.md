@@ -50,8 +50,9 @@ Ninguna de estas decisiones se implementa en código sin definición/aprobación
       Migrar la cuenta actual de `titanus-gym` a Admin sin romper acceso.
 - [ ] **Horarios de clases y disciplinas por sede:** datos oficiales para cargar en
       `ChatbotSettings.generalInfo` (hoy no publicados; no inventar).
-- [ ] **Audio (Fase 1):** conseguir clave válida con facturación activa (Gemini/OpenAI/Groq)
-      o aprobar STT alternativo; mantener `audioEnabled=0` hasta probar nota de voz real.
+- [x] **Audio (Fase 1):** clave Gemini validada localmente el 2026-12-19 (texto y audio);
+      modelo por defecto `gemini-3.5-flash-lite`. Pendiente deploy, activar `audioEnabled=1`
+      solo en demo y probar con nota de voz real.
 - [ ] **Métodos de pago/enlaces autorizados y políticas comerciales:** necesarios para
       que el bot pueda informar sin derivar a humano.
 - [ ] **Promociones oficiales con modelo propio:** definir fuente/reglas antes de exponer
@@ -62,7 +63,7 @@ Ninguna de estas decisiones se implementa en código sin definición/aprobación
 - IA con tools + información general + audio (flag apagado en demo) + `/reset` determinista
   + privacidad por tool + guardrails. Sin determinismo de intención en lenguaje natural.
 - Texto: activo en demo (tras deploy de commits pendientes).
-- Audio: código listo; bloqueado por facturación del proveedor y `audioEnabled=0`.
+- Audio: código listo; clave Gemini validada localmente; `audioEnabled=0` en demo hasta deploy y prueba real.
 - Fase 2/3/4: no iniciadas; requieren autorización/decisiones de la sección 3.
 - Documentación del `README` del chatbot corregida para reflejar el estado real.
 
