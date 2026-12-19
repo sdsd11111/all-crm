@@ -310,6 +310,9 @@ export default function AuditPage() {
               </option>
             ))}
           </select>
+          <p className="mt-1 text-[10px] text-zinc-500">
+            Acciones operativas de usuarios
+          </p>
         </div>
         <div className="flex-1 min-w-[160px]">
           <label className="block text-[10px] font-bold text-zinc-400 uppercase tracking-wider mb-1">

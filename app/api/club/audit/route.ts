@@ -3,26 +3,14 @@ import { prisma } from '@/lib/prisma'
 import { getTenantFromRequest } from '@/lib/getTenant'
 import { canAccessAuditLog } from '@/lib/permissions'
 
-const KNOWN_AUDIT_ACTIONS = [
+// Acciones que puede realizar un usuario operativo (para el filtro de Acción).
+const OPERATIONAL_AUDIT_ACTIONS = [
   'AUTH_LOGIN',
   'PAYMENT_APPROVE',
   'PAYMENT_REJECT',
   'WALLET_REDEEM',
   'FRIEND_PASS_REDEEM',
   'BRANCH_SWITCH',
-  'BRANCH_CREATE',
-  'PLAN_CREATE',
-  'PLAN_UPDATE',
-  'PLAN_DELETE',
-  'CONFIG_UPDATE',
-  'STAFF_CREATE',
-  'STAFF_UPDATE',
-  'STAFF_DEACTIVATE',
-  'COACH_CREATE',
-  'COACH_UPDATE',
-  'COACH_DELETE',
-  'WEBHOOK_SETUP',
-  'WHATSAPP_LOGOUT',
 ]
 
 // GET /api/club/audit: auditoría administrativa del gimnasio (solo Admin)
@@ -62,7 +50,7 @@ export async function GET(req: Request) {
     }
     if (Object.keys(createdAtFilter).length > 0) where.createdAt = createdAtFilter
 
-    const [logs, staffUsers, branches, actionRows] = await Promise.all([
+    const [logs, staffUsers, branches] = await Promise.all([
       prisma.auditLog.findMany({
         where,
         orderBy: { createdAt: 'desc' },
@@ -76,11 +64,6 @@ export async function GET(req: Request) {
       prisma.branch.findMany({
         where: { tenantId },
         select: { id: true, name: true },
-      }),
-      prisma.auditLog.findMany({
-        where: { tenantId },
-        distinct: ['action'],
-        select: { action: true },
       }),
     ])
 
@@ -109,9 +92,7 @@ export async function GET(req: Request) {
           username: staff.username,
         })),
       ],
-      actions: Array.from(
-        new Set([...KNOWN_AUDIT_ACTIONS, ...actionRows.map((row) => row.action)])
-      ),
+      actions: OPERATIONAL_AUDIT_ACTIONS,
       branches: branches.map((branch) => ({ id: branch.id, name: branch.name })),
     })
   } catch (error: any) {
