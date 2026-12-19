@@ -201,6 +201,11 @@ Aceptación: documento de decisión + pruebas de privacidad antes de tocar produ
 4. **Privacidad M3–M5 en Landing (frente separado):** avisos versionados, autorizaciones
    P01–P30, solicitudes/retiros/evidencias, base privada separada, roles de privacidad.
    ALLCRM solo debe seguir sin acceder a expedientes y derivando correctamente.
+   **Estado 2026-12-19 (MVP local, sin deploy):** aviso de privacidad por WhatsApp con enlace
+   personalizado `/privacidad?t=<token>` enviado una sola vez a `Customer` existentes
+   (`ChatbotPrivacyNotice` en ALLCRM; constancia en `privacy_notice_responses` de la landing).
+   Pendiente: aplicar SQL, activar `CHATBOT_PRIVACY_PORTAL_URL`, deploy y M3–M5 completo
+   (formulario de primer ingreso/footer, usos por persona, retiros y evidencias).
 
 ## 4. Orden recomendado
 

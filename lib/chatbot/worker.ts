@@ -17,6 +17,7 @@ import {
   type GeminiTranscriptionResult,
 } from './audio'
 import { sendTextViaEvolution, type EvolutionSendResult } from './evolution-send'
+import { sendPrivacyNoticeOnce } from './privacy-notice'
 
 const RESET_REPLY = 'Listo, reiniciamos la conversación. ¿En qué puedo ayudarte?'
 
@@ -184,6 +185,23 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
   }
   const message = resolvedParts.join('\n').trim().slice(0, CHATBOT_POLICY.maxIncomingTextLength * 4)
   if (!message && !audioFailed) return drop('cancelled_empty_message')
+
+  // Aviso de privacidad: solo a clientes existentes y una sola vez por cliente.
+  if (customer) {
+    try {
+      await sendPrivacyNoticeOnce({
+        tenantId: batch.tenantId,
+        instanceName: batch.instanceName,
+        conversationKey: batch.conversationKey,
+        remoteJid: batch.remoteJid,
+        phone,
+        customerId: customer.id,
+        send: options.send,
+      })
+    } catch (error) {
+      console.error('No se pudo enviar aviso de privacidad del chatbot:', (error as Error).message)
+    }
+  }
 
   const history = Array.isArray(conversation.history) ? (conversation.history as unknown as AiTurn[]) : []
   const resetRequested = isResetCommand(message)

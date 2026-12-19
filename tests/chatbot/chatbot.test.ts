@@ -38,6 +38,12 @@ import {
   isAudioMarker,
   transcribeAudioWithGemini,
 } from '../../lib/chatbot/audio'
+import {
+  buildPrivacyNoticeMessage,
+  buildPrivacyNoticeUrl,
+  hashPrivacyToken,
+  resolvePrivacyPortalUrl,
+} from '../../lib/chatbot/privacy-notice'
 
 const branches = [
   {
@@ -1048,6 +1054,30 @@ test('audio: marcador técnico sin audio y transcripción Gemini', async () => {
   assert.equal(headersSeen['x-goog-api-key'], 'test-gemini-key')
   const contents = requestBody.contents as Array<{ parts: Array<{ inline_data?: { mime_type: string; data: string } }> }>
   assert.deepEqual(contents[0].parts[0].inline_data, { mime_type: 'audio/ogg', data: 'QUJD' })
+})
+
+test('aviso de privacidad: enlace personalizado, hash y mensaje', () => {
+  const token = 'abcDEF1234567890_-xyzABCDEFGHIJKLMNOPQRSTUV'
+  const hash = hashPrivacyToken(token)
+  assert.equal(hash.length, 64)
+  assert.equal(hash, hashPrivacyToken(token))
+  assert.notEqual(hash, hashPrivacyToken(token + 'x'))
+
+  assert.equal(resolvePrivacyPortalUrl({}), null)
+  assert.equal(resolvePrivacyPortalUrl({ CHATBOT_PRIVACY_PORTAL_URL: 'http://example.com/privacidad' }), null)
+  assert.equal(resolvePrivacyPortalUrl({ CHATBOT_PRIVACY_PORTAL_URL: 'https://user:pass@example.com/privacidad' }), null)
+  assert.equal(
+    resolvePrivacyPortalUrl({ CHATBOT_PRIVACY_PORTAL_URL: 'http://localhost:3001/privacidad' }),
+    'http://localhost:3001/privacidad'
+  )
+  const base = resolvePrivacyPortalUrl({ CHATBOT_PRIVACY_PORTAL_URL: 'https://titanusfitness.com/privacidad' })
+  assert.equal(base, 'https://titanusfitness.com/privacidad')
+
+  const url = buildPrivacyNoticeUrl(base!, token)
+  assert.equal(url, `https://titanusfitness.com/privacidad?t=${token}`)
+  const message = buildPrivacyNoticeMessage(url)
+  assert.match(message, /aviso de privacidad/i)
+  assert.ok(message.includes(url))
 })
 
 test('credencial de chatbot: hash, prefijo y lectura Bearer', () => {

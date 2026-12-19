@@ -97,3 +97,16 @@ model ChatbotOutbox {
 
   @@index([status, createdAt])
 }
+
+// Marca técnica de aviso de privacidad enviado una sola vez por cliente.
+// No guarda nombre, teléfono ni token en claro.
+model ChatbotPrivacyNotice {
+  id         String   @id @default(uuid())
+  tenantId   String   @db.VarChar(191)
+  customerId String   @db.VarChar(191)
+  tokenHash  String   @unique @db.VarChar(64)
+  sentAt     DateTime @default(now())
+
+  @@unique([tenantId, customerId])
+  @@index([tenantId])
+}
