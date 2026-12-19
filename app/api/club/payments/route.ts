@@ -85,7 +85,12 @@ export async function POST(req: Request) {
         action: 'PAYMENT_REJECT',
         entityType: 'Payment',
         entityId: payment.id,
-        metadata: { type: payment.type },
+        metadata: {
+          type: payment.type,
+          customerName: payment.customer.name,
+          planName: payment.description,
+          amount: Number(payment.amount),
+        },
       })
       await sendWhatsAppMessage(
         payment.customer.phone,
@@ -413,11 +418,18 @@ export async function POST(req: Request) {
       entityId: payment.id,
       metadata: {
         type: payment.type,
+        customerId: payment.customerId,
+        customerName: payment.customer.name,
+        planName: payment.description,
         amount,
         cashbackAmt,
+        cashbackPayerAmt: result.actualPayerCashback,
+        cashbackReferrerAmt: result.referrerBonusAmt,
         hasReferrer: Boolean(referrerCustomer),
+        referrerName: referrerCustomer?.name ?? null,
         isCouplePlan: isCouplePayment,
         partnerCustomerId: partnerCustomer?.id ?? null,
+        partnerName: partnerCustomer?.name ?? null,
       },
     })
 

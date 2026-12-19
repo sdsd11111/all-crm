@@ -117,6 +117,19 @@ export async function POST(req: Request) {
       logoUrl,
     } = body
 
+    const before = await prisma.tenant.findUnique({
+      where: { id: tenantId },
+      select: {
+        referralCommPct: true,
+        storeReferralCommPct: true,
+        googleReviewUrl: true,
+        whatsappPhone: true,
+        primaryColor: true,
+        secondaryColor: true,
+        logoUrl: true,
+      },
+    })
+
     const updated = await prisma.tenant.update({
       where: { id: tenantId },
       data: {
@@ -134,6 +147,29 @@ export async function POST(req: Request) {
       (key) => !['password', 'token', 'secret'].includes(key)
     )
 
+    const changes: Record<string, { from: unknown; to: unknown }> = {}
+    const numericKeys = ['referralCommPct', 'storeReferralCommPct']
+    for (const key of [
+      'referralCommPct',
+      'storeReferralCommPct',
+      'googleReviewUrl',
+      'whatsappPhone',
+      'primaryColor',
+      'secondaryColor',
+      'logoUrl',
+    ] as const) {
+      if (body[key] === undefined) continue
+      const nextValue = numericKeys.includes(key) ? Number(body[key]) : body[key]
+      const previousValue = before
+        ? numericKeys.includes(key)
+          ? Number((before as any)[key])
+          : (before as any)[key]
+        : null
+      if (String(previousValue ?? '') !== String(nextValue ?? '')) {
+        changes[key] = { from: previousValue ?? null, to: nextValue ?? null }
+      }
+    }
+
     await recordAudit({
       tenantId,
       actor: { type: 'OWNER', id: staffId ?? null, role },
@@ -141,7 +177,7 @@ export async function POST(req: Request) {
       action: 'CONFIG_UPDATE',
       entityType: 'Tenant',
       entityId: tenantId,
-      metadata: { fields: changedFields },
+      metadata: { fields: changedFields, changes },
     })
 
     return NextResponse.json({ success: true, tenant: publicTenantConfig(updated) })

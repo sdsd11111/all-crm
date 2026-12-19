@@ -57,8 +57,137 @@ const ROLE_LABELS: Record<string, string> = {
   SYSTEM: 'Sistema',
 }
 
-function actionLabel(action: string): string {
+function actionLabel(action: string, metadata?: Record<string, unknown> | null): string {
+  const meta = metadata || {}
+  if (action === 'PAYMENT_APPROVE') {
+    if (meta.type === 'MEMBERSHIP') return 'Aprobó membresía'
+    if (meta.type === 'RETAIL') return 'Aprobó compra en barra'
+  }
+  if (action === 'PAYMENT_REJECT') {
+    if (meta.type === 'MEMBERSHIP') return 'Rechazó membresía'
+    if (meta.type === 'RETAIL') return 'Rechazó compra en barra'
+  }
   return ACTION_LABELS[action] || action
+}
+
+function money(value: unknown): string {
+  const n = Number(value)
+  return Number.isFinite(n) ? `$${n.toFixed(2)}` : '—'
+}
+
+function detailLines(log: AuditEntry): string[] {
+  const m = (log.metadata || {}) as Record<string, any>
+  const lines: string[] = []
+
+  switch (log.action) {
+    case 'PAYMENT_APPROVE': {
+      if (m.customerName) lines.push(`Socio: ${m.customerName}`)
+      if (m.planName) lines.push(`Plan: ${m.planName}`)
+      if (m.amount !== undefined) lines.push(`Monto: ${money(m.amount)}`)
+      const payerCashback = Number(m.cashbackPayerAmt ?? m.cashbackAmt ?? 0)
+      const referrerCashback = Number(m.cashbackReferrerAmt ?? 0)
+      if (referrerCashback > 0) {
+        lines.push(`Cashback a referido: ${money(referrerCashback)}${m.referrerName ? ` (${m.referrerName})` : ''}`)
+      } else if (payerCashback > 0) {
+        lines.push(`Cashback a pagador: ${money(payerCashback)}`)
+      } else {
+        lines.push('Cashback: $0.00')
+      }
+      if (m.isCouplePlan) lines.push(`Plan pareja con: ${m.partnerName || '—'}`)
+      break
+    }
+    case 'PAYMENT_REJECT': {
+      if (m.customerName) lines.push(`Socio: ${m.customerName}`)
+      if (m.planName) lines.push(`Plan: ${m.planName}`)
+      if (m.amount !== undefined) lines.push(`Monto: ${money(m.amount)}`)
+      break
+    }
+    case 'WALLET_REDEEM': {
+      if (m.customerName) lines.push(`Socio: ${m.customerName}`)
+      if (m.amount !== undefined) lines.push(`Canje: ${money(m.amount)}`)
+      if (m.description) lines.push(`Concepto: ${m.description}`)
+      if (m.newBalance !== undefined) lines.push(`Saldo restante: ${money(m.newBalance)}`)
+      break
+    }
+    case 'FRIEND_PASS_REDEEM': {
+      if (m.friendName) lines.push(`Amigo: ${m.friendName}`)
+      if (m.codigoPase) lines.push(`Pase: ${m.codigoPase}`)
+      if (m.sponsorName) lines.push(`Socio que invita: ${m.sponsorName}`)
+      if (m.leadSaved) lines.push('Registrado como lead en clientes')
+      break
+    }
+    case 'PLAN_CREATE':
+    case 'PLAN_UPDATE':
+    case 'PLAN_DELETE': {
+      if (m.name) lines.push(`Plan: ${m.name}`)
+      if (m.price !== undefined) lines.push(`Precio: ${money(m.price)}`)
+      if (m.durationDays !== undefined) lines.push(`Duración: ${m.durationDays} días`)
+      if (m.cashbackAmount !== undefined) lines.push(`Cashback asignado: ${money(m.cashbackAmount)}`)
+      if (m.previous?.price !== undefined && String(m.previous.price) !== String(m.price)) {
+        lines.push(`Precio anterior: ${money(m.previous.price)}`)
+      }
+      if (
+        m.previous?.cashbackAmount !== undefined &&
+        String(m.previous.cashbackAmount) !== String(m.cashbackAmount)
+      ) {
+        lines.push(`Cashback anterior: ${money(m.previous.cashbackAmount)}`)
+      }
+      break
+    }
+    case 'CONFIG_UPDATE': {
+      const labels: Record<string, string> = {
+        referralCommPct: 'Cashback mensualidad (%)',
+        storeReferralCommPct: 'Cashback tienda (%)',
+        googleReviewUrl: 'URL reseñas Google',
+        whatsappPhone: 'WhatsApp',
+        primaryColor: 'Color primario',
+        secondaryColor: 'Color secundario',
+        logoUrl: 'Logo',
+      }
+      const changes = m.changes && typeof m.changes === 'object' ? m.changes : {}
+      const entries = Object.entries(changes)
+      if (entries.length > 0) {
+        for (const [key, value] of entries) {
+          const change = value as { from?: unknown; to?: unknown }
+          lines.push(`${labels[key] || key}: ${change.from ?? '—'} → ${change.to ?? '—'}`)
+        }
+      } else if (Array.isArray(m.fields) && m.fields.length > 0) {
+        lines.push(`Campos: ${m.fields.map((k: string) => labels[k] || k).join(', ')}`)
+      }
+      break
+    }
+    case 'STAFF_CREATE':
+    case 'STAFF_UPDATE':
+    case 'STAFF_DEACTIVATE': {
+      if (m.name) lines.push(`Usuario: ${m.name}`)
+      if (Array.isArray(m.branchIds) && m.branchIds.length > 0) {
+        lines.push(`Sedes asignadas: ${m.branchIds.length}`)
+      }
+      if (Array.isArray(m.modules) && m.modules.length > 0) {
+        lines.push(`Módulos: ${m.modules.join(', ')}`)
+      }
+      if (m.passwordChanged) lines.push('Cambió contraseña')
+      break
+    }
+    case 'BRANCH_CREATE':
+      if (m.name) lines.push(`Sede: ${m.name}${m.code ? ` (${m.code})` : ''}`)
+      break
+    case 'BRANCH_SWITCH':
+      if (m.branchName) lines.push(`Cambió a sede: ${m.branchName}`)
+      break
+    case 'AUTH_LOGIN':
+      lines.push(`Ingreso como ${ROLE_LABELS[log.actorRole] || log.actorRole}`)
+      break
+    default: {
+      for (const [key, value] of Object.entries(m)) {
+        if (value === null || value === undefined || value === '') continue
+        if (typeof value === 'object') continue
+        lines.push(`${key}: ${String(value)}`)
+      }
+    }
+  }
+
+  return lines
 }
 
 export default function AuditPage() {
@@ -269,7 +398,7 @@ export default function AuditPage() {
                     </div>
                   </td>
                   <td className="px-4 py-3">
-                    <div className="text-white font-bold">{actionLabel(log.action)}</div>
+                    <div className="text-white font-bold">{actionLabel(log.action, log.metadata)}</div>
                     <div className="text-[10px] font-mono text-zinc-500">{log.action}</div>
                   </td>
                   <td className="px-4 py-3 text-zinc-400">
@@ -296,8 +425,28 @@ export default function AuditPage() {
                       {log.result}
                     </span>
                   </td>
-                  <td className="px-4 py-3 text-zinc-500 max-w-[240px] truncate">
-                    {log.metadata ? JSON.stringify(log.metadata) : '—'}
+                  <td className="px-4 py-3 text-zinc-300 max-w-[360px]">
+                    {detailLines(log).length > 0 ? (
+                      <ul className="space-y-0.5">
+                        {detailLines(log).map((line, index) => (
+                          <li key={index} className="text-[11px] leading-snug">
+                            {line}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <span className="text-zinc-600">—</span>
+                    )}
+                    {log.metadata && (
+                      <details className="mt-1">
+                        <summary className="text-[10px] text-zinc-600 cursor-pointer">
+                          Ver datos
+                        </summary>
+                        <pre className="mt-1 text-[10px] text-zinc-500 whitespace-pre-wrap break-all">
+                          {JSON.stringify(log.metadata, null, 2)}
+                        </pre>
+                      </details>
+                    )}
                   </td>
                 </tr>
               ))}

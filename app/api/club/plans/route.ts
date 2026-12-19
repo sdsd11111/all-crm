@@ -112,7 +112,14 @@ export async function POST(req: Request) {
       action: 'PLAN_CREATE',
       entityType: 'MembershipPlan',
       entityId: plan.id,
-      metadata: { name: plan.name, branchId: finalBranchId },
+      metadata: {
+        name: plan.name,
+        branchId: finalBranchId,
+        price: Number(plan.price),
+        durationDays: plan.durationDays,
+        cashbackAmount: Number(plan.cashbackAmount),
+        isActive: plan.isActive,
+      },
     })
 
     return NextResponse.json({ success: true, plan })
@@ -175,7 +182,21 @@ export async function PUT(req: Request) {
       action: 'PLAN_UPDATE',
       entityType: 'MembershipPlan',
       entityId: updated.id,
-      metadata: { name: updated.name, branchId: updated.branchId },
+      metadata: {
+        name: updated.name,
+        branchId: updated.branchId,
+        price: Number(updated.price),
+        durationDays: updated.durationDays,
+        cashbackAmount: Number(updated.cashbackAmount),
+        isActive: updated.isActive,
+        previous: {
+          name: existing.name,
+          price: Number(existing.price),
+          durationDays: existing.durationDays,
+          cashbackAmount: Number(existing.cashbackAmount),
+          isActive: existing.isActive,
+        },
+      },
     })
 
     return NextResponse.json({ success: true, plan: updated })
@@ -221,7 +242,13 @@ export async function DELETE(req: Request) {
       action: 'PLAN_DELETE',
       entityType: 'MembershipPlan',
       entityId: existing.id,
-      metadata: { name: existing.name },
+      metadata: {
+        name: existing.name,
+        branchId: existing.branchId,
+        price: Number(existing.price),
+        durationDays: existing.durationDays,
+        cashbackAmount: Number(existing.cashbackAmount),
+      },
     })
 
     return NextResponse.json({ success: true, message: 'Plan eliminado' })

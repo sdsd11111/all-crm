@@ -88,7 +88,13 @@ export async function POST(req: Request) {
       action: 'WALLET_REDEEM',
       entityType: 'Wallet',
       entityId: wallet.id,
-      metadata: { customerId: customer.id, amount: Number(amountToRedeem) },
+      metadata: {
+        customerId: customer.id,
+        customerName: customer.name,
+        amount: Number(amountToRedeem),
+        description: description || 'Canje de saldo en mostrador',
+        newBalance,
+      },
     })
 
     return NextResponse.json({ success: true, newBalance })

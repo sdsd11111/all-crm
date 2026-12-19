@@ -227,7 +227,14 @@ export async function POST(req: Request) {
       action: 'FRIEND_PASS_REDEEM',
       entityType: 'FriendPass',
       entityId: pass.id,
-      metadata: { sponsorId: pass.sponsorId, leadCustomerId: leadCustomer?.id ?? null },
+      metadata: {
+        sponsorId: pass.sponsorId,
+        sponsorName: pass.sponsor.name,
+        codigoPase: pass.code,
+        friendName,
+        leadCustomerId: leadCustomer?.id ?? null,
+        leadSaved: Boolean(leadCustomer),
+      },
     })
 
     return NextResponse.json({
