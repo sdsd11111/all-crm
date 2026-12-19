@@ -3,6 +3,28 @@ import { prisma } from '@/lib/prisma'
 import { getTenantFromRequest } from '@/lib/getTenant'
 import { canAccessAuditLog } from '@/lib/permissions'
 
+const KNOWN_AUDIT_ACTIONS = [
+  'AUTH_LOGIN',
+  'PAYMENT_APPROVE',
+  'PAYMENT_REJECT',
+  'WALLET_REDEEM',
+  'FRIEND_PASS_REDEEM',
+  'BRANCH_SWITCH',
+  'BRANCH_CREATE',
+  'PLAN_CREATE',
+  'PLAN_UPDATE',
+  'PLAN_DELETE',
+  'CONFIG_UPDATE',
+  'STAFF_CREATE',
+  'STAFF_UPDATE',
+  'STAFF_DEACTIVATE',
+  'COACH_CREATE',
+  'COACH_UPDATE',
+  'COACH_DELETE',
+  'WEBHOOK_SETUP',
+  'WHATSAPP_LOGOUT',
+]
+
 // GET /api/club/audit: auditoría administrativa del gimnasio (solo Admin)
 export async function GET(req: Request) {
   try {
@@ -87,7 +109,9 @@ export async function GET(req: Request) {
           username: staff.username,
         })),
       ],
-      actions: actionRows.map((row) => row.action).sort(),
+      actions: Array.from(
+        new Set([...KNOWN_AUDIT_ACTIONS, ...actionRows.map((row) => row.action)])
+      ),
       branches: branches.map((branch) => ({ id: branch.id, name: branch.name })),
     })
   } catch (error: any) {
