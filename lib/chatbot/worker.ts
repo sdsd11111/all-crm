@@ -11,6 +11,7 @@ import { isResetCommand } from './classifier'
 import { validateBotReply } from './guardrails'
 import { hasActiveClubStateReadOnly, lookupCustomerReadOnly } from './club-bridge'
 import { buildActivePromotionsAnnouncement, type BotToolContext } from './tools'
+import { notifyHumanHandoff } from './human-notify'
 import {
   decodeAudioMarker,
   isAudioMarker,
@@ -186,7 +187,10 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
   let settings = DEFAULT_CHATBOT_SETTINGS
   let generalInfo = null
   if (settingsRow) {
-    const parsed = validateChatbotSettings({ branches: settingsRow.branches })
+    const parsed = validateChatbotSettings({
+      branches: settingsRow.branches,
+      humanNotifyPhones: settingsRow.humanNotifyPhones ?? undefined,
+    })
     if (!parsed.ok) return drop('cancelled_invalid_settings')
     settings = parsed.value
     if (settingsRow.generalInfo) {
@@ -488,6 +492,32 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
   const handoffMode =
     !resetApplied && result.handoff ? result.controlMode ?? 'HUMAN' : null
   const privacyLocked = handoffMode === 'PRIVACY_HOLD' || handoffMode === 'PRIVACY_PENDING'
+
+  // Aviso a los números internos configurados cuando la conversación pasa a atención humana/privacidad.
+  if (handoffMode === 'HUMAN' || handoffMode === 'PRIVACY_HOLD') {
+    const notifyPhones = settings.humanNotifyPhones ?? []
+    if (notifyPhones.length > 0) {
+      try {
+        await notifyHumanHandoff({
+          tenantId: batch.tenantId,
+          instanceName: batch.instanceName,
+          conversationKey: batch.conversationKey,
+          customerName: customer?.name ?? null,
+          customerPhone: phone,
+          tenantName: tenant.name,
+          mode: handoffMode,
+          lastMessage: message || null,
+          phones: notifyPhones,
+          idempotencySeed: `chatbot-human-notify:${batch.id}`,
+          send: options.send,
+          env: process.env,
+        })
+      } catch (notifyError) {
+        console.error('No se pudo enviar aviso de derivación a humano:', (notifyError as Error).message)
+      }
+    }
+  }
+
   const nextHistory = resetApplied || privacyLocked
     ? []
     : [

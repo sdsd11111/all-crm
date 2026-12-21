@@ -12,11 +12,12 @@ datasource db {
 }
 
 model ChatbotSettings {
-  id          String   @id @default(uuid())
-  tenantId    String   @unique
-  branches    Json
-  generalInfo Json?
-  version     Int      @default(1)
+  id                String   @id @default(uuid())
+  tenantId          String   @unique
+  branches          Json
+  generalInfo       Json?
+  humanNotifyPhones Json?
+  version           Int      @default(1)
   updatedBy   String?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt

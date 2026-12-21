@@ -146,7 +146,8 @@ export const BOT_TOOL_DEFINITIONS: BotToolDefinition[] = [
     type: 'function',
     function: {
       name: 'derivar_privacidad',
-      description: 'Deriva una solicitud de privacidad, retiro, oposición o baja a recepción sin IA ni memoria comercial.',
+      description:
+        'Deriva a recepción una solicitud de privacidad, retiro de fotos, oposición o baja de mensajes publicitarios, sin IA ni memoria comercial. Para que un cliente que ya aceptó elimine/borre sus datos usa solicitar_baja_privacidad.',
       parameters: { type: 'object', properties: {}, additionalProperties: false },
     },
   },
@@ -163,7 +164,7 @@ export const BOT_TOOL_DEFINITIONS: BotToolDefinition[] = [
     function: {
       name: 'solicitar_baja_privacidad',
       description:
-        'Inicia la solicitud de baja o eliminación de datos del cliente actual. El servidor pedirá confirmación antes de borrar. Solo aplica a clientes que ya aceptaron el aviso de privacidad.',
+        'Inicia la baja o eliminación de datos del cliente actual cuando dice "ya no quiero que usen mis datos", "borren todo", "eliminen mis datos" o similar. El servidor pedirá confirmación antes de borrar. Solo aplica a clientes que ya aceptaron el aviso de privacidad.',
       parameters: { type: 'object', properties: {}, additionalProperties: false },
     },
   },

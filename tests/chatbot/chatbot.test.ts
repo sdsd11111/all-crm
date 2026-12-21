@@ -49,6 +49,7 @@ import {
 import { eraseLandingPrivacyResponses } from '../../lib/chatbot/privacy-erasure'
 import { generateConversationSummary, parseConversationSummary } from '../../lib/chatbot/summary'
 import { purgeExpiredConversations } from '../../lib/chatbot/purge'
+import { buildHumanHandoffNotification } from '../../lib/chatbot/human-notify'
 import {
   PRIVACY_DELETE_CONFIRM_PROMPT as NOTICE_DELETE_CONFIRM_PROMPT,
   buildPrivacyNoticeMessage,
@@ -117,6 +118,7 @@ const settings: ChatbotSettings = {
       promotions: [],
     },
   ],
+  humanNotifyPhones: [],
 }
 
 const baseCatalog = buildOfficialCatalog(plans, branches, 'USD')
@@ -268,6 +270,43 @@ test('configuración del bot: solo horarios por sede; rechaza cualquier otro cam
   assert.equal(updateWithPrice.ok, false)
 
   assert.deepEqual(DEFAULT_CHATBOT_SETTINGS.branches, [])
+
+  // Números de aviso a humanos: normaliza, deduplica y rechaza inválidos.
+  const notifyOk = validateChatbotSettings({
+    branches: settings.branches,
+    humanNotifyPhones: ['593963410409', '593 963 410 409', '+593 99 999 9999'],
+  })
+  assert.equal(notifyOk.ok, true)
+  if (notifyOk.ok) {
+    assert.deepEqual(notifyOk.value.humanNotifyPhones, ['593963410409', '593999999999'])
+  }
+  const notifyBad = validateChatbotSettings({
+    branches: settings.branches,
+    humanNotifyPhones: ['abc'],
+  })
+  assert.equal(notifyBad.ok, false)
+})
+
+test('aviso a humanos: mensaje de notificación para números internos', () => {
+  const human = buildHumanHandoffNotification({
+    tenantName: 'Titanus Gym',
+    mode: 'HUMAN',
+    customerName: 'Yair',
+    customerPhone: '593967491847',
+    lastMessage: 'Quiero hablar con una persona',
+  })
+  assert.match(human, /Atención humana solicitada/)
+  assert.match(human, /\+593967491847/)
+  assert.match(human, /Quiero hablar con una persona/)
+  const privacy = buildHumanHandoffNotification({
+    tenantName: 'Titanus Gym',
+    mode: 'PRIVACY_HOLD',
+    customerName: 'Yair',
+    customerPhone: '593967491847',
+    lastMessage: 'Retiren mi foto',
+  })
+  assert.match(privacy, /Solicitud de privacidad/)
+  assert.equal(privacy.includes('Retiren mi foto'), false)
 })
 
 test('simulador demo: usa planes oficiales y responde sin IA', () => {
@@ -313,7 +352,7 @@ test('simulador demo: usa planes oficiales y responde sin IA', () => {
   const demoCatalogs = buildOfficialCatalog(demoPlans, demoBranches, 'USD')
   const namedBranch = runDemoSimulator({
     message: '¿Cuánto cuesta el plan mensual en Centro Demo?',
-    settings: { branches: [] },
+    settings: { branches: [], humanNotifyPhones: [] },
     catalog: demoCatalogs,
   })
   assert.equal(namedBranch.intent, 'plan')
@@ -516,6 +555,7 @@ test('promociones informativas: anuncio único al iniciar la conversación', () 
           }
         : branch
     ),
+    humanNotifyPhones: [],
   }
   const announcement = buildActivePromotionsAnnouncement({ ...toolContext, settings: activeSettings })
   assert.ok(announcement)
@@ -663,7 +703,7 @@ test('consultar_planes: precios oficiales por sede y aislamiento multiempresa', 
     tenantId: 'tenant-otro',
     now: toolContext.now,
     catalog: otherCatalog,
-    settings: { branches: [] },
+    settings: { branches: [], humanNotifyPhones: [] },
     customer: null,
   }
   // Aunque el modelo intente inyectar otro tenantId, el ejecutor usa solo su contexto.
@@ -765,6 +805,7 @@ test('consultar_promociones: solo activas y vigentes en America/Guayaquil', () =
         ],
       },
     ],
+    humanNotifyPhones: [],
   }
   const duringContext: BotToolContext = {
     ...toolContext,

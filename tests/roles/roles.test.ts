@@ -108,6 +108,7 @@ test('rutas administrativas: Manager no accede a configuracion, usuarios, audito
   for (const path of [
     '/club/configuracion',
     '/club/promociones',
+    '/club/notificaciones',
     '/club/usuarios',
     '/club/auditoria',
     '/bot-dashboard',

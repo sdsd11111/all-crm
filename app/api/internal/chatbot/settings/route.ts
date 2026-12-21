@@ -12,8 +12,11 @@ import {
 
 export const dynamic = 'force-dynamic'
 
-function settingsFromRow(row: { version: number; branches: unknown }) {
-  const parsed = validateChatbotSettings({ branches: row.branches })
+function settingsFromRow(row: { version: number; branches: unknown; humanNotifyPhones?: unknown }) {
+  const parsed = validateChatbotSettings({
+    branches: row.branches,
+    humanNotifyPhones: row.humanNotifyPhones ?? undefined,
+  })
   if (!parsed.ok) {
     throw new ChatbotHttpError(500, 'La configuración almacenada del chatbot es inválida')
   }
@@ -65,13 +68,18 @@ export async function PUT(req: Request) {
       where: { tenantId: tenant.id, isActive: true },
       select: { id: true },
     })
-    const parsed = parseChatbotSettingsUpdate(body, branches.map((branch) => branch.id))
+    const db = getChatbotDb()
+    const existing = await db.chatbotSettings.findUnique({ where: { tenantId: tenant.id } })
+    const bodyRecord =
+      body && typeof body === 'object' && !Array.isArray(body) ? (body as Record<string, unknown>) : null
+    const bodyForParse =
+      bodyRecord && !('humanNotifyPhones' in bodyRecord) && existing?.humanNotifyPhones != null
+        ? { ...bodyRecord, humanNotifyPhones: existing.humanNotifyPhones }
+        : body
+    const parsed = parseChatbotSettingsUpdate(bodyForParse, branches.map((branch) => branch.id))
     if (!parsed.ok) {
       throw new ChatbotHttpError(400, 'Configuración inválida', parsed.errors)
     }
-
-    const db = getChatbotDb()
-    const existing = await db.chatbotSettings.findUnique({ where: { tenantId: tenant.id } })
     const beforeBranches = existing
       ? (() => {
           const parsedExisting = validateChatbotSettings({ branches: existing.branches })
@@ -106,6 +114,7 @@ export async function PUT(req: Request) {
           data: {
             tenantId: tenant.id,
             branches: parsed.value.settings.branches,
+            humanNotifyPhones: parsed.value.settings.humanNotifyPhones,
             version: 1,
             updatedBy: integration.id,
           },
@@ -128,6 +137,7 @@ export async function PUT(req: Request) {
       where: { tenantId: tenant.id, version: parsed.value.expectedVersion },
       data: {
         branches: parsed.value.settings.branches,
+        humanNotifyPhones: parsed.value.settings.humanNotifyPhones,
         version: { increment: 1 },
         updatedBy: integration.id,
       },

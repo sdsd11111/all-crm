@@ -96,6 +96,15 @@ docker ps --filter "name=all-crm-app" --filter "name=all-crm-chatbot-worker"
 & ssh -i $keyDst -o StrictHostKeyChecking=no $vpsHost ($dockerCmd -replace "`r", "")
 if ($LASTEXITCODE -ne 0) { throw "Fallo reconstruyendo o migrando el chatbot en el VPS." }
 
-Write-Host "`n[4/4] Verificación de variables y contenedores completada." -ForegroundColor Yellow
+# 4. Aplicar migraciones de la landing en su base de datos (si existe la carpeta hermana).
+$landingMigrate = Join-Path (Split-Path $PSScriptRoot -Parent) 'Landing page\scripts\apply-landing-sql.mjs'
+if (Test-Path $landingMigrate) {
+  Write-Host "`n[4/4] Aplicando migraciones SQL de la landing..." -ForegroundColor Yellow
+  & node $landingMigrate
+  if ($LASTEXITCODE -ne 0) { throw "Fallo aplicando landing_updates.sql en la base de la landing." }
+  Write-Host "`n[5/5] Verificación de variables, base de landing y contenedores completada." -ForegroundColor Yellow
+} else {
+  Write-Host "`n[4/4] Verificación de variables y contenedores completada (script de landing no encontrado)." -ForegroundColor Yellow
+}
 Write-Host "`nDespliegue completado con éxito en el puerto 3008." -ForegroundColor Green
 Write-Host "Puedes verificar en: http://178.238.238.158:3008" -ForegroundColor Green

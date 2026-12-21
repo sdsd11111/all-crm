@@ -30,6 +30,7 @@ function mergeWithActiveBranches(
   const existingByBranch = new Map(settings.branches.map((branch) => [branch.branchId, branch]))
   return {
     branches: branches.map((branch) => existingByBranch.get(branch.id) ?? defaultBranchSettings(branch.id)),
+    humanNotifyPhones: settings.humanNotifyPhones,
   }
 }
 
@@ -97,7 +98,15 @@ export async function PUT(req: Request) {
 
     const body = await req.json().catch(() => null)
     const branches = await loadActiveBranches(ctx.tenantId)
-    const parsed = parseChatbotSettingsUpdate(body, branches.map((branch) => branch.id))
+    const db = getChatbotDb()
+    const existing = await db.chatbotSettings.findUnique({ where: { tenantId: ctx.tenantId } })
+    const bodyRecord =
+      body && typeof body === 'object' && !Array.isArray(body) ? (body as Record<string, unknown>) : null
+    const bodyForParse =
+      bodyRecord && !('humanNotifyPhones' in bodyRecord) && existing?.humanNotifyPhones != null
+        ? { ...bodyRecord, humanNotifyPhones: existing.humanNotifyPhones }
+        : body
+    const parsed = parseChatbotSettingsUpdate(bodyForParse, branches.map((branch) => branch.id))
     if (!parsed.ok) {
       return NextResponse.json(
         { success: false, error: parsed.errors[0] || 'Configuración inválida', details: parsed.errors },
@@ -105,12 +114,12 @@ export async function PUT(req: Request) {
       )
     }
 
-    const db = getChatbotDb()
-    const existing = await db.chatbotSettings.findUnique({ where: { tenantId: ctx.tenantId } })
-
     let beforeSettings: ChatbotSettings = DEFAULT_CHATBOT_SETTINGS
     if (existing) {
-      const parsedExisting = validateChatbotSettings({ branches: existing.branches })
+      const parsedExisting = validateChatbotSettings({
+        branches: existing.branches,
+        humanNotifyPhones: existing.humanNotifyPhones ?? undefined,
+      })
       if (parsedExisting.ok) beforeSettings = parsedExisting.value
     }
 
@@ -131,6 +140,7 @@ export async function PUT(req: Request) {
           data: {
             tenantId: ctx.tenantId,
             branches: nextBranches,
+            humanNotifyPhones: parsed.value.settings.humanNotifyPhones,
             version: 1,
             updatedBy: ctx.staffId || ctx.role || 'ADMIN',
             updatedAt: now,
@@ -157,6 +167,7 @@ export async function PUT(req: Request) {
         where: { tenantId: ctx.tenantId, version: parsed.value.expectedVersion },
         data: {
           branches: nextBranches,
+          humanNotifyPhones: parsed.value.settings.humanNotifyPhones,
           version: { increment: 1 },
           updatedBy: ctx.staffId || ctx.role || 'ADMIN',
           updatedAt: now,

@@ -32,11 +32,36 @@ async function applyFiles(url: string, label: string, files: string[]) {
   }
 }
 
+async function verifyTables(url: string, label: string, tableColumns: Record<string, string[]>) {
+  if (!url) throw new Error(`Falta configurar ${label}`)
+  const connection = await mysql.createConnection(url)
+  try {
+    for (const [table, requiredColumns] of Object.entries(tableColumns)) {
+      const [rows] = await connection.query(`SHOW COLUMNS FROM \`${table}\``)
+      const existing = new Set((rows as Array<{ Field: string }>).map((row) => row.Field))
+      const missing = requiredColumns.filter((column) => !existing.has(column))
+      if (missing.length > 0) {
+        throw new Error(`${label}: la tabla ${table} no tiene las columnas requeridas: ${missing.join(', ')}`)
+      }
+    }
+    console.log(`[chatbot:migrate] esquema verificado en ${label}`)
+  } finally {
+    await connection.end()
+  }
+}
+
 async function main() {
   await applyFiles(process.env.DATABASE_URL || '', 'DATABASE_URL', [
     'prisma/sql/20261216_chatbot_integration.sql',
     'prisma/sql/20261218_roles_audit.sql',
   ])
+  await verifyTables(process.env.DATABASE_URL || '', 'DATABASE_URL', {
+    Customer: ['cedula', 'isLead', 'leadSource'],
+    Payment: ['partnerCustomerId'],
+    Staff: ['username', 'loginEnabled'],
+    AuditLog: ['id'],
+    StaffBranch: ['id'],
+  })
   await applyFiles(process.env.CHATBOT_DATABASE_URL || '', 'CHATBOT_DATABASE_URL', [
     'prisma/chatbot/migrations/0001_init/migration.sql',
     'prisma/chatbot/migrations/0002_queue_memory/migration.sql',
@@ -44,7 +69,13 @@ async function main() {
     'prisma/chatbot/migrations/0004_privacy_notice/migration.sql',
     'prisma/chatbot/migrations/0005_privacy_consent/migration.sql',
     'prisma/chatbot/migrations/0006_conversation_summary/migration.sql',
+    'prisma/chatbot/migrations/0007_human_notify_phones/migration.sql',
   ])
+  await verifyTables(process.env.CHATBOT_DATABASE_URL || '', 'CHATBOT_DATABASE_URL', {
+    ChatbotSettings: ['branches', 'humanNotifyPhones'],
+    ChatbotPrivacyNotice: ['status', 'pendingMessage'],
+    ChatbotConversation: ['summary', 'summaryUpdatedAt'],
+  })
   console.log('[chatbot:migrate] tablas del chatbot verificadas')
 }
 

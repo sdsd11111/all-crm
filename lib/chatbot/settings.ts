@@ -37,13 +37,15 @@ export type BranchSettings = {
  */
 export type ChatbotSettings = {
   branches: BranchSettings[]
+  /** Números WhatsApp internos que reciben aviso cuando una conversación pasa a humano. */
+  humanNotifyPhones: string[]
 }
 
 export type ValidationResult<T> =
   | { ok: true; value: T }
   | { ok: false; errors: string[] }
 
-export const DEFAULT_CHATBOT_SETTINGS: ChatbotSettings = { branches: [] }
+export const DEFAULT_CHATBOT_SETTINGS: ChatbotSettings = { branches: [], humanNotifyPhones: [] }
 
 const HOURS_PATTERN = /^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$/
 const DATE_PATTERN = /^20\d\d-\d\d-\d\d$/
@@ -191,6 +193,31 @@ function validateBranchSettings(
   return { branchId, hours, exceptions, promotions }
 }
 
+function validateHumanNotifyPhones(value: unknown, errors: string[]): string[] {
+  if (value === undefined || value === null) return []
+  if (!Array.isArray(value) || value.length > 20) {
+    errors.push('Números de aviso: máximo 20 números por empresa')
+    return []
+  }
+  const result: string[] = []
+  const seen = new Set<string>()
+  for (const item of value) {
+    if (typeof item !== 'string' && typeof item !== 'number') {
+      errors.push('Números de aviso: cada número debe ser texto')
+      continue
+    }
+    const digits = String(item).replace(/\D/g, '')
+    if (!/^\d{7,15}$/.test(digits)) {
+      errors.push(`Números de aviso: "${String(item).slice(0, 30)}" no es un número válido (7 a 15 dígitos)`)
+      continue
+    }
+    if (seen.has(digits)) continue
+    seen.add(digits)
+    result.push(digits)
+  }
+  return result
+}
+
 export function validateChatbotSettings(
   input: unknown,
   allowedBranchIds?: Iterable<string>
@@ -198,7 +225,7 @@ export function validateChatbotSettings(
   if (!isPlainObject(input)) return { ok: false, errors: ['Configuración inválida'] }
 
   const errors: string[] = []
-  if (!hasOnlyKeys(input, ['branches'])) {
+  if (!hasOnlyKeys(input, ['branches', 'humanNotifyPhones'])) {
     errors.push('La configuración contiene campos no permitidos. Precios oficiales, personalidad e instrucciones no se editan desde la landing.')
   }
 
@@ -213,9 +240,10 @@ export function validateChatbotSettings(
       branches.push(validateBranchSettings(branch, allowed, seenBranchIds, errors))
     }
   }
+  const humanNotifyPhones = validateHumanNotifyPhones(input.humanNotifyPhones, errors)
 
   if (errors.length > 0) return { ok: false, errors }
-  return { ok: true, value: { branches } }
+  return { ok: true, value: { branches, humanNotifyPhones } }
 }
 
 export function parseChatbotSettingsUpdate(
@@ -228,7 +256,7 @@ export function parseChatbotSettingsUpdate(
   if (!Number.isInteger(input.version) || (input.version as number) < 0) {
     errors.push('Versión de configuración inválida')
   }
-  if (!hasOnlyKeys(input, ['version', 'branches'])) {
+  if (!hasOnlyKeys(input, ['version', 'branches', 'humanNotifyPhones'])) {
     errors.push('La solicitud contiene campos no permitidos')
   }
 

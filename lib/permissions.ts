@@ -81,6 +81,7 @@ export function resolveBranchForRole(
 const ADMIN_ONLY_PATHS = [
   '/club/configuracion',
   '/club/promociones',
+  '/club/notificaciones',
   '/club/usuarios',
   '/club/auditoria',
   '/bot-dashboard',

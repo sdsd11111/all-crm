@@ -34,6 +34,7 @@ const ACTION_LABELS: Record<string, string> = {
   BRANCH_SWITCH: 'Cambió de sede',
   CONFIG_UPDATE: 'Cambió configuración',
   CHATBOT_PROMOTIONS_UPDATE: 'Editó promociones del bot',
+  CHATBOT_NOTIFICATIONS_UPDATE: 'Editó números de aviso a humanos',
   PLAN_CREATE: 'Creó plan',
   PLAN_UPDATE: 'Editó plan',
   PLAN_DELETE: 'Eliminó plan',
