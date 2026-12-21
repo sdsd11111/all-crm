@@ -2,6 +2,23 @@ import type { BotAiContext, BotAiResult } from './ai'
 
 const FALLBACK_REPLY = 'No puedo confirmar esa información. Te derivo con recepción para revisarla.'
 
+/**
+ * Deja el texto en formato plano y profesional para WhatsApp:
+ * sin asteriscos (* o **), sin encabezados ###, sin backticks y sin
+ * marcas Markdown de negrita/subrayado.
+ */
+export function normalizeWhatsAppFormatting(text: string): string {
+  return text
+    .replace(/\r\n/g, '\n')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/`+/g, '')
+    .replace(/\*+/g, '')
+    .replace(/__([^_\n]+)__/g, '$1')
+    .replace(/(^|\s)_([^_\n]+)_(?=\s|$)/g, '$1$2')
+    .replace(/[ \t]+$/gm, '')
+    .trim()
+}
+
 function moneyAmounts(text: string): number[] {
   const amounts: number[] = []
   const patterns = [
@@ -29,7 +46,7 @@ function urlsIn(text: string): string[] {
  * Si algo falla, no se envía la respuesta inventada: se deriva a recepción.
  */
 export function validateBotReply(result: BotAiResult, context: BotAiContext): BotAiResult {
-  const reply = result.reply.trim()
+  const reply = normalizeWhatsAppFormatting(result.reply)
   if (!reply || reply.length > 4000) {
     return { reply: FALLBACK_REPLY, handoff: true, controlMode: 'HUMAN', serverAuthored: true }
   }

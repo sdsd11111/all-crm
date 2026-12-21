@@ -18,7 +18,7 @@ import {
   looksLikePersonName,
   type ClubStateSnapshot,
 } from '../../lib/chatbot/classifier'
-import { validateBotReply } from '../../lib/chatbot/guardrails'
+import { normalizeWhatsAppFormatting, validateBotReply } from '../../lib/chatbot/guardrails'
 import {
   AUDIO_DISABLED_REPLY,
   AUDIO_PENDING_CLUB_REPLY,
@@ -57,6 +57,7 @@ import {
   classifyPrivacyConfirmation,
   hashPrivacyToken,
   isPrivacyClient,
+  isPrivacyDeletionRequest,
   resolvePrivacyPortalUrl,
 } from '../../lib/chatbot/privacy-notice'
 
@@ -624,6 +625,28 @@ test('guardrails del servidor: bloquea precios y enlaces inventados por la IA', 
   )
   assert.equal(directControl.controlMode, 'HUMAN')
   assert.equal(directControl.handoff, true)
+
+  // Formato WhatsApp: texto plano profesional, sin asteriscos ni marcas Markdown.
+  assert.equal(
+    normalizeWhatsAppFormatting('*Duración 30 días*\n- Plan UNL — $25'),
+    'Duración 30 días\n- Plan UNL — $25'
+  )
+  assert.equal(
+    normalizeWhatsAppFormatting('**Duración 30 días**\n### Planes\n_Plan UNL_ — $25\n`nota`'),
+    'Duración 30 días\nPlanes\nPlan UNL — $25\nnota'
+  )
+  const formatted = validateBotReply(
+    { reply: '**Duración 30 días**\n- Plan Mensual — $30.00', handoff: false },
+    context
+  )
+  assert.equal(formatted.reply, 'Duración 30 días\n- Plan Mensual — $30.00')
+  assert.equal(formatted.reply.includes('*'), false)
+  assert.equal(buildHumanHandoffNotification({
+    tenantName: 'Titanus Gym',
+    mode: 'HUMAN',
+    customerPhone: '593967491847',
+    lastMessage: 'Hola',
+  }).includes('*'), false)
 })
 
 test('clave de conversación: HMAC estable por empresa, instancia y número', () => {
@@ -1477,6 +1500,30 @@ test('consentimiento de privacidad: cliente con cédula vs lead y confirmación 
   assert.equal(classifyPrivacyConfirmation('¿qué pasa?'), 'UNKNOWN')
   assert.equal(classifyPrivacyConfirmation(''), 'UNKNOWN')
   assert.match(NOTICE_DELETE_CONFIRM_PROMPT, /Responde SÍ para confirmar o NO para cancelar/)
+
+  // Salvaguarda de baja: el caso real del 2026-12-21 debe pedir confirmación, no derivar.
+  for (const phrase of [
+    'Ya no quiero que usen mis datos, quiero que borren todo por favor',
+    'ya no quiero que usen mis datos',
+    'dejen de usar mis datos',
+    'borren todo',
+    'eliminen mis datos personales',
+    'quiero que borren todo por favor',
+    'quiero que eliminen mi información',
+    'den de baja mis datos',
+    'quiero revocar mi consentimiento',
+  ]) {
+    assert.equal(isPrivacyDeletionRequest(phrase), true, `debía detectar: ${phrase}`)
+  }
+  for (const phrase of [
+    'Quiero darme de baja',
+    'Quiero darme de baja de la membresía',
+    '¿Cuánto cuesta el plan mensual?',
+    'Retiren mi foto de los anuncios',
+    'Quiero cancelar mi membresía',
+  ]) {
+    assert.equal(isPrivacyDeletionRequest(phrase), false, `no debía detectar: ${phrase}`)
+  }
 
   // Borrado de constancias en landing (Fase 3B): requiere secreto compartido y URL del portal.
   const noConfig = await eraseLandingPrivacyResponses({ tenantId: 't1', customerId: 'c1', env: {} })

@@ -553,7 +553,7 @@ export function buildActivePromotionsAnnouncement(
     .map((promo) => `• ${promo.sede}: ${promo.titulo} — ${promo.detalle} (vigente hasta ${promo.vigenteHasta})`)
     .join('\n')
   return {
-    text: `📢 *Promociones vigentes:*\n${listado}\n${PROMOTIONS_NOTE}`,
+    text: `📢 Promociones vigentes:\n${listado}\n${PROMOTIONS_NOTE}`,
     titles: collected.promociones.map((promo) => promo.titulo),
   }
 }

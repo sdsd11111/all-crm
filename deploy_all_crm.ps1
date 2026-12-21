@@ -93,7 +93,7 @@ echo "Estado de contenedores:"
 docker ps --filter "name=all-crm-app" --filter "name=all-crm-chatbot-worker"
 '@
 
-& ssh -i $keyDst -o StrictHostKeyChecking=no $vpsHost ($dockerCmd -replace "`r", "")
+($dockerCmd -replace "`r", "") | & ssh -i $keyDst -o StrictHostKeyChecking=no $vpsHost "bash -s"
 if ($LASTEXITCODE -ne 0) { throw "Fallo reconstruyendo o migrando el chatbot en el VPS." }
 
 # 4. Aplicar migraciones de la landing en su base de datos (si existe la carpeta hermana).

@@ -44,6 +44,7 @@ export function buildSystemPrompt(context: BotAiContext): string {
         ]
       : []),
     'Responde en español, claro y breve.',
+    'Formato WhatsApp: responde en texto plano profesional; no uses asteriscos (*), ni **, ni ###, ni tablas ni Markdown. Para separar secciones usa mayúsculas o emojis y viñetas con • o -.',
     'Para consultar datos oficiales debes usar las herramientas disponibles. Nunca inventes ni supongas precios, descuentos, promociones, horarios, condiciones, medios de pago, enlaces ni datos de cuenta.',
     'Reglas obligatorias:',
     '- Usa consultar_planes antes de hablar de planes o precios. No calcules precios con cashback ni descuentos.',

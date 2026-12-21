@@ -80,6 +80,38 @@ export function classifyPrivacyConfirmation(raw: string): 'CONFIRM' | 'CANCEL' |
 }
 
 /**
+ * Detecta una petición explícita de dejar de usar o eliminar los datos del cliente.
+ * Se usa como salvaguarda del servidor para clientes que ya aceptaron el aviso, de modo
+ * que el flujo de confirmación no dependa de la elección de herramienta del modelo.
+ */
+export function isPrivacyDeletionRequest(raw: string): boolean {
+  const text = normalizeConfirmationText(raw)
+  if (!text) return false
+  const target = '(?:mis datos(?: personales)?|mi informacion(?: personal)?)'
+  const eraseVerb = '(?:borren|borra|borrar|borrenme|eliminen|elimina|eliminar|eliminenme|supriman|suprimir|quiten|quitar|retiren|retirar)'
+  if (
+    new RegExp(
+      `\\b(?:ya no quiero|no quiero|no deseo)\\b.*\\b(?:usen|usar|utilicen|utilizar|traten|tratar|manejen|manejar)\\b.*\\b${target}\\b`
+    ).test(text)
+  ) {
+    return true
+  }
+  if (new RegExp(`\\b(?:dejen de|deja de|no usen|no utilicen|no manejen|no traten)\\b.*\\b${target}\\b`).test(text)) {
+    return true
+  }
+  if (new RegExp(`\\b${eraseVerb}\\b.*\\b(?:mis datos|mi informacion|todo)\\b`).test(text)) {
+    return true
+  }
+  if (/\b(?:den de baja|dar de baja)\b.*\b(?:mis datos|mi informacion|proteccion de datos|consentimiento)\b/.test(text)) {
+    return true
+  }
+  if (/\brevocar\b.*\b(?:consentimiento|autorizacion|mis datos)\b/.test(text)) {
+    return true
+  }
+  return false
+}
+
+/**
  * Emite (o reemite) el enlace personalizado del aviso para un cliente existente.
  * Solo guarda el hash del token. Si el cliente ya aceptó o rechazó, no emite link.
  */

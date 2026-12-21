@@ -11,7 +11,7 @@ export function buildHumanHandoffNotification(input: {
 }): string {
   const title = input.mode === 'PRIVACY_HOLD' ? 'Solicitud de privacidad' : 'Atención humana solicitada'
   const lines = [
-    `🔔 *Aviso para recepción · ${title}*`,
+    `🔔 Aviso para recepción · ${title}`,
     '',
     `🏋️ ${input.tenantName}`,
     `👤 Cliente: ${input.customerName || 'Cliente'}`,

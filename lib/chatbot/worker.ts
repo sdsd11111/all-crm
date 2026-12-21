@@ -8,7 +8,7 @@ import { DEFAULT_CHATBOT_SETTINGS, validateChatbotSettings } from './settings'
 import { validateGeneralInfo } from './general-info'
 import { generateBotReply, type AiTurn, type BotAiContext, type BotAiResult } from './ai'
 import { isResetCommand } from './classifier'
-import { validateBotReply } from './guardrails'
+import { normalizeWhatsAppFormatting, validateBotReply } from './guardrails'
 import { hasActiveClubStateReadOnly, lookupCustomerReadOnly } from './club-bridge'
 import { buildActivePromotionsAnnouncement, type BotToolContext } from './tools'
 import { notifyHumanHandoff } from './human-notify'
@@ -26,6 +26,7 @@ import {
   PRIVACY_DELETE_REGISTERED_REPLY,
   classifyPrivacyConfirmation,
   isPrivacyClient,
+  isPrivacyDeletionRequest,
   issuePrivacyNoticeLink,
   recordPrivacyWithdrawalAudit,
   storePendingPrivacyMessage,
@@ -354,6 +355,15 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
     } else if (conversation.controlMode === 'PRIVACY_PENDING') {
       // Aceptó en la página mientras el lote estaba en cola: continúa normal.
       acceptedResetToBot = true
+    } else if (isPrivacyDeletionRequest(message)) {
+      // Salvaguarda: si ya aceptó y pide borrar/dejar de usar sus datos, preguntar
+      // confirmación aunque el modelo haya intentado derivar a recepción.
+      manualResult = {
+        reply: PRIVACY_DELETE_CONFIRM_PROMPT,
+        handoff: true,
+        controlMode: 'PRIVACY_CONFIRM',
+        serverAuthored: true,
+      }
     }
   } else if (conversation.controlMode === 'PRIVACY_CONFIRM') {
     acceptedResetToBot = true
@@ -428,6 +438,9 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
       result = { ...result, reply: withPromotion }
     }
   }
+
+  // Último filtro antes de guardar/enviar: texto plano sin asteriscos ni Markdown.
+  result = { ...result, reply: normalizeWhatsAppFormatting(result.reply) }
 
   const idempotencyKey = createHash('sha256').update(`chatbot-outbox:${batch.id}`).digest('hex')
   let outbox = await db.chatbotOutbox.findUnique({ where: { idempotencyKey } })
