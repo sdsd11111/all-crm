@@ -119,9 +119,15 @@ export async function POST(
         { status: 400 }
       )
     }
-    if (audioEnabled || imageEnabled) {
+    if (audioEnabled && (!enabled || !textEnabled)) {
       return NextResponse.json(
-        { success: false, error: 'Audio e imagen se habilitarán en una fase posterior con pruebas de privacidad' },
+        { success: false, error: 'Para habilitar notas de voz, el chatbot debe estar activado con texto' },
+        { status: 400 }
+      )
+    }
+    if (imageEnabled) {
+      return NextResponse.json(
+        { success: false, error: 'Las imágenes y videos quedan deshabilitados por ahora' },
         { status: 400 }
       )
     }
@@ -146,7 +152,7 @@ export async function POST(
             evolutionInstanceName: instanceName,
             enabled,
             textEnabled,
-            audioEnabled: false,
+            audioEnabled,
             imageEnabled: false,
             activationVersion: { increment: 1 },
             activatedAt: enabled ? (existing.enabled ? existing.activatedAt : now) : null,
@@ -159,7 +165,7 @@ export async function POST(
             evolutionInstanceName: instanceName,
             enabled,
             textEnabled,
-            audioEnabled: false,
+            audioEnabled,
             imageEnabled: false,
             activatedAt: enabled ? now : null,
             activatedBy: enabled ? admin.adminId : null,
@@ -175,7 +181,7 @@ export async function POST(
           evolutionInstanceName: instanceName,
           enabled,
           textEnabled,
-          audioEnabled: false,
+          audioEnabled,
           imageEnabled: false,
           activationVersion: saved.activationVersion,
         },

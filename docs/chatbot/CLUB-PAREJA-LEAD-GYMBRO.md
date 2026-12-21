@@ -1,28 +1,36 @@
 # Club · plan pareja y lead desde pase de amigo (Gymbro)
 
-Fecha: 2026-12-18. Estado: implementado en local, sin deploy ni VPS.
+Fecha: 2026-12-18 (actualizado 2026-12-21). Estado: implementado en local, sin deploy ni VPS.
 Migración aditiva aplicada solo en la copia local `All-crmlocal-3139301239`.
 
 ## 1. Plan pareja
 
 - Detección: cualquier `Payment` de tipo `MEMBERSHIP` cuyo `description` (nombre
-  oficial del `MembershipPlan`) contenga “pareja/parejas” (`lib/couple-plan.ts`).
-  No se tocó `MembershipPlan` ni sus precios.
+  oficial del `MembershipPlan`) contenga “pareja/parejas” o “Amigos 2/dos personas”
+  (`lib/couple-plan.ts`). No se tocó `MembershipPlan` ni sus precios.
 - Al aprobar un pago de plan pareja en `/club/dashboard`:
-  - Recepción debe seleccionar a la **pareja / segundo socio** con el buscador
-    de socios existente (modal “Pareja del plan”); no puede ser el mismo pagador.
-  - El backend exige `partnerCustomerId`; si falta o es inválido responde 400/404.
+  - Recepción debe seleccionar a la **pareja / segundo socio** existente **o crearla nueva**
+    con **nombre + cédula (10 dígitos) + teléfono** desde el modal “Pareja del plan”;
+    no puede ser el mismo pagador. Si la cédula/teléfono ya existe, se pide seleccionar
+    al socio existente (evita duplicados).
+  - El backend exige `partnerCustomerId` o los datos de la pareja nueva; si faltan o son
+    inválidos responde 400/404/409.
   - Se guarda `Payment.partnerCustomerId` para trazabilidad.
+  - Si la pareja es nueva: se crea `Customer` con `name`, `cedula`, `phone`, `isLead=false`
+    y `Wallet` en `$0.00`; se le activa la membresía y se le envía WhatsApp de activación.
   - Se activa membresía a **ambos**: el pagador conserva la regla actual de
     cálculo de vencimiento; la pareja recibe `membershipActive = true` y el
     vencimiento resultante (si ya tenía uno posterior, no se le acorta).
   - Se marcan ambos como no-lead (`isLead = false`) al activarse membresía.
-  - Se envía WhatsApp al pagador (incluye nombre de la pareja) y un WhatsApp
-    de activación a la pareja con su fecha de vigencia.
-  - Auditoría: `PAYMENT_APPROVE` incluye `isCouplePlan` y `partnerCustomerId`.
-  - **Cashback se mantiene sin cambios**: sigue la regla actual (al pagador o al
-    referidor si se indicó referido). No se dividió ni duplicó cashback porque no
-    hay regla aprobada para eso.
+  - **Cashback:** sin referido, el cashback del plan se divide **50/50** entre pagador y
+    pareja (redondeo a 2 decimales, suma exacta), se acredita a la wallet de cada uno y se
+    registra movimiento `CASHBACK_EARNED` para cada socio. **Con referido**, el 100% del
+    beneficio va únicamente al referidor (ni pagador ni pareja reciben cashback).
+  - **Pases de amigo:** se generan 2 `FriendPass` para el pagador y 2 para la pareja (4 en total).
+  - Se envía WhatsApp al pagador (incluye nombre de la pareja y su parte de cashback/pases)
+    y WhatsApp de activación a la pareja con vigencia, cashback y sus 2 pases.
+  - Auditoría: `PAYMENT_APPROVE` incluye `isCouplePlan`, `partnerCustomerId`, `partnerCreated`,
+    `cashbackPayerAmt`, `cashbackPartnerAmt`, `cashbackReferrerAmt` y conteo de pases.
 
 ## 2. Pase de amigo / Gymbro → lead en clientes
 

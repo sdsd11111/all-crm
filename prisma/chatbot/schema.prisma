@@ -71,6 +71,8 @@ model ChatbotConversation {
   controlMode            String    @default("BOT") @db.VarChar(20)
   sessionVersion         Int       @default(1)
   history                Json
+  summary                Json?
+  summaryUpdatedAt       DateTime?
   lastCommercialInboundAt DateTime?
   expiresAt              DateTime?
   createdAt              DateTime  @default(now())
@@ -98,14 +100,20 @@ model ChatbotOutbox {
   @@index([status, createdAt])
 }
 
-// Marca técnica de aviso de privacidad enviado una sola vez por cliente.
+// Consentimiento de privacidad del cliente existente (con cédula).
 // No guarda nombre, teléfono ni token en claro.
 model ChatbotPrivacyNotice {
-  id         String   @id @default(uuid())
-  tenantId   String   @db.VarChar(191)
-  customerId String   @db.VarChar(191)
-  tokenHash  String   @unique @db.VarChar(64)
-  sentAt     DateTime @default(now())
+  id                String    @id @default(uuid())
+  tenantId          String    @db.VarChar(191)
+  customerId        String    @db.VarChar(191)
+  tokenHash         String    @unique @db.VarChar(64)
+  status            String    @default("PENDING") @db.VarChar(20)
+  noticeVersion     Int?
+  sentAt            DateTime  @default(now())
+  respondedAt       DateTime?
+  withdrawnAt       DateTime?
+  pendingMessage    String?   @db.Text
+  pendingMessageAt  DateTime?
 
   @@unique([tenantId, customerId])
   @@index([tenantId])

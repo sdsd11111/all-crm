@@ -34,6 +34,7 @@ export function ChatbotActivation({ tenantId }: { tenantId: string }) {
   const [instanceName, setInstanceName] = useState('')
   const [enabled, setEnabled] = useState(false)
   const [textEnabled, setTextEnabled] = useState(false)
+  const [audioEnabled, setAudioEnabled] = useState(false)
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
   const [apiKey, setApiKey] = useState('')
   const [copied, setCopied] = useState(false)
@@ -50,6 +51,7 @@ export function ChatbotActivation({ tenantId }: { tenantId: string }) {
       setInstanceName(current?.evolutionInstanceName || data.tenant.evolutionInstanceName || '')
       setEnabled(Boolean(current?.enabled))
       setTextEnabled(Boolean(current?.textEnabled))
+      setAudioEnabled(Boolean(current?.audioEnabled))
       setMessage(null)
     } catch (error) {
       setMessage({ type: 'error', text: (error as Error).message })
@@ -85,7 +87,7 @@ export function ChatbotActivation({ tenantId }: { tenantId: string }) {
           evolutionInstanceName: instanceName.trim(),
           enabled,
           textEnabled,
-          audioEnabled: false,
+          audioEnabled: enabled && textEnabled && audioEnabled,
           imageEnabled: false,
         }),
       })
@@ -94,6 +96,7 @@ export function ChatbotActivation({ tenantId }: { tenantId: string }) {
       setIntegration(data.integration)
       setEnabled(data.integration.enabled)
       setTextEnabled(data.integration.textEnabled)
+      setAudioEnabled(Boolean(data.integration.audioEnabled))
       setMessage({
         type: 'success',
         text: data.integration.enabled ? 'Chatbot activado. Queda auditado.' : 'Configuración guardada. El chatbot está desactivado.',
@@ -189,26 +192,38 @@ export function ChatbotActivation({ tenantId }: { tenantId: string }) {
                 <input
                   type="checkbox"
                   checked={textEnabled}
-                  onChange={(e) => setTextEnabled(e.target.checked)}
+                  onChange={(e) => {
+                    setTextEnabled(e.target.checked)
+                    if (!e.target.checked) setAudioEnabled(false)
+                  }}
                   className="accent-[#00F5D4] w-4 h-4"
                 />
                 Texto (piloto)
               </label>
+              <label className="flex items-center gap-2 text-sm text-white">
+                <input
+                  type="checkbox"
+                  checked={audioEnabled}
+                  disabled={!enabled || !textEnabled}
+                  onChange={(e) => setAudioEnabled(e.target.checked)}
+                  className="accent-[#00F5D4] w-4 h-4 disabled:opacity-40"
+                />
+                Audio (notas de voz, transcripción con Gemini)
+              </label>
               <div className="flex flex-wrap gap-4 text-xs text-zinc-500">
                 <label className="flex items-center gap-2">
                   <input type="checkbox" disabled className="w-4 h-4" />
-                  Audio (fase posterior)
-                </label>
-                <label className="flex items-center gap-2">
-                  <input type="checkbox" disabled className="w-4 h-4" />
-                  Imagen (fase posterior)
+                  Imagen / video (deshabilitado por ahora)
                 </label>
               </div>
               <label className="flex items-center gap-2 text-sm text-white pt-1">
                 <input
                   type="checkbox"
                   checked={enabled}
-                  onChange={(e) => setEnabled(e.target.checked)}
+                  onChange={(e) => {
+                    setEnabled(e.target.checked)
+                    if (!e.target.checked) setAudioEnabled(false)
+                  }}
                   className="accent-[#00F5D4] w-4 h-4"
                 />
                 Módulo activado para esta empresa

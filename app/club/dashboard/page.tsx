@@ -85,6 +85,10 @@ export default function ReceptionDashboard() {
   const [partnerQuery, setPartnerQuery] = useState('')
   const [partnerResults, setPartnerResults] = useState<any[]>([])
   const [partnerSearching, setPartnerSearching] = useState(false)
+  const [partnerMode, setPartnerMode] = useState<'search' | 'new'>('search')
+  const [partnerNewName, setPartnerNewName] = useState('')
+  const [partnerNewCedula, setPartnerNewCedula] = useState('')
+  const [partnerNewPhone, setPartnerNewPhone] = useState('')
 
   // Sondeo automático del estado del QR proyectado (cambia automáticamente cuando el socio lo consume)
   useEffect(() => {
@@ -213,22 +217,35 @@ export default function ReceptionDashboard() {
 
     const paymentItem = payments.find((p) => p.id === id)
     if (isCouplePlanName(paymentItem?.description) && !partnerSelected[id]) {
-      alert('Este plan de pareja requiere seleccionar a la pareja (segundo socio) antes de aprobar.')
+      alert('Este plan de pareja requiere seleccionar o crear a la pareja (segundo socio) antes de aprobar.')
       setPartnerSearchPaymentId(id)
       setPartnerQuery('')
+      setPartnerMode('search')
+      setPartnerNewName('')
+      setPartnerNewCedula('')
+      setPartnerNewPhone('')
       return
     }
 
     try {
       setLoading(true)
       const referrerCustomerId = referralSelected[id]?.id || null
-      const partnerCustomerId = partnerSelected[id]?.id || null
+      const partnerDraft = partnerSelected[id]
+      const partnerCustomerId = partnerDraft?.id || null
+      const isNewPartner = Boolean(partnerDraft && !partnerDraft.id)
       await axios.post('/api/club/payments', {
         paymentId: id,
         action: 'APPROVE',
         finalAmount: currentAmount,
         referrerCustomerId,
         partnerCustomerId,
+        ...(isNewPartner
+          ? {
+              partnerName: partnerDraft.name,
+              partnerCedula: partnerDraft.cedula,
+              partnerPhone: partnerDraft.phone,
+            }
+          : {}),
       })
       // Limpiar selección de referido y pareja para este pago
       setReferralSelected(prev => {
@@ -591,7 +608,10 @@ export default function ReceptionDashboard() {
                             }}
                           >
                             <UserCheck className="w-3.5 h-3.5" />
-                            <span>Pareja: {partnerSelected[item.id].name} (+{partnerSelected[item.id].phone?.slice(-4)})</span>
+                            <span>
+                              Pareja: {partnerSelected[item.id].name} (+{String(partnerSelected[item.id].phone || '').slice(-4)})
+                              {!partnerSelected[item.id].id ? ' · nueva' : ''}
+                            </span>
                             <button
                               type="button"
                               onClick={() => {
@@ -613,11 +633,15 @@ export default function ReceptionDashboard() {
                             onClick={() => {
                               setPartnerSearchPaymentId(item.id)
                               setPartnerQuery('')
+                              setPartnerMode('search')
+                              setPartnerNewName('')
+                              setPartnerNewCedula('')
+                              setPartnerNewPhone('')
                             }}
                             className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-zinc-900 border border-white/10 text-zinc-400 hover:text-[var(--color-primary,#00F5D4)] hover:border-[var(--color-primary,#00F5D4)]/30 transition-all"
                           >
                             <UserPlus className="w-3 h-3" />
-                            <span>Buscar pareja (segundo socio)</span>
+                            <span>Buscar / crear pareja (segundo socio)</span>
                           </button>
                         )}
                       </div>
@@ -1567,7 +1591,7 @@ export default function ReceptionDashboard() {
                 </div>
                 <div>
                   <h3 className="text-base font-black text-white">Pareja del plan</h3>
-                  <p className="text-xs text-zinc-400">Busca al segundo socio; se activará la membresía para ambos</p>
+                  <p className="text-xs text-zinc-400">Busca un socio existente o crea la pareja nueva; se activará la membresía para ambos</p>
                 </div>
               </div>
               <button
@@ -1579,12 +1603,39 @@ export default function ReceptionDashboard() {
               </button>
             </div>
 
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setPartnerMode('search')}
+                className={`px-3 py-2 rounded-xl text-xs font-bold border transition-all ${
+                  partnerMode === 'search'
+                    ? 'bg-[var(--color-primary,#00F5D4)]/15 text-white border-[var(--color-primary,#00F5D4)]/40'
+                    : 'bg-zinc-900 text-zinc-400 border-white/10 hover:text-white'
+                }`}
+              >
+                Buscar socio
+              </button>
+              <button
+                type="button"
+                onClick={() => setPartnerMode('new')}
+                className={`px-3 py-2 rounded-xl text-xs font-bold border transition-all ${
+                  partnerMode === 'new'
+                    ? 'bg-[var(--color-primary,#00F5D4)]/15 text-white border-[var(--color-primary,#00F5D4)]/40'
+                    : 'bg-zinc-900 text-zinc-400 border-white/10 hover:text-white'
+                }`}
+              >
+                Crear nueva pareja
+              </button>
+            </div>
+
+            {partnerMode === 'search' ? (
+              <>
             <div className="relative">
               <Search className="w-4 h-4 text-zinc-500 absolute left-3.5 top-3.5" />
               <input
                 type="text"
                 autoFocus
-                placeholder="Buscar pareja por nombre o celular..."
+                placeholder="Buscar pareja por nombre, cédula o celular..."
                 value={partnerQuery}
                 onChange={(e) => setPartnerQuery(e.target.value)}
                 className="w-full pl-10 pr-4 py-2.5 bg-zinc-900 border border-white/10 rounded-xl text-xs text-white placeholder-zinc-500 focus:outline-none"
@@ -1639,6 +1690,90 @@ export default function ReceptionDashboard() {
                   ))
               )}
             </div>
+              </>
+            ) : (
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-[11px] font-bold uppercase tracking-widest text-zinc-400 mb-1">
+                    Nombre completo
+                  </label>
+                  <input
+                    type="text"
+                    autoFocus
+                    value={partnerNewName}
+                    onChange={(e) => setPartnerNewName(e.target.value)}
+                    placeholder="Ej. María Pérez"
+                    className="w-full px-3 py-2.5 bg-zinc-900 border border-white/10 rounded-xl text-xs text-white placeholder-zinc-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold uppercase tracking-widest text-zinc-400 mb-1">
+                    Cédula
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={partnerNewCedula}
+                    onChange={(e) => setPartnerNewCedula(e.target.value)}
+                    placeholder="10 dígitos"
+                    maxLength={14}
+                    className="w-full px-3 py-2.5 bg-zinc-900 border border-white/10 rounded-xl text-xs text-white placeholder-zinc-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold uppercase tracking-widest text-zinc-400 mb-1">
+                    Teléfono / WhatsApp
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={partnerNewPhone}
+                    onChange={(e) => setPartnerNewPhone(e.target.value)}
+                    placeholder="Ej. 593987654321"
+                    className="w-full px-3 py-2.5 bg-zinc-900 border border-white/10 rounded-xl text-xs text-white placeholder-zinc-500 focus:outline-none"
+                  />
+                </div>
+                <p className="text-[11px] text-zinc-500">
+                  Se creará como socia nueva con billetera en $0.00, se activará su membresía y se le enviará su acceso por WhatsApp.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const cleanName = partnerNewName.trim().replace(/\s+/g, ' ')
+                    const cleanCedula = partnerNewCedula.replace(/\D/g, '')
+                    const cleanPhone = partnerNewPhone.replace(/\D/g, '')
+                    if (cleanName.length < 2) {
+                      alert('Ingresa el nombre completo de la pareja.')
+                      return
+                    }
+                    if (!/^\d{10}$/.test(cleanCedula)) {
+                      alert('La cédula de la pareja debe tener 10 dígitos.')
+                      return
+                    }
+                    if (!/^\d{7,15}$/.test(cleanPhone)) {
+                      alert('Ingresa un teléfono válido para la pareja (solo números).')
+                      return
+                    }
+                    if (partnerSearchPaymentId) {
+                      setPartnerSelected((prev) => ({
+                        ...prev,
+                        [partnerSearchPaymentId]: {
+                          id: null,
+                          name: cleanName,
+                          cedula: cleanCedula,
+                          phone: cleanPhone,
+                          isNew: true,
+                        },
+                      }))
+                    }
+                    setPartnerSearchPaymentId(null)
+                  }}
+                  className="w-full px-4 py-2.5 rounded-xl bg-[var(--color-primary,#00F5D4)] text-black text-xs font-black hover:opacity-90 transition-all"
+                >
+                  Usar esta nueva pareja
+                </button>
+              </div>
+            )}
 
             <div className="pt-2 border-t border-white/10 flex justify-end">
               <button

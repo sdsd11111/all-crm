@@ -42,6 +42,8 @@ async function main() {
     'prisma/chatbot/migrations/0002_queue_memory/migration.sql',
     'prisma/chatbot/migrations/0003_general_info/migration.sql',
     'prisma/chatbot/migrations/0004_privacy_notice/migration.sql',
+    'prisma/chatbot/migrations/0005_privacy_consent/migration.sql',
+    'prisma/chatbot/migrations/0006_conversation_summary/migration.sql',
   ])
   console.log('[chatbot:migrate] tablas del chatbot verificadas')
 }

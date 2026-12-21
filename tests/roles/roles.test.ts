@@ -25,7 +25,7 @@ import {
   normalizeUsernameInput,
 } from '../../lib/user-credentials'
 import { groupStaffOptions } from '../../lib/staff-grouping'
-import { isCouplePlanName } from '../../lib/couple-plan'
+import { isCouplePlanName, splitCoupleCashback } from '../../lib/couple-plan'
 import { isValidCedula, normalizeCedula } from '../../lib/cedula'
 import {
   ALL_PANEL_MODULES,
@@ -107,6 +107,7 @@ test('filtro y resolucion de sedes por rol', () => {
 test('rutas administrativas: Manager no accede a configuracion, usuarios, auditoria ni bot', () => {
   for (const path of [
     '/club/configuracion',
+    '/club/promociones',
     '/club/usuarios',
     '/club/auditoria',
     '/bot-dashboard',
@@ -273,8 +274,19 @@ test('deteccion de plan pareja por nombre oficial', () => {
   assert.equal(isCouplePlanName('PLAN PAREJA'), true)
   assert.equal(isCouplePlanName('Plan de Parejas'), true)
   assert.equal(isCouplePlanName('Mensualidad Estándar'), false)
-  assert.equal(isCouplePlanName('Plan Amigos 2 personas'), false)
+  assert.equal(isCouplePlanName('Plan Amigos 2 personas'), true)
+  assert.equal(isCouplePlanName('Plan Amigos dos personas'), true)
+  assert.equal(isCouplePlanName('Plan Amigos mensual'), false)
   assert.equal(isCouplePlanName(null), false)
+})
+
+test('plan pareja: cashback se divide 50/50 sin perder centavos', () => {
+  assert.deepEqual(splitCoupleCashback(10), { payer: 5, partner: 5 })
+  assert.deepEqual(splitCoupleCashback(5.5), { payer: 2.75, partner: 2.75 })
+  assert.deepEqual(splitCoupleCashback(0.05), { payer: 0.03, partner: 0.02 })
+  assert.deepEqual(splitCoupleCashback(0), { payer: 0, partner: 0 })
+  const split = splitCoupleCashback(7.77)
+  assert.equal(parseFloat((split.payer + split.partner).toFixed(2)), 7.77)
 })
 
 test('personal con apellido extra en otra sede se agrupa como la misma persona', () => {

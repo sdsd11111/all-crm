@@ -24,9 +24,10 @@ export type BotToolContext = {
   settings: ChatbotSettings
   customer: ToolCustomerAccount | null
   generalInfo?: GeneralInfo | null
+  privacyConsentStatus?: string | null
 }
 
-export type BotToolControlMode = 'HUMAN' | 'PRIVACY_HOLD'
+export type BotToolControlMode = 'HUMAN' | 'PRIVACY_HOLD' | 'PRIVACY_CONFIRM'
 
 export type ToolExecutionResult = {
   ok: boolean
@@ -157,6 +158,15 @@ export const BOT_TOOL_DEFINITIONS: BotToolDefinition[] = [
       parameters: { type: 'object', properties: {}, additionalProperties: false },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'solicitar_baja_privacidad',
+      description:
+        'Inicia la solicitud de baja o eliminación de datos del cliente actual. El servidor pedirá confirmación antes de borrar. Solo aplica a clientes que ya aceptaron el aviso de privacidad.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+    },
+  },
 ]
 
 export const BOT_TOOL_NAMES = BOT_TOOL_DEFINITIONS.map((tool) => tool.function.name)
@@ -164,6 +174,10 @@ export const BOT_TOOL_NAMES = BOT_TOOL_DEFINITIONS.map((tool) => tool.function.n
 export const PRIVACY_REPLY =
   'Recibimos tu solicitud de privacidad. La derivamos a recepción para atenderla sin usar inteligencia artificial. No compartas documentos sensibles por este medio.'
 export const HUMAN_REPLY = 'Te derivamos con recepción para que una persona te atienda.'
+export const PRIVACY_DELETE_CONFIRM_PROMPT =
+  '¿Estás seguro de que quieres que eliminemos tus datos? Responde SÍ para confirmar o NO para cancelar.'
+export const PRIVACY_DELETE_NOT_ACCEPTED_REPLY =
+  'Para eliminar tus datos primero necesitas haber aceptado el aviso de privacidad. Te derivamos con recepción para ayudarte.'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const DATE_PATTERN = /^20\d\d-\d\d-\d\d$/
@@ -491,25 +505,30 @@ function consultarInformacionGeneral(context: BotToolContext): ToolExecutionResu
   }
 }
 
-function consultarPromociones(context: BotToolContext, args: Record<string, unknown>): ToolExecutionResult {
-  const sede = readOptionalString(args, 'sede')
+const PROMOTIONS_NOTE = 'Las promociones son informativas y no modifican el precio oficial del plan.'
+
+type ActivePromotionInfo = {
+  sede: string
+  titulo: string
+  detalle: string
+  vigenteHasta: string
+}
+
+function collectActivePromotions(
+  context: BotToolContext,
+  sede: string | undefined
+):
+  | { ok: true; branches: OfficialBranchCatalog[]; today: string; promociones: ActivePromotionInfo[] }
+  | { ok: false; error: string; sedes: string[] } {
   const today = todayInGuayaquil(context.now)
   const branches: OfficialBranchCatalog[] = []
   if (sede) {
     const resolved = resolveBranch(context.catalog, sede)
-    if ('error' in resolved) {
-      return {
-        ok: false,
-        modelResult: { ok: false, error: resolved.error, sedes: resolved.sedes },
-        publicSummary: resolved.error,
-      }
-    }
+    if ('error' in resolved) return { ok: false, error: resolved.error, sedes: resolved.sedes }
     branches.push(resolved.branch)
   } else {
     branches.push(...context.catalog.branches)
   }
-
-  const note = 'Las promociones son informativas y no modifican el precio oficial del plan.'
   const promociones = branches.flatMap((branch) => {
     const branchSettings = settingsForBranch(context.settings, branch.id)
     return branchSettings.promotions
@@ -521,6 +540,35 @@ function consultarPromociones(context: BotToolContext, args: Record<string, unkn
         vigenteHasta: promo.endDate,
       }))
   })
+  return { ok: true, branches, today, promociones }
+}
+
+export function buildActivePromotionsAnnouncement(
+  context: BotToolContext
+): { text: string; titles: string[] } | null {
+  const collected = collectActivePromotions(context, undefined)
+  if (!collected.ok || collected.promociones.length === 0) return null
+  const listado = collected.promociones
+    .map((promo) => `• ${promo.sede}: ${promo.titulo} — ${promo.detalle} (vigente hasta ${promo.vigenteHasta})`)
+    .join('\n')
+  return {
+    text: `📢 *Promociones vigentes:*\n${listado}\n${PROMOTIONS_NOTE}`,
+    titles: collected.promociones.map((promo) => promo.titulo),
+  }
+}
+
+function consultarPromociones(context: BotToolContext, args: Record<string, unknown>): ToolExecutionResult {
+  const sede = readOptionalString(args, 'sede')
+  const collected = collectActivePromotions(context, sede)
+  if (!collected.ok) {
+    return {
+      ok: false,
+      modelResult: { ok: false, error: collected.error, sedes: collected.sedes },
+      publicSummary: collected.error,
+    }
+  }
+  const { branches, today, promociones } = collected
+  const note = PROMOTIONS_NOTE
 
   if (promociones.length === 0) {
     const text = `No hay promociones activas vigentes${sede ? ` para ${branches[0].name}` : ''}. ${note}`
@@ -636,6 +684,21 @@ export function executeBotTool(
           directReply: HUMAN_REPLY,
           handoff: true,
           controlMode: 'HUMAN',
+        }
+      case 'solicitar_baja_privacidad':
+        if (context.privacyConsentStatus !== 'ACCEPTED') {
+          return {
+            ok: true,
+            directReply: PRIVACY_DELETE_NOT_ACCEPTED_REPLY,
+            handoff: true,
+            controlMode: 'HUMAN',
+          }
+        }
+        return {
+          ok: true,
+          directReply: PRIVACY_DELETE_CONFIRM_PROMPT,
+          handoff: true,
+          controlMode: 'PRIVACY_CONFIRM',
         }
       default:
         return {

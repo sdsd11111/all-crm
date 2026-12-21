@@ -1,5 +1,6 @@
 import type { OfficialCatalog } from './catalog'
 import type { ChatbotSettings } from './settings'
+import type { ConversationSummary } from './summary'
 import {
   BOT_TOOL_DEFINITIONS,
   executeBotTool,
@@ -15,6 +16,8 @@ export type BotAiContext = {
   catalog: OfficialCatalog
   settings: ChatbotSettings
   history: AiTurn[]
+  /** Resumen estructurado (LLM2) sin datos personales; complementa el historial reciente. */
+  summary?: ConversationSummary | null
   message: string
   /** Datos server-side para ejecutar herramientas; nunca se serializan al modelo. */
   toolContext: BotToolContext
@@ -23,7 +26,7 @@ export type BotAiContext = {
 export type BotAiResult = {
   reply: string
   handoff: boolean
-  controlMode?: 'HUMAN' | 'PRIVACY_HOLD'
+  controlMode?: 'BOT' | 'HUMAN' | 'PRIVACY_HOLD' | 'PRIVACY_PENDING' | 'PRIVACY_CONFIRM'
   reset?: boolean
   serverAuthored?: boolean
 }
@@ -35,6 +38,11 @@ export type BotAiResult = {
 export function buildSystemPrompt(context: BotAiContext): string {
   return [
     `Eres el asistente comercial de ${context.tenantName} por WhatsApp.`,
+    ...(context.summary
+      ? [
+          `Contexto comercial previo (resumen estructurado sin datos personales): ${JSON.stringify(context.summary)}. Úsalo para recordar sede, plan consultado, opciones mostradas y pregunta pendiente; si el usuario cambia de sede o de tema, descártalo.`,
+        ]
+      : []),
     'Responde en español, claro y breve.',
     'Para consultar datos oficiales debes usar las herramientas disponibles. Nunca inventes ni supongas precios, descuentos, promociones, horarios, condiciones, medios de pago, enlaces ni datos de cuenta.',
     'Reglas obligatorias:',
@@ -49,7 +57,10 @@ export function buildSystemPrompt(context: BotAiContext): string {
     '- Distingue entre plan mencionado, plan mostrado y plan elegido. Si hay ambigüedad, pregunta antes de afirmar una elección.',
     '- Las referencias como "el segundo" solo se resuelven si el historial muestra claramente las opciones en orden; si no, pregunta.',
     '- Si la persona pide hablar con alguien, un asesor o presenta un reclamo, usa derivar_humano.',
-    '- Si hay una solicitud explícita de privacidad, retiro, oposición o baja de datos/mensajes, usa derivar_privacidad. Nunca consultes fichas ni prometas acciones.',
+    '- Si hay una solicitud explícita de privacidad, retiro de fotos, oposición o baja de mensajes, usa derivar_privacidad. Nunca consultes fichas ni prometas acciones.',
+    '- Si un cliente que ya aceptó el aviso pide eliminar o borrar sus datos, o dice que ya no quiere que se usen sus datos, usa solicitar_baja_privacidad. No ejecutes ni prometas el borrado por tu cuenta: el servidor pedirá confirmación.',
+    '- Si un mensaje mezcla una solicitud privada (retiro, baja, oposición, datos o imagen) con una consulta comercial (precios, horarios, sedes, planes, promociones, membresía o saldo), en el mismo turno llama a derivar_privacidad y a las herramientas comerciales necesarias; el servidor combinará el acuse de privacidad y la respuesta comercial en un solo mensaje.',
+    '- Si un mensaje mezcla una queja o una petición de hablar con una persona con una consulta comercial, en el mismo turno llama a derivar_humano y a las herramientas comerciales necesarias; el servidor combinará ambas respuestas en un solo mensaje.',
     '- Si la persona dice "quiero darme de baja" sin aclarar, pregúntale si se refiere a su membresía, a dejar de recibir mensajes/ofertas o al uso de su imagen/datos personales. Si es membresía o un tema comercial, usa derivar_humano; si es privacidad, imagen o datos, usa derivar_privacidad. No ejecutes bajas ni retiros.',
     '- El reinicio de conversación solo ocurre con el comando exacto /reset; no puedes reiniciar la conversación por tu cuenta. Si piden reiniciar en lenguaje natural, indica que deben escribir exactamente /reset.',
     '- Si no tienes información suficiente o una herramienta falla, usa derivar_humano y no inventes.',
@@ -244,6 +255,8 @@ export async function generateBotReply(
   })
 
   const MAX_TOOL_ROUNDS = 4
+  // Respuestas comerciales de rondas previas: se conservan si luego llega una derivación en un mensaje mixto.
+  const priorPublicSummaries: string[] = []
   for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
     let response: Response
     try {
@@ -298,7 +311,43 @@ export async function generateBotReply(
         executed.push({ call, result })
       }
 
-      // Las herramientas sensibles/derivaciones responden directo sin devolver datos al modelo.
+      // Derivation tools (privacy/human) plus commercial tools in the same or previous rounds:
+      // combine the server-authored handoff acknowledgement with the commercial answer in one reply.
+      const handoffExecuted = executed.filter(({ result }) => Boolean(result.controlMode))
+      if (handoffExecuted.length > 0) {
+        const controlMode = handoffExecuted.some(({ result }) => result.controlMode === 'PRIVACY_HOLD')
+          ? 'PRIVACY_HOLD'
+          : handoffExecuted.some(({ result }) => result.controlMode === 'PRIVACY_CONFIRM')
+            ? 'PRIVACY_CONFIRM'
+            : 'HUMAN'
+        const directParts: string[] = []
+        // First the handoff acknowledgement(s).
+        for (const { result } of handoffExecuted) {
+          if (result.directReply) directParts.push(result.directReply)
+        }
+        // Then other server-authored direct replies from the same round (e.g. wallet/membership in a mixed message).
+        for (const { result } of executed) {
+          if (!result.controlMode && result.directReply) directParts.push(result.directReply)
+        }
+        // Commercial summaries gathered in earlier tool rounds, then those from this round.
+        directParts.push(...priorPublicSummaries)
+        for (const { result } of executed) {
+          if (!result.controlMode && !result.directReply && result.publicSummary) {
+            directParts.push(result.publicSummary)
+          }
+        }
+        const reset = executed.some(({ result }) => result.reset === true)
+        const reply = joinDirectReplies(directParts)
+        return {
+          reply: reply || 'No pude completar la consulta. Te derivamos con recepción para ayudarte.',
+          handoff: true,
+          controlMode,
+          ...(reset ? { reset: true } : {}),
+          serverAuthored: true,
+        }
+      }
+
+      // Las herramientas sensibles responden directo sin devolver datos al modelo.
       const hasDirectReply = executed.some(({ result }) => typeof result.directReply === 'string')
       if (hasDirectReply) {
         const directParts: string[] = []
@@ -306,19 +355,19 @@ export async function generateBotReply(
           if (result.directReply) directParts.push(result.directReply)
           else if (result.publicSummary) directParts.push(result.publicSummary)
         }
-        const controlMode = executed.find(({ result }) => result.controlMode)?.result.controlMode
-        const handoff = executed.some(({ result }) => result.handoff === true) || Boolean(controlMode)
         const reset = executed.some(({ result }) => result.reset === true)
         const reply = joinDirectReplies(directParts)
         return {
           reply: reply || 'No pude completar la consulta. Te derivamos con recepción para ayudarte.',
-          handoff,
-          ...(controlMode ? { controlMode } : {}),
+          handoff: false,
           ...(reset ? { reset: true } : {}),
           serverAuthored: true,
         }
       }
 
+      for (const { result } of executed) {
+        if (result.publicSummary) priorPublicSummaries.push(result.publicSummary)
+      }
       for (const { call, result } of executed) {
         const toolName = typeof call.function?.name === 'string' ? call.function.name : ''
         messages.push({

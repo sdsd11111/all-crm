@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { Prisma as ChatbotPrisma } from '@/lib/generated/chatbot-client'
 import { prisma } from '@/lib/prisma'
 import { getChatbotDb } from './db'
 import { CHATBOT_POLICY } from './config'
@@ -9,7 +10,7 @@ import { generateBotReply, type AiTurn, type BotAiContext, type BotAiResult } fr
 import { isResetCommand } from './classifier'
 import { validateBotReply } from './guardrails'
 import { hasActiveClubStateReadOnly, lookupCustomerReadOnly } from './club-bridge'
-import type { BotToolContext } from './tools'
+import { buildActivePromotionsAnnouncement, type BotToolContext } from './tools'
 import {
   decodeAudioMarker,
   isAudioMarker,
@@ -17,7 +18,24 @@ import {
   type GeminiTranscriptionResult,
 } from './audio'
 import { sendTextViaEvolution, type EvolutionSendResult } from './evolution-send'
-import { sendPrivacyNoticeOnce } from './privacy-notice'
+import {
+  PRIVACY_DECLINED_REPLY,
+  PRIVACY_DELETE_CANCELLED_REPLY,
+  PRIVACY_DELETE_CONFIRM_PROMPT,
+  PRIVACY_DELETE_REGISTERED_REPLY,
+  classifyPrivacyConfirmation,
+  isPrivacyClient,
+  issuePrivacyNoticeLink,
+  recordPrivacyWithdrawalAudit,
+  storePendingPrivacyMessage,
+  withdrawPrivacyConsent,
+} from './privacy-notice'
+import { executePrivacyErasure, type PrivacyErasureResult } from './privacy-erasure'
+import {
+  generateConversationSummary,
+  parseConversationSummary,
+  type ConversationSummary,
+} from './summary'
 
 const RESET_REPLY = 'Listo, reiniciamos la conversación. ¿En qué puedo ayudarte?'
 
@@ -32,9 +50,39 @@ export type WorkerOptions = {
     messageId: string
     mimeType: string | null
   }) => Promise<GeminiTranscriptionResult>
+  summarize?: typeof generateConversationSummary
 }
 
 export type WorkerResult = { processed: boolean; status: string }
+
+function normalizePromotionText(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/**
+ * Avisa las promociones vigentes una sola vez, en la primera respuesta de la conversación.
+ * Si la respuesta ya incluye todos los títulos (p. ej. porque el usuario preguntó promociones),
+ * no se duplica.
+ */
+export function appendPromotionAnnouncementToFirstReply(
+  reply: string,
+  announcement: { text: string; titles: string[] } | null
+): string {
+  if (!announcement) return reply
+  const replyNorm = normalizePromotionText(reply)
+  const alreadyIncluded = announcement.titles.every((title) =>
+    replyNorm.includes(normalizePromotionText(title))
+  )
+  if (alreadyIncluded) return reply
+  const maxBase = Math.max(0, 4000 - announcement.text.length - 2)
+  const base = reply.length > maxBase ? reply.slice(0, maxBase).trimEnd() : reply
+  return base ? `${base}\n\n${announcement.text}` : announcement.text
+}
 
 export async function processNextDueBatch(options: WorkerOptions = {}): Promise<WorkerResult> {
   const now = options.now ?? new Date()
@@ -100,14 +148,17 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
     },
   }
   const conversation = await db.chatbotConversation.findUnique({ where: conversationWhere })
+  const workerManagedMode =
+    conversation?.controlMode === 'PRIVACY_PENDING' || conversation?.controlMode === 'PRIVACY_CONFIRM'
   if (
     !conversation ||
-    conversation.controlMode !== 'BOT' ||
-    (conversation.expiresAt && conversation.expiresAt.getTime() <= now.getTime())
+    (conversation.controlMode !== 'BOT' && !workerManagedMode) ||
+    (conversation.controlMode === 'BOT' && conversation.expiresAt && conversation.expiresAt.getTime() <= now.getTime())
   ) {
     return drop('cancelled_conversation')
   }
 
+  const storedSummary = parseConversationSummary(conversation.summary)
   const phone = batch.remoteJid.replace(/@s\.whatsapp\.net$/i, '').replace(/[^0-9]/g, '')
   if (!phone) return drop('cancelled_recipient')
 
@@ -186,25 +237,131 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
   const message = resolvedParts.join('\n').trim().slice(0, CHATBOT_POLICY.maxIncomingTextLength * 4)
   if (!message && !audioFailed) return drop('cancelled_empty_message')
 
-  // Aviso de privacidad: solo a clientes existentes y una sola vez por cliente.
-  if (customer) {
-    try {
-      await sendPrivacyNoticeOnce({
-        tenantId: batch.tenantId,
-        instanceName: batch.instanceName,
-        conversationKey: batch.conversationKey,
-        remoteJid: batch.remoteJid,
-        phone,
-        customerId: customer.id,
-        send: options.send,
-      })
-    } catch (error) {
-      console.error('No se pudo enviar aviso de privacidad del chatbot:', (error as Error).message)
+  // Privacidad: solo los clientes existentes con cédula requieren aceptación previa.
+  // Los leads (nombre + teléfono, sin cédula) se atienden normal.
+  const clientWithCedula = isPrivacyClient(customer)
+  let consentStatus: string | null = null
+  let manualResult: BotAiResult | null = null
+  let acceptedResetToBot = false
+
+  if (customer && clientWithCedula) {
+    const notice = await db.chatbotPrivacyNotice.findUnique({
+      where: { tenantId_customerId: { tenantId: batch.tenantId, customerId: customer.id } },
+      select: { status: true, noticeVersion: true, respondedAt: true },
+    })
+    consentStatus = notice?.status ?? null
+
+    if (conversation.controlMode === 'PRIVACY_CONFIRM') {
+      const decision = classifyPrivacyConfirmation(message)
+      if (decision === 'CONFIRM') {
+        await withdrawPrivacyConsent(batch.tenantId, customer.id, now)
+        let erasureSummary: PrivacyErasureResult | null = null
+        try {
+          erasureSummary = await executePrivacyErasure({
+            tenantId: batch.tenantId,
+            customerId: customer.id,
+            conversationScope: {
+              tenantId: batch.tenantId,
+              instanceName: batch.instanceName,
+              conversationKey: batch.conversationKey,
+            },
+            now,
+            env: process.env,
+          })
+        } catch (erasureError) {
+          console.error('No se pudo completar la eliminación de privacidad:', (erasureError as Error).message)
+        }
+        try {
+          await recordPrivacyWithdrawalAudit({
+            tenantId: batch.tenantId,
+            customerId: customer.id,
+            noticeVersion: notice?.noticeVersion ?? null,
+            now,
+            erasure: erasureSummary ? { ...erasureSummary } : null,
+          })
+        } catch (auditError) {
+          console.error('No se pudo auditar la baja de privacidad:', (auditError as Error).message)
+        }
+        manualResult = {
+          reply: PRIVACY_DELETE_REGISTERED_REPLY,
+          handoff: true,
+          controlMode: 'PRIVACY_HOLD',
+          serverAuthored: true,
+        }
+      } else if (decision === 'CANCEL') {
+        manualResult = {
+          reply: PRIVACY_DELETE_CANCELLED_REPLY,
+          handoff: true,
+          controlMode: 'BOT',
+          serverAuthored: true,
+        }
+      } else {
+        manualResult = {
+          reply: PRIVACY_DELETE_CONFIRM_PROMPT,
+          handoff: true,
+          controlMode: 'PRIVACY_CONFIRM',
+          serverAuthored: true,
+        }
+      }
+    } else if (consentStatus === 'DECLINED') {
+      manualResult = {
+        reply: PRIVACY_DECLINED_REPLY,
+        handoff: true,
+        controlMode: 'HUMAN',
+        serverAuthored: true,
+      }
+    } else if (consentStatus !== 'ACCEPTED') {
+      // Sin registro, PENDING o WITHDRAWN: no se responde con IA; se emite/reemite el enlace.
+      const link = await issuePrivacyNoticeLink({ tenantId: batch.tenantId, customerId: customer.id })
+      if (!link.ok) {
+        if (link.reason === 'accepted') {
+          acceptedResetToBot = true
+        } else if (link.reason === 'declined') {
+          manualResult = {
+            reply: PRIVACY_DECLINED_REPLY,
+            handoff: true,
+            controlMode: 'HUMAN',
+            serverAuthored: true,
+          }
+        } else {
+          manualResult = {
+            reply: 'No puedo enviarte el enlace de privacidad en este momento. Te derivamos con recepción para ayudarte.',
+            handoff: true,
+            controlMode: 'HUMAN',
+            serverAuthored: true,
+          }
+        }
+      } else {
+        const resetNow = isResetCommand(message)
+        if (message && !resetNow) {
+          try {
+            await storePendingPrivacyMessage(batch.tenantId, customer.id, message, now)
+          } catch (pendingError) {
+            console.error('No se pudo guardar el mensaje pendiente de privacidad:', (pendingError as Error).message)
+          }
+        }
+        manualResult = {
+          reply: link.message,
+          handoff: true,
+          controlMode: 'PRIVACY_PENDING',
+          serverAuthored: true,
+        }
+      }
+    } else if (conversation.controlMode === 'PRIVACY_PENDING') {
+      // Aceptó en la página mientras el lote estaba en cola: continúa normal.
+      acceptedResetToBot = true
     }
+  } else if (conversation.controlMode === 'PRIVACY_CONFIRM') {
+    acceptedResetToBot = true
   }
 
   const history = Array.isArray(conversation.history) ? (conversation.history as unknown as AiTurn[]) : []
   const resetRequested = isResetCommand(message)
+  const cleanHistory = resetRequested
+    ? []
+    : history.filter(
+        (turn) => turn && (turn.role === 'user' || turn.role === 'assistant') && typeof turn.content === 'string'
+      )
   const userHistoryContent = message || '[audio]'
   const ai = options.ai ?? generateBotReply
   // Solo se pasa al modelo contexto reciente y datos públicos a través de tools.
@@ -215,6 +372,7 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
     catalog,
     settings,
     generalInfo,
+    privacyConsentStatus: consentStatus,
     customer: customer
       ? {
           membershipActive: customer.membershipActive,
@@ -228,14 +386,15 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
     catalog,
     settings,
     toolContext,
-    history: resetRequested
-      ? []
-      : history.filter((turn) => turn && (turn.role === 'user' || turn.role === 'assistant') && typeof turn.content === 'string'),
+    history: cleanHistory,
+    summary: resetRequested ? null : storedSummary,
     message,
   }
 
   let result: BotAiResult
-  if (!message && audioFailed) {
+  if (manualResult) {
+    result = manualResult
+  } else if (!message && audioFailed) {
     result = {
       reply: 'No pude escuchar tu audio. Te derivamos con recepción para ayudarte.',
       handoff: true,
@@ -252,6 +411,17 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
       console.error('Error generando respuesta del chatbot:', (error as Error).message)
       await db.chatbotBatch.update({ where: { id: batch.id }, data: { status: 'FAILED' } })
       return { processed: true, status: 'ai_error' }
+    }
+  }
+
+  // Promociones informativas: se anuncian una sola vez al iniciar la conversación.
+  const isFirstConversationTurn =
+    history.length === 0 && !resetRequested && !result.handoff && !result.controlMode && !result.reset
+  if (isFirstConversationTurn) {
+    const announcement = buildActivePromotionsAnnouncement(toolContext)
+    const withPromotion = appendPromotionAnnouncementToFirstReply(result.reply, announcement)
+    if (withPromotion !== result.reply) {
+      result = { ...result, reply: withPromotion }
     }
   }
 
@@ -314,28 +484,58 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
     }
   }
 
-  const resetApplied = resetRequested || result.reset === true
+  const resetApplied = !manualResult && (resetRequested || result.reset === true)
   const handoffMode =
     !resetApplied && result.handoff ? result.controlMode ?? 'HUMAN' : null
-  const privacyHold = handoffMode === 'PRIVACY_HOLD'
-  const nextHistory = resetApplied || privacyHold
+  const privacyLocked = handoffMode === 'PRIVACY_HOLD' || handoffMode === 'PRIVACY_PENDING'
+  const nextHistory = resetApplied || privacyLocked
     ? []
     : [
         ...history,
         { role: 'user' as const, content: userHistoryContent },
         { role: 'assistant' as const, content: result.reply },
       ].slice(-12)
-  const conversationUpdate = privacyHold
+
+  // LLM2: resumen estructurado sin datos personales después de responder.
+  let summaryUpdate: {
+    summary?: ChatbotPrisma.NullableJsonNullValueInput | ChatbotPrisma.InputJsonValue
+    summaryUpdatedAt?: Date | null
+  } = {}
+  if (privacyLocked) {
+    summaryUpdate = { summary: ChatbotPrisma.JsonNull, summaryUpdatedAt: null }
+  } else if (!resetApplied && !handoffMode && !manualResult) {
+    const summarize = options.summarize ?? generateConversationSummary
+    try {
+      const updatedSummary: ConversationSummary | null = await summarize({
+        previousSummary: storedSummary,
+        history: cleanHistory,
+        userMessage: userHistoryContent,
+        assistantReply: result.reply,
+      })
+      if (updatedSummary) {
+        summaryUpdate = {
+          summary: updatedSummary as unknown as ChatbotPrisma.InputJsonValue,
+          summaryUpdatedAt: now,
+        }
+      }
+    } catch (error) {
+      console.error('No se pudo generar el resumen estructurado (LLM2):', (error as Error).message)
+    }
+  }
+
+  const conversationUpdate = privacyLocked
     ? {
         history: nextHistory,
-        controlMode: 'PRIVACY_HOLD',
+        controlMode: handoffMode,
         sessionVersion: { increment: 1 },
         lastCommercialInboundAt: null,
         expiresAt: null,
+        ...summaryUpdate,
       }
     : {
         history: nextHistory,
-        ...(handoffMode ? { controlMode: handoffMode } : {}),
+        ...(handoffMode || acceptedResetToBot ? { controlMode: handoffMode ?? 'BOT' } : {}),
+        ...summaryUpdate,
       }
 
   const conversationScope = {

@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma'
 export type ReadOnlyCustomer = {
   id: string
   name: string
+  cedula: string | null
   branch: { id: string; name: string; code: string } | null
   membershipActive: boolean
   membershipExpiry: Date | null
@@ -10,11 +11,53 @@ export type ReadOnlyCustomer = {
 }
 
 /**
- * Puente de solo lectura hacia Club.
- * El chatbot puede reconocer al socio por su número dentro de la misma empresa
- * y usar como referencia la sede de su último pago, pero nunca crea ni modifica
- * Customer, Wallet, Payment u otros registros de Club.
+ * Puente de lectura hacia Club.
+ * El chatbot reconoce al socio por su número dentro de la misma empresa y usa
+ * como referencia la sede de su último pago. No modifica pagos, membresías ni
+ * billeteras; solo puede crear un lead (nombre + teléfono, sin cédula) cuando
+ * un número nuevo escribe al bot.
  */
+export async function createLeadCustomerIfMissing(input: {
+  tenantId: string
+  phone: string
+  name?: string | null
+}): Promise<{ id: string; created: boolean }> {
+  if (!input.phone) throw new Error('Teléfono requerido para lead')
+  const existing = await prisma.customer.findFirst({
+    where: { tenantId: input.tenantId, phone: input.phone },
+    select: { id: true },
+  })
+  if (existing) return { id: existing.id, created: false }
+
+  const cleanName = String(input.name ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 100)
+  const name = cleanName.length >= 2 ? cleanName : 'Posible cliente'
+  try {
+    const created = await prisma.customer.create({
+      data: {
+        tenantId: input.tenantId,
+        name,
+        phone: input.phone,
+        isLead: true,
+        leadSource: 'CHATBOT',
+        wallets: { create: { tenantId: input.tenantId, balance: 0 } },
+      },
+      select: { id: true },
+    })
+    return { id: created.id, created: true }
+  } catch (error) {
+    if ((error as { code?: string })?.code === 'P2002') {
+      const raced = await prisma.customer.findFirst({
+        where: { tenantId: input.tenantId, phone: input.phone },
+        select: { id: true },
+      })
+      if (raced) return { id: raced.id, created: false }
+    }
+    throw error
+  }
+}
 export async function lookupCustomerReadOnly(tenantId: string, phone: string): Promise<ReadOnlyCustomer | null> {
   if (!phone) return null
   const customer = await prisma.customer.findFirst({
@@ -22,6 +65,7 @@ export async function lookupCustomerReadOnly(tenantId: string, phone: string): P
     select: {
       id: true,
       name: true,
+      cedula: true,
       membershipActive: true,
       membershipExpiry: true,
       wallets: {
@@ -47,6 +91,7 @@ export async function lookupCustomerReadOnly(tenantId: string, phone: string): P
   return {
     id: customer.id,
     name: customer.name,
+    cedula: customer.cedula ?? null,
     branch: payment?.branch ?? null,
     membershipActive: customer.membershipActive,
     membershipExpiry: customer.membershipExpiry,

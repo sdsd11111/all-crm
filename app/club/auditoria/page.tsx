@@ -33,6 +33,7 @@ const ACTION_LABELS: Record<string, string> = {
   BRANCH_CREATE: 'Creó sede',
   BRANCH_SWITCH: 'Cambió de sede',
   CONFIG_UPDATE: 'Cambió configuración',
+  CHATBOT_PROMOTIONS_UPDATE: 'Editó promociones del bot',
   PLAN_CREATE: 'Creó plan',
   PLAN_UPDATE: 'Editó plan',
   PLAN_DELETE: 'Eliminó plan',
@@ -94,6 +95,17 @@ function detailLines(log: AuditEntry): string[] {
         lines.push('Cashback: $0.00')
       }
       if (m.isCouplePlan) lines.push(`Plan pareja con: ${m.partnerName || '—'}`)
+      if (Number(m.cashbackPartnerAmt ?? 0) > 0) {
+        lines.push(`Cashback a pareja: ${money(m.cashbackPartnerAmt)}`)
+      }
+      break
+    }
+    case 'CHATBOT_PROMOTIONS_UPDATE': {
+      lines.push(`Origen: ${m.source === 'LANDING' ? 'Landing' : 'Panel ALLCRM'}`)
+      if (Array.isArray(m.after)) {
+        const total = m.after.reduce((sum: number, item: any) => sum + Number(item?.count ?? 0), 0)
+        lines.push(`Promociones guardadas: ${total}`)
+      }
       break
     }
     case 'PAYMENT_REJECT': {

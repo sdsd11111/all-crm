@@ -4,12 +4,39 @@ $ErrorActionPreference = 'Stop'
 $keyDst = "$PSScriptRoot\vps-entrada\agenda_vps_nueva"
 $vpsHost = "root@178.238.238.158"
 
+function Get-RequiredLocalEnvValue {
+  param([string]$Name)
+  $pattern = '^\s*' + [regex]::Escape($Name) + '\s*='
+  $candidates = @(
+    (Join-Path $PSScriptRoot '.env.local'),
+    (Join-Path $PSScriptRoot 'vps-entrada\deploy.env.local')
+  )
+  foreach ($path in $candidates) {
+    if (Test-Path $path) {
+      $line = Get-Content $path | Where-Object { $_ -match $pattern } | Select-Object -Last 1
+      if ($line) {
+        $value = ($line -split '=', 2)[1].Trim().Trim('"').Trim("'")
+        if ($value) { return $value }
+      }
+    }
+  }
+  $fromEnv = [Environment]::GetEnvironmentVariable($Name)
+  if ($fromEnv) { return $fromEnv.Trim() }
+  throw "Falta $Name en dashboard/.env.local, vps-entrada/deploy.env.local o variable de entorno."
+}
+
+$portalUrl = 'https://www.titanusfitness.com/privacidad'
+$eraseSecret = Get-RequiredLocalEnvValue -Name 'CHATBOT_PRIVACY_ERASE_SECRET'
+if ($eraseSecret.Length -lt 32 -or $eraseSecret -notmatch '^[A-Za-z0-9_\-]+$') {
+  throw 'CHATBOT_PRIVACY_ERASE_SECRET debe tener 32+ caracteres y solo letras/números/_-'
+}
+
 Write-Host "==========================================" -ForegroundColor Cyan
 Write-Host "       Desplegando ALL-CRM al VPS         " -ForegroundColor Cyan
 Write-Host "==========================================" -ForegroundColor Cyan
 
 # 1. Clonar o actualizar el repositorio en el VPS
-Write-Host "`n[1/3] Sincronizando repositorio en el VPS..." -ForegroundColor Yellow
+Write-Host "`n[1/4] Sincronizando repositorio en el VPS..." -ForegroundColor Yellow
 $remoteGitCmd = @'
 if [ ! -d "/root/all-crm/.git" ]; then
     echo "Carpeta no inicializada como git. Limpiando y clonando de nuevo..."
@@ -26,16 +53,33 @@ git pull origin main
 & ssh -i $keyDst -o StrictHostKeyChecking=no $vpsHost ($remoteGitCmd -replace "`r", "")
 if ($LASTEXITCODE -ne 0) { throw "Fallo sincronizando el repositorio en el VPS (SSH/git)." }
 
-# 2. Las variables de entorno viven SOLO en el servidor (/root/all-crm/.env.local).
-#    No se sincronizan desde local para no sobrescribir la conexión a la DB del VPS.
-#    Antes de desplegar el chatbot, agregar en el VPS:
-#    CHATBOT_DATABASE_URL, CHATBOT_CONVERSATION_SECRET, CHATBOT_AI_PROVIDER,
-#    GROQ_API_KEY (u OPENAI_API_KEY), CHATBOT_INGRESS_TENANT_SLUGS=fitzone-demo,
-#    CHATBOT_SEND_ENABLED=false (true solo cuando se pruebe envío real).
-Write-Host "`n[2/3] Usando .env.local existente en el VPS (no se sobrescribe)..." -ForegroundColor Yellow
+# 2. Actualizar en el VPS las variables de privacidad nuevas (sin tocar el resto de .env.local).
+#    El secreto se lee de dashboard/.env.local (ignorado por git) o de la variable de entorno.
+Write-Host "`n[2/4] Actualizando variables de privacidad en .env.local del VPS..." -ForegroundColor Yellow
+$remoteEnvScript = @'
+set -e
+ENV_FILE="/root/all-crm/.env.local"
+mkdir -p /root/all-crm
+touch "$ENV_FILE"
+upsert_env() {
+  local key="$1"
+  local value="$2"
+  if grep -q "^${key}=" "$ENV_FILE"; then
+    sed -i "s|^${key}=.*|${key}=${value}|" "$ENV_FILE"
+  else
+    printf '\n%s=%s\n' "$key" "$value" >> "$ENV_FILE"
+  fi
+}
+upsert_env "CHATBOT_PRIVACY_PORTAL_URL" "__PORTAL_URL__"
+upsert_env "CHATBOT_PRIVACY_ERASE_SECRET" "__ERASE_SECRET__"
+echo "Variables de privacidad verificadas en .env.local del VPS."
+'@
+$remoteEnvScript = $remoteEnvScript.Replace('__PORTAL_URL__', $portalUrl).Replace('__ERASE_SECRET__', $eraseSecret)
+($remoteEnvScript -replace "`r", "") | & ssh -i $keyDst -o StrictHostKeyChecking=no $vpsHost "bash -s"
+if ($LASTEXITCODE -ne 0) { throw "Fallo actualizando .env.local en el VPS." }
 
-# 3. Levantar Docker
-Write-Host "`n[3/3] Reconstruyendo contenedor Docker all-crm-app..." -ForegroundColor Yellow
+# 3. Levantar Docker, aplicar SQL y reiniciar worker
+Write-Host "`n[3/4] Reconstruyendo contenedores Docker..." -ForegroundColor Yellow
 $dockerCmd = @'
 set -e
 cd /root/all-crm
@@ -52,6 +96,6 @@ docker ps --filter "name=all-crm-app" --filter "name=all-crm-chatbot-worker"
 & ssh -i $keyDst -o StrictHostKeyChecking=no $vpsHost ($dockerCmd -replace "`r", "")
 if ($LASTEXITCODE -ne 0) { throw "Fallo reconstruyendo o migrando el chatbot en el VPS." }
 
+Write-Host "`n[4/4] Verificación de variables y contenedores completada." -ForegroundColor Yellow
 Write-Host "`nDespliegue completado con éxito en el puerto 3008." -ForegroundColor Green
 Write-Host "Puedes verificar en: http://178.238.238.158:3008" -ForegroundColor Green
-

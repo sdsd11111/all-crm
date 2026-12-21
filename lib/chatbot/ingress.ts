@@ -1,4 +1,5 @@
 import { createHash, createHmac } from 'node:crypto'
+import { Prisma as ChatbotPrisma } from '@/lib/generated/chatbot-client'
 import { prisma } from '@/lib/prisma'
 import { getChatbotDb } from './db'
 import { CHATBOT_POLICY } from './config'
@@ -8,7 +9,11 @@ import {
   type ClubStateSnapshot,
   type IngressRoute,
 } from './classifier'
-import { getActiveClubStateTypesReadOnly, lookupCustomerReadOnly } from './club-bridge'
+import {
+  createLeadCustomerIfMissing,
+  getActiveClubStateTypesReadOnly,
+  lookupCustomerReadOnly,
+} from './club-bridge'
 import { HUMAN_REPLY, PRIVACY_REPLY } from './tools'
 import { sendTextViaEvolution } from './evolution-send'
 import { encodeAudioMarker } from './audio'
@@ -24,11 +29,24 @@ export type ChatbotIngressInput = {
   hasMedia: boolean
   isAudio?: boolean
   audioMimeType?: string | null
+  senderName?: string | null
 }
 
 export type ChatbotIngressResult = {
   stop: boolean
   status?: string
+}
+
+export const MEDIA_NOTICE_REPLY =
+  'Por ahora no puedo ver imágenes, videos ni archivos. Escríbeme tu consulta en texto y con gusto te ayudo.'
+export const AUDIO_DISABLED_REPLY =
+  'Por ahora no puedo escuchar notas de voz. Escríbeme tu consulta en texto y con gusto te ayudo.'
+export const AUDIO_PENDING_CLUB_REPLY =
+  'Por ahora no puedo procesar notas de voz mientras completas el proceso en curso. Escríbeme en texto, por favor.'
+
+export function buildMediaNoticeReply(isAudio: boolean, audioAllowed: boolean): string {
+  if (!isAudio) return MEDIA_NOTICE_REPLY
+  return audioAllowed ? AUDIO_PENDING_CLUB_REPLY : AUDIO_DISABLED_REPLY
 }
 
 function conversationSecret(): string {
@@ -119,11 +137,13 @@ export async function routeIncomingMessageToChatbot(
   }
 
   let clubState: ClubStateSnapshot
+  let existingCustomer: Awaited<ReturnType<typeof lookupCustomerReadOnly>> = null
   try {
     const [types, customer] = await Promise.all([
       getActiveClubStateTypesReadOnly(input.tenantId, input.phone),
       lookupCustomerReadOnly(input.tenantId, input.phone),
     ])
+    existingCustomer = customer
     clubState = clubStateFrom(types, Boolean(customer))
   } catch (error) {
     console.error('No se pudo leer estado de Club para clasificar:', (error as Error).message)
@@ -167,14 +187,18 @@ export async function routeIncomingMessageToChatbot(
   try {
     const conversation = await db.chatbotConversation.findUnique({ where: conversationWhere })
     if (conversation && conversation.controlMode !== 'BOT') {
-      // /reset puede devolver el control desde atención humana, pero nunca
-      // borra ni sale de una retención de privacidad. Una solicitud explícita
-      // de privacidad siempre pasa a PRIVACY_HOLD aunque esté en HUMAN.
-      if (!resetRequested || conversation.controlMode === 'PRIVACY_HOLD') {
-        route =
-          initialRoute === 'privacy' || conversation.controlMode === 'PRIVACY_HOLD'
-            ? 'privacy'
-            : 'human'
+      const workerManaged =
+        conversation.controlMode === 'PRIVACY_PENDING' || conversation.controlMode === 'PRIVACY_CONFIRM'
+      if (!workerManaged) {
+        // /reset puede devolver el control desde atención humana, pero nunca
+        // borra ni sale de una retención de privacidad. Una solicitud explícita
+        // de privacidad siempre pasa a PRIVACY_HOLD aunque esté en HUMAN.
+        if (!resetRequested || conversation.controlMode === 'PRIVACY_HOLD') {
+          route =
+            initialRoute === 'privacy' || conversation.controlMode === 'PRIVACY_HOLD'
+              ? 'privacy'
+              : 'human'
+        }
       }
     }
   } catch (error) {
@@ -182,8 +206,24 @@ export async function routeIncomingMessageToChatbot(
     return { stop: true, status: 'chatbot_contingency' }
   }
 
-  if (route === 'privacy' || route === 'human' || route === 'media') {
+  if (route === 'privacy' || route === 'human') {
     return recordHandoff(db, input, conversationKey, route, conversationWhere)
+  }
+  if (route === 'media') {
+    return recordMediaNotice(db, input, conversationKey, audioAllowed)
+  }
+
+  // Los números nuevos que escriben al bot se registran como lead (nombre + teléfono, sin cédula).
+  if (!existingCustomer && (route === 'bot' || route === 'audio')) {
+    try {
+      await createLeadCustomerIfMissing({
+        tenantId: input.tenantId,
+        phone: input.phone,
+        name: input.senderName ?? null,
+      })
+    } catch (error) {
+      console.error('No se pudo registrar lead del chatbot:', (error as Error).message)
+    }
   }
 
   return enqueueBotMessage(db, input, integration, conversationKey, conversationWhere)
@@ -198,21 +238,50 @@ type ConversationWhere = {
   }
 }
 
+async function recordMediaNotice(
+  db: ChatbotDb,
+  input: ChatbotIngressInput,
+  conversationKey: string,
+  audioAllowed: boolean
+): Promise<ChatbotIngressResult> {
+  const replyText = buildMediaNoticeReply(Boolean(input.isAudio), audioAllowed)
+  try {
+    await db.chatbotInboundEvent.create({
+      data: {
+        tenantId: input.tenantId,
+        instanceName: input.instanceName!,
+        messageId: input.messageId!,
+        conversationKey,
+        remoteJid: input.remoteJid,
+        route: 'media',
+        text: null,
+        status: 'NOTICED',
+      },
+    })
+  } catch (error) {
+    if (isUniqueConflict(error)) return { stop: true, status: 'duplicate' }
+    console.error('No se pudo registrar el aviso de multimedia del chatbot:', (error as Error).message)
+    return { stop: true, status: 'media_notice_failed' }
+  }
+  // Aviso fijo sin IA y sin cambiar el modo de la conversación: el bot sigue disponible.
+  try {
+    await deliverFixedReply(db, input, conversationKey, replyText, 'chatbot-media')
+  } catch (error) {
+    console.error('No se pudo enviar el aviso de multimedia del chatbot:', (error as Error).message)
+  }
+  return { stop: true, status: 'media_noticed' }
+}
+
 async function recordHandoff(
   db: ChatbotDb,
   input: ChatbotIngressInput,
   conversationKey: string,
-  route: 'privacy' | 'human' | 'media',
+  route: 'privacy' | 'human',
   conversationWhere: ConversationWhere
 ): Promise<ChatbotIngressResult> {
-  const status = route === 'privacy' ? 'privacy_handoff' : route === 'media' ? 'media_unsupported' : 'human_handoff'
+  const status = route === 'privacy' ? 'privacy_handoff' : 'human_handoff'
   const controlMode = route === 'privacy' ? 'PRIVACY_HOLD' : 'HUMAN'
-  const replyText =
-    route === 'privacy'
-      ? PRIVACY_REPLY
-      : route === 'media'
-        ? 'Por ahora solo puedo atender mensajes de texto. Te derivamos con recepción para ayudarte.'
-        : HUMAN_REPLY
+  const replyText = route === 'privacy' ? PRIVACY_REPLY : HUMAN_REPLY
   try {
     await db.$transaction(async (tx) => {
       await tx.chatbotInboundEvent.create({
@@ -257,7 +326,7 @@ async function recordHandoff(
     })
     // Acuse fijo del servidor (sin IA y sin contenido sensible) para que la persona no quede en silencio.
     try {
-      await deliverHandoffReply(db, input, conversationKey, replyText)
+      await deliverFixedReply(db, input, conversationKey, replyText, 'chatbot-handoff')
     } catch (error) {
       console.error('No se pudo enviar acuse de derivación del chatbot:', (error as Error).message)
     }
@@ -270,14 +339,15 @@ async function recordHandoff(
   }
 }
 
-async function deliverHandoffReply(
+async function deliverFixedReply(
   db: ChatbotDb,
   input: ChatbotIngressInput,
   conversationKey: string,
-  text: string
+  text: string,
+  idempotencyPrefix: string
 ): Promise<void> {
   const idempotencyKey = createHash('sha256')
-    .update(`chatbot-handoff:${input.messageId}`)
+    .update(`${idempotencyPrefix}:${input.messageId}`)
     .digest('hex')
   let outbox = await db.chatbotOutbox.findUnique({ where: { idempotencyKey } })
   if (!outbox) {
@@ -364,17 +434,33 @@ async function enqueueBotMessage(
       })
 
       const conversation = await tx.chatbotConversation.findUnique({ where: conversationWhere })
+      let sessionExpired = false
       if (conversation) {
-        if (conversation.controlMode !== 'BOT' && (!resetRequested || conversation.controlMode === 'PRIVACY_HOLD')) {
+        const workerManaged =
+          conversation.controlMode === 'PRIVACY_PENDING' || conversation.controlMode === 'PRIVACY_CONFIRM'
+        if (
+          conversation.controlMode !== 'BOT' &&
+          !workerManaged &&
+          (!resetRequested || conversation.controlMode === 'PRIVACY_HOLD')
+        ) {
           return { stop: true, status: conversation.controlMode === 'PRIVACY_HOLD' ? 'privacy_handoff' : 'human_handoff' }
         }
+        // A las 720 h la sesión vencida se ignora: se limpia historial y resumen antes de continuar.
+        sessionExpired = Boolean(
+          conversation.controlMode === 'BOT' &&
+            conversation.expiresAt &&
+            new Date(conversation.expiresAt).getTime() <= now.getTime()
+        )
         // Solo un entrante comercial válido renueva los 720 h.
         await tx.chatbotConversation.update({
           where: conversationWhere,
           data: {
             lastCommercialInboundAt: now,
             expiresAt,
-            ...(resetRequested ? { controlMode: 'BOT', history: [] } : {}),
+            ...(resetRequested || sessionExpired ? { controlMode: 'BOT', history: [] } : {}),
+            ...(sessionExpired
+              ? { summary: ChatbotPrisma.JsonNull, summaryUpdatedAt: null, sessionVersion: { increment: 1 } }
+              : {}),
           },
         })
       } else {
@@ -393,7 +479,7 @@ async function enqueueBotMessage(
       }
 
       const batch = await tx.chatbotBatch.findUnique({ where: conversationWhere })
-      if (!resetRequested && batch && batch.activationVersion === integration.activationVersion && batch.status === 'PENDING') {
+      if (!resetRequested && !sessionExpired && batch && batch.activationVersion === integration.activationVersion && batch.status === 'PENDING') {
         const oldParts = Array.isArray(batch.parts) ? (batch.parts as string[]) : []
         await tx.chatbotBatch.update({
           where: conversationWhere,

@@ -1,0 +1,202 @@
+import { NextResponse } from 'next/server'
+import { prisma } from '@/lib/prisma'
+import { requireGymAdmin } from '@/lib/api-guard'
+import { getChatbotDb } from '@/lib/chatbot/db'
+import {
+  DEFAULT_CHATBOT_SETTINGS,
+  defaultBranchSettings,
+  parseChatbotSettingsUpdate,
+  validateChatbotSettings,
+  type BranchSettings,
+  type ChatbotSettings,
+} from '@/lib/chatbot/settings'
+import { recordAudit } from '@/lib/audit'
+import { normalizeGymRole } from '@/lib/permissions'
+
+export const dynamic = 'force-dynamic'
+
+async function loadActiveBranches(tenantId: string) {
+  return prisma.branch.findMany({
+    where: { tenantId, isActive: true },
+    select: { id: true, name: true, code: true, isMain: true },
+    orderBy: [{ isMain: 'desc' }, { createdAt: 'asc' }],
+  })
+}
+
+function mergeWithActiveBranches(
+  branches: Array<{ id: string; name: string; code: string; isMain: boolean }>,
+  settings: ChatbotSettings
+): ChatbotSettings {
+  const existingByBranch = new Map(settings.branches.map((branch) => [branch.branchId, branch]))
+  return {
+    branches: branches.map((branch) => existingByBranch.get(branch.id) ?? defaultBranchSettings(branch.id)),
+  }
+}
+
+function promotionsFingerprint(settings: ChatbotSettings): string {
+  return JSON.stringify(
+    settings.branches.map((branch) => ({
+      branchId: branch.branchId,
+      promotions: branch.promotions,
+    }))
+  )
+}
+
+function promotionsSummary(settings: ChatbotSettings): Array<{ branchId: string; count: number; titles: string[] }> {
+  return settings.branches.map((branch) => ({
+    branchId: branch.branchId,
+    count: branch.promotions.length,
+    titles: branch.promotions.map((promo) => promo.title).slice(0, 20),
+  }))
+}
+
+export async function GET(req: Request) {
+  try {
+    const { ctx, errorResponse } = await requireGymAdmin(req)
+    if (errorResponse) return errorResponse
+    if (!ctx) return NextResponse.json({ success: false, error: 'No autorizado' }, { status: 401 })
+
+    const branches = await loadActiveBranches(ctx.tenantId)
+    const db = getChatbotDb()
+    const row = await db.chatbotSettings.findUnique({ where: { tenantId: ctx.tenantId } })
+
+    let version = 0
+    let settings: ChatbotSettings = DEFAULT_CHATBOT_SETTINGS
+    if (row) {
+      const parsed = validateChatbotSettings({ branches: row.branches })
+      if (!parsed.ok) {
+        return NextResponse.json(
+          { success: false, error: 'La configuración del bot almacenada es inválida. Revisa la landing o la base del chatbot.' },
+          { status: 500 }
+        )
+      }
+      version = row.version
+      settings = parsed.value
+    }
+    settings = mergeWithActiveBranches(branches, settings)
+
+    return NextResponse.json({
+      success: true,
+      version,
+      branches,
+      settings,
+    })
+  } catch (error: any) {
+    return NextResponse.json(
+      { success: false, error: error?.message || 'No se pudo cargar la configuración del bot' },
+      { status: error?.status || 500 }
+    )
+  }
+}
+
+export async function PUT(req: Request) {
+  try {
+    const { ctx, errorResponse } = await requireGymAdmin(req)
+    if (errorResponse) return errorResponse
+    if (!ctx) return NextResponse.json({ success: false, error: 'No autorizado' }, { status: 401 })
+
+    const body = await req.json().catch(() => null)
+    const branches = await loadActiveBranches(ctx.tenantId)
+    const parsed = parseChatbotSettingsUpdate(body, branches.map((branch) => branch.id))
+    if (!parsed.ok) {
+      return NextResponse.json(
+        { success: false, error: parsed.errors[0] || 'Configuración inválida', details: parsed.errors },
+        { status: 400 }
+      )
+    }
+
+    const db = getChatbotDb()
+    const existing = await db.chatbotSettings.findUnique({ where: { tenantId: ctx.tenantId } })
+
+    let beforeSettings: ChatbotSettings = DEFAULT_CHATBOT_SETTINGS
+    if (existing) {
+      const parsedExisting = validateChatbotSettings({ branches: existing.branches })
+      if (parsedExisting.ok) beforeSettings = parsedExisting.value
+    }
+
+    let saved
+    let version = 0
+    const nextBranches: BranchSettings[] = parsed.value.settings.branches
+    const now = new Date()
+
+    if (!existing) {
+      if (parsed.value.expectedVersion !== 0) {
+        return NextResponse.json(
+          { success: false, error: 'La configuración cambió. Recarga antes de guardar.' },
+          { status: 409 }
+        )
+      }
+      try {
+        saved = await db.chatbotSettings.create({
+          data: {
+            tenantId: ctx.tenantId,
+            branches: nextBranches,
+            version: 1,
+            updatedBy: ctx.staffId || ctx.role || 'ADMIN',
+            updatedAt: now,
+          },
+        })
+        version = saved.version
+      } catch (error) {
+        if ((error as { code?: string })?.code === 'P2002') {
+          return NextResponse.json(
+            { success: false, error: 'La configuración cambió. Recarga antes de guardar.' },
+            { status: 409 }
+          )
+        }
+        throw error
+      }
+    } else {
+      if (existing.version !== parsed.value.expectedVersion) {
+        return NextResponse.json(
+          { success: false, error: 'La configuración cambió. Recarga antes de guardar.' },
+          { status: 409 }
+        )
+      }
+      const updated = await db.chatbotSettings.updateMany({
+        where: { tenantId: ctx.tenantId, version: parsed.value.expectedVersion },
+        data: {
+          branches: nextBranches,
+          version: { increment: 1 },
+          updatedBy: ctx.staffId || ctx.role || 'ADMIN',
+          updatedAt: now,
+        },
+      })
+      if (updated.count === 0) {
+        return NextResponse.json(
+          { success: false, error: 'La configuración cambió. Recarga antes de guardar.' },
+          { status: 409 }
+        )
+      }
+      saved = await db.chatbotSettings.findUnique({ where: { tenantId: ctx.tenantId } })
+      if (!saved) throw new Error('No se pudo leer la configuración guardada')
+      version = saved.version
+    }
+
+    const afterSettings = parsed.value.settings
+    if (promotionsFingerprint(beforeSettings) !== promotionsFingerprint(afterSettings)) {
+      const actorType = normalizeGymRole(ctx.role) ?? 'OWNER'
+      await recordAudit({
+        tenantId: ctx.tenantId,
+        actor: { type: actorType, id: ctx.staffId ?? null, role: ctx.role || 'OWNER' },
+        branchId: null,
+        action: 'CHATBOT_PROMOTIONS_UPDATE',
+        entityType: 'ChatbotSettings',
+        entityId: ctx.tenantId,
+        metadata: {
+          source: 'ALLCRM_PANEL',
+          version,
+          before: promotionsSummary(beforeSettings),
+          after: promotionsSummary(afterSettings),
+        },
+      })
+    }
+
+    return NextResponse.json({ success: true, version, settings: { branches: nextBranches } })
+  } catch (error: any) {
+    return NextResponse.json(
+      { success: false, error: error?.message || 'No se pudo guardar la configuración del bot' },
+      { status: error?.status || 500 }
+    )
+  }
+}

@@ -19,7 +19,13 @@ import {
   type ClubStateSnapshot,
 } from '../../lib/chatbot/classifier'
 import { validateBotReply } from '../../lib/chatbot/guardrails'
-import { buildConversationKey } from '../../lib/chatbot/ingress'
+import {
+  AUDIO_DISABLED_REPLY,
+  AUDIO_PENDING_CLUB_REPLY,
+  MEDIA_NOTICE_REPLY,
+  buildConversationKey,
+  buildMediaNoticeReply,
+} from '../../lib/chatbot/ingress'
 import {
   buildSystemPrompt,
   generateBotReply,
@@ -29,19 +35,27 @@ import {
 import {
   BOT_TOOL_DEFINITIONS,
   BOT_TOOL_NAMES,
+  buildActivePromotionsAnnouncement,
   executeBotTool,
   type BotToolContext,
 } from '../../lib/chatbot/tools'
+import { appendPromotionAnnouncementToFirstReply } from '../../lib/chatbot/worker'
 import {
   decodeAudioMarker,
   encodeAudioMarker,
   isAudioMarker,
   transcribeAudioWithGemini,
 } from '../../lib/chatbot/audio'
+import { eraseLandingPrivacyResponses } from '../../lib/chatbot/privacy-erasure'
+import { generateConversationSummary, parseConversationSummary } from '../../lib/chatbot/summary'
+import { purgeExpiredConversations } from '../../lib/chatbot/purge'
 import {
+  PRIVACY_DELETE_CONFIRM_PROMPT as NOTICE_DELETE_CONFIRM_PROMPT,
   buildPrivacyNoticeMessage,
   buildPrivacyNoticeUrl,
+  classifyPrivacyConfirmation,
   hashPrivacyToken,
+  isPrivacyClient,
   resolvePrivacyPortalUrl,
 } from '../../lib/chatbot/privacy-notice'
 
@@ -474,6 +488,63 @@ test('clasificador de entrada: Club, bot, privacidad, humano y multimedia', () =
   assert.equal(classify('No más promociones por favor'), 'bot')
 })
 
+test('promociones informativas: anuncio único al iniciar la conversación', () => {
+  // La promo base del fixture está vencida para toolContext.now (2026-12-17): no se anuncia.
+  assert.equal(buildActivePromotionsAnnouncement(toolContext), null)
+
+  const activeSettings: ChatbotSettings = {
+    branches: settings.branches.map((branch) =>
+      branch.branchId === 'b-centro'
+        ? {
+            ...branch,
+            promotions: [
+              {
+                title: 'Promo activa',
+                description: 'Dos semanas de inscripción gratis',
+                startDate: '2026-12-10',
+                endDate: '2026-12-31',
+                active: true,
+              },
+              {
+                title: 'Promo apagada',
+                description: 'No debe salir',
+                startDate: '2026-12-10',
+                endDate: '2026-12-31',
+                active: false,
+              },
+            ],
+          }
+        : branch
+    ),
+  }
+  const announcement = buildActivePromotionsAnnouncement({ ...toolContext, settings: activeSettings })
+  assert.ok(announcement)
+  assert.match(announcement.text, /Promociones vigentes/)
+  assert.match(announcement.text, /Centro: Promo activa/)
+  assert.match(announcement.text, /no modifican el precio oficial/)
+  assert.equal(announcement.text.includes('Promo apagada'), false)
+  assert.deepEqual(announcement.titles, ['Promo activa'])
+
+  const withPromo = appendPromotionAnnouncementToFirstReply('Hola, ¿en qué te ayudo?', announcement)
+  assert.equal(withPromo, `Hola, ¿en qué te ayudo?\n\n${announcement.text}`)
+  // Si la primera respuesta ya menciona la promoción, no se duplica.
+  assert.equal(
+    appendPromotionAnnouncementToFirstReply('Sí, tenemos Promo activa este mes.', announcement),
+    'Sí, tenemos Promo activa este mes.'
+  )
+  assert.equal(appendPromotionAnnouncementToFirstReply('Hola', null), 'Hola')
+})
+
+test('multimedia: aviso fijo de imagen/video o audio sin derivar a humano', () => {
+  assert.equal(buildMediaNoticeReply(false, false), MEDIA_NOTICE_REPLY)
+  assert.match(MEDIA_NOTICE_REPLY, /no puedo ver imágenes, videos ni archivos/i)
+  assert.equal(buildMediaNoticeReply(false, true), MEDIA_NOTICE_REPLY)
+  assert.equal(buildMediaNoticeReply(true, false), AUDIO_DISABLED_REPLY)
+  assert.match(AUDIO_DISABLED_REPLY, /no puedo escuchar notas de voz/i)
+  assert.equal(buildMediaNoticeReply(true, true), AUDIO_PENDING_CLUB_REPLY)
+  assert.match(AUDIO_PENDING_CLUB_REPLY, /mientras completas el proceso en curso/i)
+})
+
 test('guardrails del servidor: bloquea precios y enlaces inventados por la IA', () => {
   const context = makeAiContext({ message: '¿Cuánto cuesta el plan mensual?' })
 
@@ -546,8 +617,9 @@ test('herramientas registradas: catálogo de tools sin datos de tenant en argume
     'consultar_cashback',
     'derivar_privacidad',
     'derivar_humano',
+    'solicitar_baja_privacidad',
   ])
-  assert.equal(BOT_TOOL_DEFINITIONS.length, 10)
+  assert.equal(BOT_TOOL_DEFINITIONS.length, 11)
   assert.equal(BOT_TOOL_NAMES.includes('reiniciar_conversacion'), false)
   for (const definition of BOT_TOOL_DEFINITIONS) {
     assert.equal(definition.type, 'function')
@@ -756,6 +828,24 @@ test('derivar_privacidad y derivar_humano: control del servidor; reinicio solo p
   assert.equal(human.handoff, true)
   assert.equal(human.controlMode, 'HUMAN')
 
+  // Baja de privacidad: pide confirmación solo si el cliente ya aceptó el aviso.
+  const deletionAccepted = executeBotTool(
+    'solicitar_baja_privacidad',
+    {},
+    { ...toolContext, privacyConsentStatus: 'ACCEPTED' }
+  )
+  assert.equal(deletionAccepted.handoff, true)
+  assert.equal(deletionAccepted.controlMode, 'PRIVACY_CONFIRM')
+  assert.match(deletionAccepted.directReply ?? '', /Responde SÍ para confirmar o NO para cancelar/)
+  const deletionNotAccepted = executeBotTool(
+    'solicitar_baja_privacidad',
+    {},
+    { ...toolContext, privacyConsentStatus: 'PENDING' }
+  )
+  assert.equal(deletionNotAccepted.handoff, true)
+  assert.equal(deletionNotAccepted.controlMode, 'HUMAN')
+  assert.match(deletionNotAccepted.directReply ?? '', /primero necesitas haber aceptado/)
+
   // La IA ya no puede reiniciar la conversación por su cuenta; solo /reset determinista.
   const resetTool = executeBotTool('reiniciar_conversacion', {}, toolContext)
   assert.equal(resetTool.ok, false)
@@ -769,6 +859,23 @@ test('IA con herramientas: prompt sin catálogo ni datos de socio y parseo compa
   assert.match(prompt, /consultar_planes/)
   assert.match(prompt, /No tienes acceso directo a saldos/)
   assert.match(prompt, /Nunca inventes/)
+  assert.match(prompt, /en el mismo turno llama a derivar_privacidad y a las herramientas comerciales/)
+  assert.match(prompt, /en el mismo turno llama a derivar_humano y a las herramientas comerciales/)
+  assert.match(prompt, /solicitar_baja_privacidad/)
+  const promptWithSummary = buildSystemPrompt(
+    makeAiContext({
+      summary: {
+        tema: 'Planes',
+        sede: 'Centro',
+        planConsultado: 'Mensual',
+        opcionesMostradas: ['Mensual', 'Trimestral'],
+        eleccionExplicita: null,
+        preguntaPendiente: 'duración',
+      },
+    })
+  )
+  assert.match(promptWithSummary, /Contexto comercial previo/)
+  assert.match(promptWithSummary, /opcionesMostradas/)
   assert.doesNotMatch(prompt, /"price":"30\.00"/)
   assert.doesNotMatch(prompt, /\bCentro\b/)
   assert.doesNotMatch(prompt, /42\.50/)
@@ -858,7 +965,7 @@ test('IA con herramientas: loop de tool calling, respuesta sensible directa y pr
     assert.equal(result.handoff, false)
     assert.equal(requests.length, 2)
     assert.match(requests[0].url, /^https:\/\/api\.groq\.com\/openai\/v1\/chat\/completions$/)
-    assert.equal((requests[0].body.tools as unknown[]).length, 10)
+    assert.equal((requests[0].body.tools as unknown[]).length, 11)
     assert.equal(requests[0].body.response_format, undefined)
 
     const firstPayload = JSON.stringify(requests[0].body)
@@ -1006,12 +1113,243 @@ test('IA con herramientas: loop de tool calling, respuesta sensible directa y pr
     const result = await generateBotReply(makeAiContext({ message: 'hola' }), fakeFetch)
     assert.match(requestedUrl, /^https:\/\/api\.deepseek\.com\/chat\/completions$/)
     assert.equal(requestBody.model, 'deepseek-chat')
-    assert.equal((requestBody.tools as unknown[]).length, 10)
+    assert.equal((requestBody.tools as unknown[]).length, 11)
     assert.equal(result.reply, 'Hola desde DeepSeek')
     assert.equal(result.handoff, false)
   } finally {
     restoreEnv()
   }
+})
+
+test('mensajes mixtos: privacidad o humano + consulta comercial en una sola respuesta', async () => {
+  const savedEnv = {
+    OPENAI_API_KEY: process.env.OPENAI_API_KEY,
+    GROQ_API_KEY: process.env.GROQ_API_KEY,
+    DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY,
+    CHATBOT_AI_PROVIDER: process.env.CHATBOT_AI_PROVIDER,
+  }
+  const restoreEnv = () => {
+    for (const [key, value] of Object.entries(savedEnv)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+  const ok = (message: Record<string, unknown>) =>
+    new Response(JSON.stringify({ choices: [{ message }] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })
+
+  process.env.CHATBOT_AI_PROVIDER = 'groq'
+  process.env.GROQ_API_KEY = 'test-groq-key'
+  try {
+    // Mismo turno: privacidad + horario -> una respuesta con acuse de privacidad y horario oficial.
+    let calls = 0
+    const privacyAndHours = (async () => {
+      calls += 1
+      return ok({
+        content: null,
+        tool_calls: [
+          { id: 'call_priv', type: 'function', function: { name: 'derivar_privacidad', arguments: '{}' } },
+          { id: 'call_hor', type: 'function', function: { name: 'consultar_horarios', arguments: '{"sede":"Centro"}' } },
+        ],
+      })
+    }) as typeof fetch
+    const privacyMixed = await generateBotReply(
+      makeAiContext({ message: 'Retiren la foto de mi hija y díganme el horario de Centro' }),
+      privacyAndHours
+    )
+    assert.equal(calls, 1)
+    assert.equal(privacyMixed.handoff, true)
+    assert.equal(privacyMixed.controlMode, 'PRIVACY_HOLD')
+    assert.equal(privacyMixed.serverAuthored, true)
+    assert.match(privacyMixed.reply, /solicitud de privacidad/i)
+    assert.match(privacyMixed.reply, /Horarios de Centro/)
+    assert.match(privacyMixed.reply, /Lunes/)
+    assert.ok(privacyMixed.reply.indexOf('privacidad') < privacyMixed.reply.indexOf('Horarios de Centro'))
+
+    // Mismo turno: humano + planes -> una respuesta con acuse humano y planes oficiales.
+    const humanAndPlans = (async () =>
+      ok({
+        content: null,
+        tool_calls: [
+          { id: 'call_hum', type: 'function', function: { name: 'derivar_humano', arguments: '{}' } },
+          { id: 'call_plan', type: 'function', function: { name: 'consultar_planes', arguments: '{"sede":"Centro"}' } },
+        ],
+      })) as typeof fetch
+    const humanMixed = await generateBotReply(
+      makeAiContext({ message: 'Quiero quejarme y también saber los precios de Centro' }),
+      humanAndPlans
+    )
+    assert.equal(humanMixed.handoff, true)
+    assert.equal(humanMixed.controlMode, 'HUMAN')
+    assert.equal(humanMixed.serverAuthored, true)
+    assert.match(humanMixed.reply, /recepción/)
+    assert.match(humanMixed.reply, /Planes oficiales de Centro/)
+    assert.match(humanMixed.reply, /Mensual/)
+
+    // Varias rondas: primero consulta comercial, luego derivación -> no se pierde la respuesta comercial.
+    let round = 0
+    const multiRound = (async () => {
+      round += 1
+      if (round === 1) {
+        return ok({
+          content: null,
+          tool_calls: [
+            { id: 'call_hor_2', type: 'function', function: { name: 'consultar_horarios', arguments: '{"sede":"Centro"}' } },
+          ],
+        })
+      }
+      return ok({
+        content: null,
+        tool_calls: [
+          { id: 'call_priv_2', type: 'function', function: { name: 'derivar_privacidad', arguments: '{}' } },
+        ],
+      })
+    }) as typeof fetch
+    const multiMixed = await generateBotReply(
+      makeAiContext({ message: 'Bórrenme los datos y díganme el horario' }),
+      multiRound
+    )
+    assert.equal(round, 2)
+    assert.equal(multiMixed.handoff, true)
+    assert.equal(multiMixed.controlMode, 'PRIVACY_HOLD')
+    assert.match(multiMixed.reply, /solicitud de privacidad/i)
+    assert.match(multiMixed.reply, /Horarios de Centro/)
+
+    // Si aparecen ambas derivaciones, prevalece la retención de privacidad.
+    const bothHandoffs = (async () =>
+      ok({
+        content: null,
+        tool_calls: [
+          { id: 'call_h_1', type: 'function', function: { name: 'derivar_humano', arguments: '{}' } },
+          { id: 'call_p_1', type: 'function', function: { name: 'derivar_privacidad', arguments: '{}' } },
+        ],
+      })) as typeof fetch
+    const both = await generateBotReply(makeAiContext(), bothHandoffs)
+    assert.equal(both.controlMode, 'PRIVACY_HOLD')
+    assert.equal(both.handoff, true)
+  } finally {
+    restoreEnv()
+  }
+})
+
+test('LLM2: resumen estructurado sin datos sensibles y tolerancia a fallos', async () => {
+  const valid = parseConversationSummary({
+    tema: 'Consulta de planes',
+    sede: 'Centro',
+    planConsultado: 'Mensual',
+    opcionesMostradas: ['Mensual', 'Trimestral', 'Mensual'],
+    eleccionExplicita: 'Trimestral',
+    preguntaPendiente: '¿Tiene cashback?',
+  })
+  assert.deepEqual(valid, {
+    tema: 'Consulta de planes',
+    sede: 'Centro',
+    planConsultado: 'Mensual',
+    opcionesMostradas: ['Mensual', 'Trimestral'],
+    eleccionExplicita: 'Trimestral',
+    preguntaPendiente: '¿Tiene cashback?',
+  })
+  // No guarda teléfonos, cédulas, enlaces, correos ni precios.
+  const sanitized = parseConversationSummary({
+    tema: 'Llamar al 0998765432',
+    sede: 'https://ejemplo.com',
+    planConsultado: 'Plan de $30',
+    opcionesMostradas: ['correo@ejemplo.com', 'Plan Anual'],
+    eleccionExplicita: 'cédula 1712345678',
+    preguntaPendiente: null,
+  })
+  assert.deepEqual(sanitized, {
+    tema: null,
+    sede: null,
+    planConsultado: null,
+    opcionesMostradas: ['Plan Anual'],
+    eleccionExplicita: null,
+    preguntaPendiente: null,
+  })
+  assert.equal(parseConversationSummary('{mal json'), null)
+  assert.equal(parseConversationSummary({ tema: null, opcionesMostradas: [] }), null)
+
+  let seenUrl = ''
+  let seenBody: Record<string, unknown> = {}
+  const fakeFetch = (async (url: RequestInfo | URL, init?: RequestInit) => {
+    seenUrl = String(url)
+    seenBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+    return new Response(
+      JSON.stringify({
+        choices: [
+          {
+            message: {
+              content: '```json\n{"tema":"Horarios","sede":"Sur","planConsultado":null,"opcionesMostradas":[],"eleccionExplicita":null,"preguntaPendiente":"Horario del sábado"}\n```',
+            },
+          },
+        ],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    )
+  }) as typeof fetch
+  const generated = await generateConversationSummary(
+    {
+      previousSummary: valid,
+      history: [{ role: 'user', content: '¿A qué hora abren el sábado en Sur?' }],
+      userMessage: '¿A qué hora abren el sábado en Sur?',
+      assistantReply: 'Los sábados abrimos de 08:00 a 17:00.',
+    },
+    { fetchImpl: fakeFetch, env: { CHATBOT_AI_PROVIDER: 'deepseek', DEEPSEEK_API_KEY: 'test-key' } }
+  )
+  assert.equal(seenUrl, 'https://api.deepseek.com/chat/completions')
+  assert.equal(seenBody.model, 'deepseek-chat')
+  assert.equal(seenBody.temperature, 0)
+  assert.match(JSON.stringify(seenBody.messages), /NO incluyas nombres de personas/)
+  assert.deepEqual(generated, {
+    tema: 'Horarios',
+    sede: 'Sur',
+    planConsultado: null,
+    opcionesMostradas: [],
+    eleccionExplicita: null,
+    preguntaPendiente: 'Horario del sábado',
+  })
+
+  const failing = await generateConversationSummary(
+    { history: [], userMessage: 'hola', assistantReply: 'hola' },
+    {
+      fetchImpl: (async () => new Response('error', { status: 500 })) as typeof fetch,
+      env: { CHATBOT_AI_PROVIDER: 'deepseek', DEEPSEEK_API_KEY: 'test-key' },
+    }
+  )
+  assert.equal(failing, null)
+})
+
+test('purga física de 720 h: no borra a 719:59:59 y borra a 720:00:00', async () => {
+  const start = new Date('2026-01-01T00:00:00.000Z')
+  const expiry = new Date(start.getTime() + 720 * 60 * 60 * 1000)
+  const rows = [
+    { id: 'vencida', expiresAt: expiry },
+    { id: 'vigente', expiresAt: new Date(expiry.getTime() + 1) },
+    { id: 'privacidad', expiresAt: null as Date | null },
+  ]
+  const fakeDb = {
+    chatbotConversation: {
+      deleteMany: async ({ where }: { where: { expiresAt: { not: null; lte: Date } } }) => {
+        const limit = where.expiresAt.lte
+        const expired = rows.filter((row) => where.expiresAt.not === null && row.expiresAt && row.expiresAt <= limit)
+        for (const row of expired) {
+          const index = rows.findIndex((item) => item.id === row.id)
+          if (index >= 0) rows.splice(index, 1)
+        }
+        return { count: expired.length }
+      },
+    },
+  }
+  const before = await purgeExpiredConversations(
+    new Date(start.getTime() + 719 * 60 * 60 * 1000 + 59 * 60 * 1000 + 59 * 1000),
+    fakeDb as any
+  )
+  assert.equal(before.deletedConversations, 0)
+  const at720 = await purgeExpiredConversations(expiry, fakeDb as any)
+  assert.equal(at720.deletedConversations, 1)
+  assert.deepEqual(rows.map((row) => row.id), ['vigente', 'privacidad'])
 })
 
 test('audio: marcador técnico sin audio y transcripción Gemini', async () => {
@@ -1078,6 +1416,69 @@ test('aviso de privacidad: enlace personalizado, hash y mensaje', () => {
   const message = buildPrivacyNoticeMessage(url)
   assert.match(message, /aviso de privacidad/i)
   assert.ok(message.includes(url))
+})
+
+test('consentimiento de privacidad: cliente con cédula vs lead y confirmación de baja', async () => {
+  // Solo un cliente con cédula válida requiere aceptación; un lead (sin cédula) no.
+  assert.equal(isPrivacyClient({ cedula: '1712345678' }), true)
+  assert.equal(isPrivacyClient({ cedula: null }), false)
+  assert.equal(isPrivacyClient({ cedula: '' }), false)
+  assert.equal(isPrivacyClient({ cedula: '123' }), false)
+  assert.equal(isPrivacyClient(null), false)
+
+  assert.equal(classifyPrivacyConfirmation('Sí'), 'CONFIRM')
+  assert.equal(classifyPrivacyConfirmation('sí, estoy seguro'), 'CONFIRM')
+  assert.equal(classifyPrivacyConfirmation('BORRA TODO'), 'CONFIRM')
+  assert.equal(classifyPrivacyConfirmation('confirmo'), 'CONFIRM')
+  assert.equal(classifyPrivacyConfirmation('No'), 'CANCEL')
+  assert.equal(classifyPrivacyConfirmation('no estoy seguro'), 'CANCEL')
+  assert.equal(classifyPrivacyConfirmation('mejor no'), 'CANCEL')
+  assert.equal(classifyPrivacyConfirmation('¿qué pasa?'), 'UNKNOWN')
+  assert.equal(classifyPrivacyConfirmation(''), 'UNKNOWN')
+  assert.match(NOTICE_DELETE_CONFIRM_PROMPT, /Responde SÍ para confirmar o NO para cancelar/)
+
+  // Borrado de constancias en landing (Fase 3B): requiere secreto compartido y URL del portal.
+  const noConfig = await eraseLandingPrivacyResponses({ tenantId: 't1', customerId: 'c1', env: {} })
+  assert.equal(noConfig.status, 'skipped_not_configured')
+  assert.equal(noConfig.deleted, 0)
+})
+
+test('Fase 3B: borrado de constancias en landing por endpoint interno autenticado', async () => {
+  const secret = 'e'.repeat(48)
+  const env = {
+    CHATBOT_PRIVACY_PORTAL_URL: 'https://titanusfitness.com/privacidad',
+    CHATBOT_PRIVACY_ERASE_SECRET: secret,
+  }
+  let seenUrl = ''
+  let seenInit: RequestInit | undefined
+  const fakeFetch = (async (url: RequestInfo | URL, init?: RequestInit) => {
+    seenUrl = String(url)
+    seenInit = init
+    return new Response(JSON.stringify({ success: true, deleted: 2 }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  }) as typeof fetch
+  const result = await eraseLandingPrivacyResponses({
+    tenantId: 'tenant-1',
+    customerId: 'cust-1',
+    env,
+    fetchImpl: fakeFetch,
+  })
+  assert.equal(seenUrl, 'https://titanusfitness.com/api/privacy-portal')
+  assert.equal(seenInit?.method, 'DELETE')
+  assert.equal((seenInit?.headers as Record<string, string>).Authorization, `Bearer ${secret}`)
+  assert.deepEqual(JSON.parse(String(seenInit?.body)), { tenantId: 'tenant-1', customerId: 'cust-1' })
+  assert.deepEqual(result, { status: 'erased', deleted: 2 })
+
+  const failing = await eraseLandingPrivacyResponses({
+    tenantId: 'tenant-1',
+    customerId: 'cust-1',
+    env,
+    fetchImpl: (async () =>
+      new Response(JSON.stringify({ message: 'No autorizado.' }), { status: 401 })) as typeof fetch,
+  })
+  assert.deepEqual(failing, { status: 'failed', deleted: 0 })
 })
 
 test('credencial de chatbot: hash, prefijo y lectura Bearer', () => {
