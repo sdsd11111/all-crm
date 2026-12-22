@@ -85,7 +85,7 @@ export const BOT_TOOL_DEFINITIONS: BotToolDefinition[] = [
     type: 'function',
     function: {
       name: 'consultar_sedes',
-      description: 'Consulta las sedes oficiales, su dirección y teléfono publicado. No incluye precios ni horarios.',
+      description: 'Consulta las sedes oficiales y su dirección publicada. No incluye teléfonos, precios ni horarios.',
       parameters: {
         type: 'object',
         properties: {
@@ -108,14 +108,9 @@ export const BOT_TOOL_DEFINITIONS: BotToolDefinition[] = [
     type: 'function',
     function: {
       name: 'consultar_promociones',
-      description: 'Consulta promociones informativas activas y vigentes por sede. No modifican precios oficiales.',
-      parameters: {
-        type: 'object',
-        properties: {
-          sede: { type: ['string', 'null'], description: 'Nombre, código o id de la sede. Opcional para consultar todas.' },
-        },
-        additionalProperties: false,
-      },
+      description:
+        'Consulta promociones informativas activas y vigentes del gimnasio (son generales, no dependen de la sede). No modifican precios oficiales.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
     },
   },
   {
@@ -461,14 +456,12 @@ function consultarSedes(context: BotToolContext, args: Record<string, unknown>):
   const sedes = branches.map((branch) => ({
     nombre: branch.name,
     direccion: branch.address,
-    telefono: branch.phone,
     esPrincipal: branch.isMain,
   }))
   const lines = branches.map((branch) => {
     const parts = [`• ${branch.name}${branch.isMain ? ' (principal)' : ''}`]
     if (branch.address) parts.push(`  Dirección: ${branch.address}`)
-    if (branch.phone) parts.push(`  Teléfono: ${branch.phone}`)
-    if (!branch.address && !branch.phone) parts.push('  Sin dirección ni teléfono publicados en el sistema.')
+    if (!branch.address) parts.push('  Sin dirección publicada en el sistema.')
     return parts.join('\n')
   })
   const card = 'Para precios consulta los planes oficiales y para horarios consulta los horarios de la sede.'
@@ -509,48 +502,47 @@ function consultarInformacionGeneral(context: BotToolContext): ToolExecutionResu
 const PROMOTIONS_NOTE = 'Las promociones son informativas y no modifican el precio oficial del plan.'
 
 type ActivePromotionInfo = {
-  sede: string
   titulo: string
   detalle: string
   vigenteHasta: string
 }
 
-function collectActivePromotions(
-  context: BotToolContext,
-  sede: string | undefined
-):
-  | { ok: true; branches: OfficialBranchCatalog[]; today: string; promociones: ActivePromotionInfo[] }
-  | { ok: false; error: string; sedes: string[] } {
-  const today = todayInGuayaquil(context.now)
-  const branches: OfficialBranchCatalog[] = []
-  if (sede) {
-    const resolved = resolveBranch(context.catalog, sede)
-    if ('error' in resolved) return { ok: false, error: resolved.error, sedes: resolved.sedes }
-    branches.push(resolved.branch)
-  } else {
-    branches.push(...context.catalog.branches)
+function gymPromotions(settings: ChatbotSettings): BranchSettings['promotions'] {
+  const seen = new Set<string>()
+  const result: BranchSettings['promotions'] = []
+  for (const branch of settings.branches) {
+    for (const promo of branch.promotions) {
+      const key = JSON.stringify([promo.title, promo.description, promo.startDate, promo.endDate, promo.active])
+      if (seen.has(key)) continue
+      seen.add(key)
+      result.push(promo)
+    }
   }
-  const promociones = branches.flatMap((branch) => {
-    const branchSettings = settingsForBranch(context.settings, branch.id)
-    return branchSettings.promotions
-      .filter((promo) => promo.active && promo.startDate <= today && promo.endDate >= today)
-      .map((promo) => ({
-        sede: branch.name,
-        titulo: promo.title,
-        detalle: promo.description,
-        vigenteHasta: promo.endDate,
-      }))
-  })
-  return { ok: true, branches, today, promociones }
+  return result
+}
+
+function collectActivePromotions(context: BotToolContext): {
+  today: string
+  promociones: ActivePromotionInfo[]
+} {
+  const today = todayInGuayaquil(context.now)
+  const promociones = gymPromotions(context.settings)
+    .filter((promo) => promo.active && promo.startDate <= today && promo.endDate >= today)
+    .map((promo) => ({
+      titulo: promo.title,
+      detalle: promo.description,
+      vigenteHasta: promo.endDate,
+    }))
+  return { today, promociones }
 }
 
 export function buildActivePromotionsAnnouncement(
   context: BotToolContext
 ): { text: string; titles: string[] } | null {
-  const collected = collectActivePromotions(context, undefined)
-  if (!collected.ok || collected.promociones.length === 0) return null
+  const collected = collectActivePromotions(context)
+  if (collected.promociones.length === 0) return null
   const listado = collected.promociones
-    .map((promo) => `• ${promo.sede}: ${promo.titulo} — ${promo.detalle} (vigente hasta ${promo.vigenteHasta})`)
+    .map((promo) => `• ${promo.titulo} — ${promo.detalle} (vigente hasta ${promo.vigenteHasta})`)
     .join('\n')
   return {
     text: `📢 Promociones vigentes:\n${listado}\n${PROMOTIONS_NOTE}`,
@@ -558,21 +550,12 @@ export function buildActivePromotionsAnnouncement(
   }
 }
 
-function consultarPromociones(context: BotToolContext, args: Record<string, unknown>): ToolExecutionResult {
-  const sede = readOptionalString(args, 'sede')
-  const collected = collectActivePromotions(context, sede)
-  if (!collected.ok) {
-    return {
-      ok: false,
-      modelResult: { ok: false, error: collected.error, sedes: collected.sedes },
-      publicSummary: collected.error,
-    }
-  }
-  const { branches, today, promociones } = collected
+function consultarPromociones(context: BotToolContext): ToolExecutionResult {
+  const { today, promociones } = collectActivePromotions(context)
   const note = PROMOTIONS_NOTE
 
   if (promociones.length === 0) {
-    const text = `No hay promociones activas vigentes${sede ? ` para ${branches[0].name}` : ''}. ${note}`
+    const text = `No hay promociones activas vigentes. ${note}`
     return {
       ok: true,
       modelResult: { ok: true, fecha: today, promociones: [], nota: note },
@@ -581,7 +564,7 @@ function consultarPromociones(context: BotToolContext, args: Record<string, unkn
   }
 
   const listado = promociones
-    .map((promo) => `• ${promo.sede}: ${promo.titulo} — ${promo.detalle} (vigente hasta ${promo.vigenteHasta})`)
+    .map((promo) => `• ${promo.titulo} — ${promo.detalle} (vigente hasta ${promo.vigenteHasta})`)
     .join('\n')
   return {
     ok: true,
@@ -665,7 +648,7 @@ export function executeBotTool(
       case 'consultar_informacion_general':
         return consultarInformacionGeneral(context)
       case 'consultar_promociones':
-        return consultarPromociones(context, args)
+        return consultarPromociones(context)
       case 'consultar_membresia':
         return consultarMembresia(context)
       case 'consultar_saldo':

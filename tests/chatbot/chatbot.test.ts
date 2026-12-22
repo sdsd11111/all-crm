@@ -561,10 +561,32 @@ test('promociones informativas: anuncio único al iniciar la conversación', () 
   const announcement = buildActivePromotionsAnnouncement({ ...toolContext, settings: activeSettings })
   assert.ok(announcement)
   assert.match(announcement.text, /Promociones vigentes/)
-  assert.match(announcement.text, /Centro: Promo activa/)
+  assert.match(announcement.text, /Promo activa/)
+  assert.doesNotMatch(announcement.text, /Centro:/)
   assert.match(announcement.text, /no modifican el precio oficial/)
   assert.equal(announcement.text.includes('Promo apagada'), false)
   assert.deepEqual(announcement.titles, ['Promo activa'])
+
+  // Promoción replicada en todas las sedes: es del gimnasio y se anuncia una sola vez.
+  const repeatedSettings: ChatbotSettings = {
+    branches: settings.branches.map((branch) => ({
+      ...branch,
+      promotions: [
+        {
+          title: 'Promo única',
+          description: 'Válida en todo el gimnasio',
+          startDate: '2026-12-10',
+          endDate: '2026-12-31',
+          active: true,
+        },
+      ],
+    })),
+    humanNotifyPhones: [],
+  }
+  const repeated = buildActivePromotionsAnnouncement({ ...toolContext, settings: repeatedSettings })
+  assert.ok(repeated)
+  assert.deepEqual(repeated.titles, ['Promo única'])
+  assert.equal(repeated.text.split('Promo única').length - 1, 1)
 
   const withPromo = appendPromotionAnnouncementToFirstReply('Hola, ¿en qué te ayudo?', announcement)
   assert.equal(withPromo, `Hola, ¿en qué te ayudo?\n\n${announcement.text}`)
@@ -767,28 +789,30 @@ test('consultar_horarios: excepción por fecha antes del horario semanal', () =>
   assert.equal(badDate.ok, false)
 })
 
-test('consultar_sedes: dirección y teléfono oficiales por sede, sin precios ni horarios', () => {
+test('consultar_sedes: dirección oficial por sede, sin teléfono, precios ni horarios', () => {
   const centro = executeBotTool('consultar_sedes', { sede: 'Centro' }, toolContext)
   assert.equal(centro.ok, true)
   const centroData = centro.modelResult as {
-    sedes: Array<{ nombre: string; direccion: string | null; telefono: string | null }>
+    sedes: Array<{ nombre: string; direccion: string | null; esPrincipal: boolean }>
     nota: string
   }
   assert.equal(centroData.sedes.length, 1)
   assert.equal(centroData.sedes[0].direccion, 'Av. Orillas del Zamora y Segundo Puertas Moreno, Loja')
-  assert.equal(centroData.sedes[0].telefono, '+593 98 523 4389')
+  assert.equal('telefono' in centroData.sedes[0], false)
   assert.match(centro.publicSummary ?? '', /Dirección:/)
+  assert.doesNotMatch(centro.publicSummary ?? '', /Teléfono:|593/)
   assert.doesNotMatch(centro.publicSummary ?? '', /\$30/)
 
   const suro = executeBotTool('consultar_sedes', { sede: 'Sur' }, toolContext)
   assert.match(suro.publicSummary ?? '', /Av\. Pío Jaramillo/)
-  assert.doesNotMatch(suro.publicSummary ?? '', /Teléfono:/)
+  assert.doesNotMatch(suro.publicSummary ?? '', /Teléfono:|593/)
 
   const jag = executeBotTool('consultar_sedes', { sede: 'Jaguares' }, toolContext)
-  assert.match(jag.publicSummary ?? '', /Sin dirección ni teléfono publicados/)
+  assert.match(jag.publicSummary ?? '', /Sin dirección publicada/)
 
   const all = executeBotTool('consultar_sedes', {}, toolContext)
   assert.equal((all.modelResult as { sedes: unknown[] }).sedes.length, 3)
+  assert.doesNotMatch(all.publicSummary ?? '', /Teléfono:|593/)
 })
 
 test('consultar_informacion_general: información aprobada sin precios ni horarios', () => {

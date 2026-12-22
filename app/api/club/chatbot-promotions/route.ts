@@ -51,6 +51,28 @@ function promotionsSummary(settings: ChatbotSettings): Array<{ branchId: string;
   }))
 }
 
+function scheduleFingerprint(settings: ChatbotSettings): string {
+  return JSON.stringify(
+    settings.branches.map((branch) => ({
+      branchId: branch.branchId,
+      hours: branch.hours,
+      exceptions: branch.exceptions,
+    }))
+  )
+}
+
+function scheduleSummary(settings: ChatbotSettings): Array<{
+  branchId: string
+  openDays: number
+  exceptions: number
+}> {
+  return settings.branches.map((branch) => ({
+    branchId: branch.branchId,
+    openDays: branch.hours.filter(Boolean).length,
+    exceptions: branch.exceptions.length,
+  }))
+}
+
 export async function GET(req: Request) {
   try {
     const { ctx, errorResponse } = await requireGymAdmin(req)
@@ -64,7 +86,10 @@ export async function GET(req: Request) {
     let version = 0
     let settings: ChatbotSettings = DEFAULT_CHATBOT_SETTINGS
     if (row) {
-      const parsed = validateChatbotSettings({ branches: row.branches })
+      const parsed = validateChatbotSettings({
+        branches: row.branches,
+        humanNotifyPhones: row.humanNotifyPhones ?? undefined,
+      })
       if (!parsed.ok) {
         return NextResponse.json(
           { success: false, error: 'La configuración del bot almacenada es inválida. Revisa la landing o la base del chatbot.' },
@@ -185,11 +210,12 @@ export async function PUT(req: Request) {
     }
 
     const afterSettings = parsed.value.settings
+    const actorType = normalizeGymRole(ctx.role) ?? 'OWNER'
+    const actor = { type: actorType, id: ctx.staffId ?? null, role: ctx.role || 'OWNER' }
     if (promotionsFingerprint(beforeSettings) !== promotionsFingerprint(afterSettings)) {
-      const actorType = normalizeGymRole(ctx.role) ?? 'OWNER'
       await recordAudit({
         tenantId: ctx.tenantId,
-        actor: { type: actorType, id: ctx.staffId ?? null, role: ctx.role || 'OWNER' },
+        actor,
         branchId: null,
         action: 'CHATBOT_PROMOTIONS_UPDATE',
         entityType: 'ChatbotSettings',
@@ -202,8 +228,47 @@ export async function PUT(req: Request) {
         },
       })
     }
+    if (scheduleFingerprint(beforeSettings) !== scheduleFingerprint(afterSettings)) {
+      await recordAudit({
+        tenantId: ctx.tenantId,
+        actor,
+        branchId: null,
+        action: 'CHATBOT_SCHEDULE_UPDATE',
+        entityType: 'ChatbotSettings',
+        entityId: ctx.tenantId,
+        metadata: {
+          source: 'ALLCRM_PANEL',
+          version,
+          after: scheduleSummary(afterSettings),
+        },
+      })
+    }
+    if (JSON.stringify(beforeSettings.humanNotifyPhones) !== JSON.stringify(afterSettings.humanNotifyPhones)) {
+      await recordAudit({
+        tenantId: ctx.tenantId,
+        actor,
+        branchId: null,
+        action: 'CHATBOT_NOTIFICATIONS_UPDATE',
+        entityType: 'ChatbotSettings',
+        entityId: ctx.tenantId,
+        metadata: {
+          source: 'ALLCRM_PANEL',
+          version,
+          beforeCount: beforeSettings.humanNotifyPhones.length,
+          afterCount: afterSettings.humanNotifyPhones.length,
+          phones: afterSettings.humanNotifyPhones,
+        },
+      })
+    }
 
-    return NextResponse.json({ success: true, version, settings: { branches: nextBranches } })
+    return NextResponse.json({
+      success: true,
+      version,
+      settings: {
+        branches: nextBranches,
+        humanNotifyPhones: parsed.value.settings.humanNotifyPhones,
+      },
+    })
   } catch (error: any) {
     return NextResponse.json(
       { success: false, error: error?.message || 'No se pudo guardar la configuración del bot' },

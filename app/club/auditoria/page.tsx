@@ -34,6 +34,7 @@ const ACTION_LABELS: Record<string, string> = {
   BRANCH_SWITCH: 'Cambió de sede',
   CONFIG_UPDATE: 'Cambió configuración',
   CHATBOT_PROMOTIONS_UPDATE: 'Editó promociones del bot',
+  CHATBOT_SCHEDULE_UPDATE: 'Editó horarios y excepciones del bot',
   CHATBOT_NOTIFICATIONS_UPDATE: 'Editó números de aviso a humanos',
   PLAN_CREATE: 'Creó plan',
   PLAN_UPDATE: 'Editó plan',
@@ -107,6 +108,21 @@ function detailLines(log: AuditEntry): string[] {
         const total = m.after.reduce((sum: number, item: any) => sum + Number(item?.count ?? 0), 0)
         lines.push(`Promociones guardadas: ${total}`)
       }
+      break
+    }
+    case 'CHATBOT_SCHEDULE_UPDATE': {
+      lines.push(`Origen: ${m.source === 'LANDING' ? 'Landing' : 'Panel ALLCRM'}`)
+      if (Array.isArray(m.after)) {
+        const openDays = m.after.reduce((sum: number, item: any) => sum + Number(item?.openDays ?? 0), 0)
+        const exceptions = m.after.reduce((sum: number, item: any) => sum + Number(item?.exceptions ?? 0), 0)
+        lines.push(`Días abiertos configurados: ${openDays}`)
+        lines.push(`Excepciones por fecha: ${exceptions}`)
+      }
+      break
+    }
+    case 'CHATBOT_NOTIFICATIONS_UPDATE': {
+      lines.push(`Origen: ${m.source === 'LANDING' ? 'Landing' : 'Panel ALLCRM'}`)
+      if (m.afterCount !== undefined) lines.push(`Números de aviso: ${m.afterCount}`)
       break
     }
     case 'PAYMENT_REJECT': {

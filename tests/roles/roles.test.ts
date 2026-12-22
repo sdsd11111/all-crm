@@ -107,6 +107,7 @@ test('filtro y resolucion de sedes por rol', () => {
 test('rutas administrativas: Manager no accede a configuracion, usuarios, auditoria ni bot', () => {
   for (const path of [
     '/club/configuracion',
+    '/club/configuracion-bot',
     '/club/promociones',
     '/club/notificaciones',
     '/club/usuarios',

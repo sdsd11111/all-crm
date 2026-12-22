@@ -13,7 +13,6 @@ import {
   Users,
   History,
   Megaphone,
-  Bell,
 } from "lucide-react";
 import { useTheme } from "@/components/ThemeProvider";
 
@@ -22,8 +21,7 @@ export const clubNavItems = [
   { name: "Podio Coaches", href: "/club/evaluaciones", icon: Trophy, adminOnly: false, module: "evaluaciones" },
   { name: "Billetera & Canjes", href: "/club/billetera", icon: Wallet, adminOnly: false, module: "billetera" },
   { name: "Configuración QR", href: "/club/configuracion", icon: Settings, adminOnly: true, module: null },
-  { name: "Promociones", href: "/club/promociones", icon: Megaphone, adminOnly: true, module: null },
-  { name: "Avisos humanos", href: "/club/notificaciones", icon: Bell, adminOnly: true, module: null },
+  { name: "Configuración del bot", href: "/club/configuracion-bot", icon: Megaphone, adminOnly: true, module: null },
   { name: "Usuarios", href: "/club/usuarios", icon: Users, adminOnly: true, module: null },
   { name: "Auditoría", href: "/club/auditoria", icon: History, adminOnly: true, module: null },
 ];
