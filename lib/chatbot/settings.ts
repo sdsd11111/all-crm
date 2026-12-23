@@ -23,11 +23,21 @@ export type BranchPromotion = {
   active: boolean
 }
 
+export type ClassSchedule = {
+  name: string
+  /** Días de la semana: 0=Lunes ... 6=Domingo. */
+  days: number[]
+  /** Rangos horarios separados por coma, ej. "16:00-17:00, 17:00-18:00". */
+  hours: string
+  note: string
+}
+
 export type BranchSettings = {
   branchId: string
   hours: string[]
   exceptions: ScheduleException[]
   promotions: BranchPromotion[]
+  classes: ClassSchedule[]
 }
 
 /**
@@ -52,6 +62,7 @@ const DATE_PATTERN = /^20\d\d-\d\d-\d\d$/
 const MAX_BRANCHES = 50
 const MAX_EXCEPTIONS = 50
 const MAX_PROMOTIONS = 20
+const MAX_CLASSES = 50
 
 export function defaultBranchSettings(branchId: string): BranchSettings {
   return {
@@ -59,6 +70,7 @@ export function defaultBranchSettings(branchId: string): BranchSettings {
     hours: WEEK_DAYS.map(() => ''),
     exceptions: [],
     promotions: [],
+    classes: [],
   }
 }
 
@@ -97,6 +109,15 @@ function validateHours(value: unknown, label: string, errors: string[]): string[
   return hours
 }
 
+function normalizeClassHours(value: string): string | null {
+  const parts = value
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean)
+  if (parts.length === 0 || parts.length > 10 || parts.some((part) => !isValidRange(part))) return null
+  return parts.join(', ')
+}
+
 function validateBranchSettings(
   input: unknown,
   allowedBranchIds: Set<string> | null,
@@ -104,7 +125,7 @@ function validateBranchSettings(
   errors: string[]
 ): BranchSettings {
   const branchId = isPlainObject(input) && typeof input.branchId === 'string' ? input.branchId.trim() : ''
-  if (!isPlainObject(input) || !hasOnlyKeys(input, ['branchId', 'hours', 'exceptions', 'promotions'])) {
+  if (!isPlainObject(input) || !hasOnlyKeys(input, ['branchId', 'hours', 'exceptions', 'promotions', 'classes'])) {
     errors.push('Sede: la configuración contiene campos no permitidos')
   }
   if (!branchId || branchId.length > 100) {
@@ -190,7 +211,47 @@ function validateBranchSettings(
     }
   }
 
-  return { branchId, hours, exceptions, promotions }
+  const classes: ClassSchedule[] = []
+  if (record.classes !== undefined && record.classes !== null) {
+    if (!Array.isArray(record.classes) || record.classes.length > MAX_CLASSES) {
+      errors.push(`Disciplinas: máximo ${MAX_CLASSES} horarios por sede`)
+    } else {
+      for (const item of record.classes) {
+        if (!isPlainObject(item) || !hasOnlyKeys(item, ['name', 'days', 'hours', 'note'])) {
+          errors.push('Disciplinas: cada horario solo admite nombre, días, horas y nota')
+          continue
+        }
+        const name = typeof item.name === 'string' ? item.name.trim() : ''
+        if (!name || name.length > 60) {
+          errors.push('Disciplinas: el nombre debe tener de 1 a 60 caracteres')
+          continue
+        }
+        const rawDays = Array.isArray(item.days) ? item.days : []
+        if (
+          !Array.isArray(item.days) ||
+          rawDays.length === 0 ||
+          rawDays.some((day) => !Number.isInteger(day) || (day as number) < 0 || (day as number) > 6)
+        ) {
+          errors.push(`Disciplinas: ${name} debe tener al menos un día válido (0 a 6)`)
+          continue
+        }
+        const days = Array.from(new Set(rawDays as number[])).sort((a, b) => a - b)
+        const hours = normalizeClassHours(typeof item.hours === 'string' ? item.hours : '')
+        if (!hours) {
+          errors.push(`Disciplinas: ${name} debe tener horarios válidos HH:MM-HH:MM separados por coma`)
+          continue
+        }
+        const note = typeof item.note === 'string' ? item.note.trim() : ''
+        if ((item.note !== undefined && typeof item.note !== 'string') || note.length > 100) {
+          errors.push(`Disciplinas: la nota de ${name} no puede superar 100 caracteres`)
+          continue
+        }
+        classes.push({ name, days, hours, note })
+      }
+    }
+  }
+
+  return { branchId, hours, exceptions, promotions, classes }
 }
 
 function validateHumanNotifyPhones(value: unknown, errors: string[]): string[] {

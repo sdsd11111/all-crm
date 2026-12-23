@@ -8,9 +8,9 @@ import { DEFAULT_CHATBOT_SETTINGS, validateChatbotSettings } from './settings'
 import { validateGeneralInfo } from './general-info'
 import { generateBotReply, type AiTurn, type BotAiContext, type BotAiResult } from './ai'
 import { isResetCommand } from './classifier'
-import { normalizeWhatsAppFormatting, validateBotReply } from './guardrails'
+import { normalizeWhatsAppFormatting, splitBotReplyIntoMessages, validateBotReply } from './guardrails'
 import { hasActiveClubStateReadOnly, lookupCustomerReadOnly } from './club-bridge'
-import { buildActivePromotionsAnnouncement, type BotToolContext } from './tools'
+import { buildActivePromotionsOffer, type BotToolContext } from './tools'
 import { notifyHumanHandoff } from './human-notify'
 import {
   decodeAudioMarker,
@@ -67,23 +67,22 @@ function normalizePromotionText(value: string): string {
 }
 
 /**
- * Avisa las promociones vigentes una sola vez, en la primera respuesta de la conversación.
- * Si la respuesta ya incluye todos los títulos (p. ej. porque el usuario preguntó promociones),
- * no se duplica.
+ * Agrega una oferta amable para conocer promociones al final de una respuesta.
+ * Si la respuesta ya la incluye, no se duplica.
  */
-export function appendPromotionAnnouncementToFirstReply(
-  reply: string,
-  announcement: { text: string; titles: string[] } | null
-): string {
-  if (!announcement) return reply
+export function appendPromotionOfferToReply(reply: string, offer: string | null): string {
+  if (!offer) return reply
   const replyNorm = normalizePromotionText(reply)
-  const alreadyIncluded = announcement.titles.every((title) =>
-    replyNorm.includes(normalizePromotionText(title))
-  )
-  if (alreadyIncluded) return reply
-  const maxBase = Math.max(0, 4000 - announcement.text.length - 2)
+  if (replyNorm.includes(normalizePromotionText(offer))) return reply
+  const maxBase = Math.max(0, 4000 - offer.length - 2)
   const base = reply.length > maxBase ? reply.slice(0, maxBase).trimEnd() : reply
-  return base ? `${base}\n\n${announcement.text}` : announcement.text
+  return base ? `${base}\n\n${offer}` : offer
+}
+
+function messageMentionsPromotions(message: string): boolean {
+  return /\b(promocion|promociones|promo|promos|oferta|ofertas|descuento|descuentos)\b/.test(
+    normalizePromotionText(message)
+  )
 }
 
 export async function processNextDueBatch(options: WorkerOptions = {}): Promise<WorkerResult> {
@@ -428,77 +427,105 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
     }
   }
 
-  // Promociones informativas: se anuncian una sola vez al iniciar la conversación.
-  const isFirstConversationTurn =
-    history.length === 0 && !resetRequested && !result.handoff && !result.controlMode && !result.reset
-  if (isFirstConversationTurn) {
-    const announcement = buildActivePromotionsAnnouncement(toolContext)
-    const withPromotion = appendPromotionAnnouncementToFirstReply(result.reply, announcement)
-    if (withPromotion !== result.reply) {
-      result = { ...result, reply: withPromotion }
+  // Promociones: en vez de enviarlas de golpe, se ofrece conocerlas una sola vez por conversación.
+  const promotionsShown = result.promotionsShown === true
+  let promotionOfferSent = false
+  const promotionOffer = buildActivePromotionsOffer(toolContext)
+  if (
+    promotionOffer &&
+    !conversation.promotionOfferSentAt &&
+    !conversation.promotionsShownAt &&
+    !promotionsShown &&
+    !result.handoff &&
+    !result.controlMode &&
+    !result.reset &&
+    !resetRequested &&
+    !manualResult &&
+    !messageMentionsPromotions(message)
+  ) {
+    const withOffer = appendPromotionOfferToReply(result.reply, promotionOffer)
+    if (withOffer !== result.reply) {
+      result = { ...result, reply: withOffer }
+      promotionOfferSent = true
     }
   }
 
   // Último filtro antes de guardar/enviar: texto plano sin asteriscos ni Markdown.
   result = { ...result, reply: normalizeWhatsAppFormatting(result.reply) }
 
-  const idempotencyKey = createHash('sha256').update(`chatbot-outbox:${batch.id}`).digest('hex')
-  let outbox = await db.chatbotOutbox.findUnique({ where: { idempotencyKey } })
-  if (!outbox) {
-    try {
-      outbox = await db.chatbotOutbox.create({
-        data: {
-          tenantId: batch.tenantId,
-          instanceName: batch.instanceName,
-          conversationKey: batch.conversationKey,
-          remoteJid: batch.remoteJid,
-          text: result.reply,
-          status: 'PENDING',
-          idempotencyKey,
-        },
-      })
-    } catch (error) {
-      if ((error as { code?: string })?.code === 'P2002') {
-        outbox = await db.chatbotOutbox.findUnique({ where: { idempotencyKey } })
-      } else {
-        throw error
+  const messageParts = splitBotReplyIntoMessages(result.reply)
+  const outboxRows: Array<{ id: string; text: string; status: string }> = []
+  for (let index = 0; index < messageParts.length; index += 1) {
+    const idempotencyKey = createHash('sha256')
+      .update(index === 0 ? `chatbot-outbox:${batch.id}` : `chatbot-outbox:${batch.id}:${index}`)
+      .digest('hex')
+    let outboxRow = await db.chatbotOutbox.findUnique({ where: { idempotencyKey } })
+    if (!outboxRow) {
+      try {
+        outboxRow = await db.chatbotOutbox.create({
+          data: {
+            tenantId: batch.tenantId,
+            instanceName: batch.instanceName,
+            conversationKey: batch.conversationKey,
+            remoteJid: batch.remoteJid,
+            text: messageParts[index],
+            status: 'PENDING',
+            idempotencyKey,
+          },
+        })
+      } catch (error) {
+        if ((error as { code?: string })?.code === 'P2002') {
+          outboxRow = await db.chatbotOutbox.findUnique({ where: { idempotencyKey } })
+        } else {
+          throw error
+        }
       }
     }
+    if (outboxRow) outboxRows.push(outboxRow)
   }
+  const outboxIds = outboxRows.map((row) => row.id)
 
   let status = 'queued_outbox'
   // Envío real solo con interruptor explícito; por defecto queda en outbox para conciliación.
-  if (outbox && outbox.status === 'PENDING' && process.env.CHATBOT_SEND_ENABLED === 'true') {
+  if (process.env.CHATBOT_SEND_ENABLED === 'true') {
     const send = options.send ?? sendTextViaEvolution
-    const sent = await send({
-      tenantId: batch.tenantId,
-      instanceName: batch.instanceName,
-      phone,
-      text: result.reply,
-    })
-    if (sent.ok) {
-      await db.chatbotOutbox.update({
-        where: { id: outbox.id },
-        data: {
-          status: 'SENT',
-          evolutionMessageId: sent.messageId ?? null,
-          attempts: { increment: 1 },
-          lastError: null,
-        },
+    let sentAny = false
+    for (const row of outboxRows) {
+      if (row.status !== 'PENDING') continue
+      const sent = await send({
+        tenantId: batch.tenantId,
+        instanceName: batch.instanceName,
+        phone,
+        text: row.text,
       })
-      status = 'sent'
-    } else {
-      const outboxStatus = sent.uncertain ? 'UNCERTAIN' : 'FAILED'
-      await db.chatbotOutbox.update({
-        where: { id: outbox.id },
-        data: {
-          status: outboxStatus,
-          attempts: { increment: 1 },
-          lastError: sent.error ?? null,
-        },
-      })
-      status = outboxStatus.toLowerCase()
+      if (sent.ok) {
+        await db.chatbotOutbox.update({
+          where: { id: row.id },
+          data: {
+            status: 'SENT',
+            evolutionMessageId: sent.messageId ?? null,
+            attempts: { increment: 1 },
+            lastError: null,
+          },
+        })
+        row.status = 'SENT'
+        sentAny = true
+      } else {
+        const outboxStatus = sent.uncertain ? 'UNCERTAIN' : 'FAILED'
+        await db.chatbotOutbox.update({
+          where: { id: row.id },
+          data: {
+            status: outboxStatus,
+            attempts: { increment: 1 },
+            lastError: sent.error ?? null,
+          },
+        })
+        row.status = outboxStatus
+        status = outboxStatus.toLowerCase()
+        break
+      }
     }
+    if (sentAny && status === 'queued_outbox') status = 'sent'
   }
 
   const resetApplied = !manualResult && (resetRequested || result.reset === true)
@@ -510,6 +537,14 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
   if (handoffMode === 'HUMAN' || handoffMode === 'PRIVACY_HOLD') {
     const notifyPhones = settings.humanNotifyPhones ?? []
     if (notifyPhones.length > 0) {
+      const recentUserMessages = [
+        ...cleanHistory
+          .filter((turn) => turn.role === 'user')
+          .map((turn) => turn.content),
+        ...(message ? [message] : []),
+      ]
+      const lastAssistantReply =
+        [...cleanHistory].reverse().find((turn) => turn.role === 'assistant')?.content ?? null
       try {
         await notifyHumanHandoff({
           tenantId: batch.tenantId,
@@ -520,6 +555,8 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
           tenantName: tenant.name,
           mode: handoffMode,
           lastMessage: message || null,
+          messages: recentUserMessages,
+          lastAssistantReply,
           phones: notifyPhones,
           idempotencySeed: `chatbot-human-notify:${batch.id}`,
           send: options.send,
@@ -578,6 +615,11 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
     : {
         history: nextHistory,
         ...(handoffMode || acceptedResetToBot ? { controlMode: handoffMode ?? 'BOT' } : {}),
+        ...(handoffMode === 'HUMAN'
+          ? { expiresAt: new Date(now.getTime() + CHATBOT_POLICY.humanControlMs) }
+          : {}),
+        ...(promotionOfferSent ? { promotionOfferSentAt: now } : {}),
+        ...(promotionsShown ? { promotionsShownAt: now } : {}),
         ...summaryUpdate,
       }
 
@@ -602,7 +644,7 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
       db.chatbotOutbox.deleteMany({
         where: {
           ...conversationScope,
-          ...(outbox ? { id: { not: outbox.id } } : {}),
+          ...(outboxIds.length > 0 ? { id: { notIn: outboxIds } } : {}),
         },
       }),
       db.chatbotBatch.deleteMany({ where: conversationScope }),

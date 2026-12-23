@@ -40,6 +40,8 @@ export type ToolExecutionResult = {
   handoff?: boolean
   controlMode?: BotToolControlMode
   reset?: boolean
+  /** La herramienta mostró promociones vigentes al usuario. */
+  promotionsShown?: boolean
 }
 
 export type BotToolDefinition = {
@@ -70,12 +72,17 @@ export const BOT_TOOL_DEFINITIONS: BotToolDefinition[] = [
     type: 'function',
     function: {
       name: 'consultar_horarios',
-      description: 'Consulta horarios semanales y excepciones por fecha/feriado de una sede.',
+      description:
+        'Consulta horarios semanales, excepciones por fecha/feriado y horarios de disciplinas/clases (MMA, Bailoterapia, Calistenia, Funcional, Bodypump, Spa) de una sede.',
       parameters: {
         type: 'object',
         properties: {
           sede: { type: ['string', 'null'], description: 'Nombre, código o id de la sede.' },
           fecha: { type: ['string', 'null'], description: 'Fecha opcional en formato YYYY-MM-DD para revisar excepción o día específico.' },
+          disciplina: {
+            type: ['string', 'null'],
+            description: 'Disciplina o clase opcional: MMA, Bailoterapia, Calistenia, Funcional, Bodypump, Spa, etc.',
+          },
         },
         additionalProperties: false,
       },
@@ -109,7 +116,7 @@ export const BOT_TOOL_DEFINITIONS: BotToolDefinition[] = [
     function: {
       name: 'consultar_promociones',
       description:
-        'Consulta promociones informativas activas y vigentes del gimnasio (son generales, no dependen de la sede). No modifican precios oficiales.',
+        'Consulta promociones informativas activas y vigentes del gimnasio (son generales, no dependen de la sede). Úsala cuando el cliente pregunte por promociones o acepte que se las muestren. No modifican precios oficiales.',
       parameters: { type: 'object', properties: {}, additionalProperties: false },
     },
   },
@@ -195,6 +202,35 @@ function normalize(value: string): string {
     .trim()
 }
 
+function formatClassDays(days: number[]): string {
+  const sorted = Array.from(new Set(days.filter((day) => day >= 0 && day <= 6))).sort((a, b) => a - b)
+  if (sorted.length === 0) return ''
+  if (sorted.length === 7) return 'Lunes a domingo'
+  if (sorted.length === 5 && sorted.every((day, index) => day === index)) return 'Lunes a viernes'
+  const groups: string[] = []
+  let start = sorted[0]
+  let previous = sorted[0]
+  const pushGroup = () => {
+    if (start === previous) groups.push(WEEK_DAYS[start].toLowerCase())
+    else if (previous - start >= 2) groups.push(`${WEEK_DAYS[start].toLowerCase()} a ${WEEK_DAYS[previous].toLowerCase()}`)
+    else groups.push(`${WEEK_DAYS[start].toLowerCase()} y ${WEEK_DAYS[previous].toLowerCase()}`)
+  }
+  for (let index = 1; index < sorted.length; index += 1) {
+    const day = sorted[index]
+    if (day === previous + 1) {
+      previous = day
+    } else {
+      pushGroup()
+      start = day
+      previous = day
+    }
+  }
+  pushGroup()
+  if (groups.length === 1) return groups[0].charAt(0).toUpperCase() + groups[0].slice(1)
+  const text = `${groups.slice(0, -1).join(', ')} y ${groups[groups.length - 1]}`
+  return text.charAt(0).toUpperCase() + text.slice(1)
+}
+
 function readOptionalString(args: Record<string, unknown>, key: string): string | undefined {
   const value = args[key]
   if (value === undefined || value === null) return undefined
@@ -248,7 +284,8 @@ function resolveBranch(
 }
 
 function settingsForBranch(settings: ChatbotSettings, branchId: string): BranchSettings {
-  return settings.branches.find((branch) => branch.branchId === branchId) ?? defaultBranchSettings(branchId)
+  const branch = settings.branches.find((item) => item.branchId === branchId) ?? defaultBranchSettings(branchId)
+  return { ...branch, classes: Array.isArray(branch.classes) ? branch.classes : [] }
 }
 
 function isValidDate(value: string): boolean {
@@ -303,19 +340,60 @@ function consultarPlanes(context: BotToolContext, args: Record<string, unknown>)
     }
   }
 
-  const planes = branch.plans.map((plan) => ({
-    nombre: plan.name,
+  const isBaseMonthly = (name: string) => {
+    const normalized = normalize(name)
+    return (
+      normalized === 'mensual' ||
+      normalized === 'mensualidad' ||
+      normalized === 'mensualidad estandar'
+    )
+  }
+  const displayPlanName = (name: string) => {
+    const normalized = normalize(name)
+    return normalized === 'mensual' || normalized === 'mensualidad' ? 'Mensualidad Estándar' : name
+  }
+  const orderedPlans = [...branch.plans].sort((a, b) => {
+    const baseDiff = Number(isBaseMonthly(b.name)) - Number(isBaseMonthly(a.name))
+    if (baseDiff !== 0) return baseDiff
+    const priceDiff = Number(a.price) - Number(b.price)
+    if (Number.isFinite(priceDiff) && priceDiff !== 0) return priceDiff
+    return a.name.localeCompare(b.name)
+  })
+  const planes = orderedPlans.map((plan) => ({
+    nombre: displayPlanName(plan.name),
     precio: plan.price,
     moneda: currency,
     duracionDias: plan.durationDays,
   }))
-  const listado = branch.plans
-    .map((plan) => `• ${plan.name} — ${currency} ${plan.price} (${plan.durationDays} días)`)
+  const monthlyPlans = planes.filter((plan) => plan.duracionDias >= 25 && plan.duracionDias <= 35)
+  const planBase =
+    monthlyPlans.find((plan) => isBaseMonthly(plan.nombre)) ??
+    monthlyPlans.find((plan) => /(mensualidad estandar|plan mensual|\bmensual\b)/.test(normalize(plan.nombre))) ??
+    monthlyPlans[0] ??
+    null
+  const planesEstudiante = monthlyPlans.filter(
+    (plan) =>
+      plan !== planBase &&
+      /\b(unl|utpl|estudiante)\b/.test(normalize(plan.nombre))
+  )
+  const otrosPlanes = planes.filter((plan) => plan !== planBase && !planesEstudiante.includes(plan))
+  const listado = planes
+    .map((plan) => `• ${plan.nombre} — ${currency} ${plan.precio} (${plan.duracionDias} días)`)
     .join('\n')
   return {
     ok: true,
-    modelResult: { ok: true, sede: branch.name, moneda: currency, planes },
-    publicSummary: `Planes oficiales de ${branch.name} (${currency}):\n${listado}`,
+    modelResult: {
+      ok: true,
+      sede: branch.name,
+      moneda: currency,
+      planBase,
+      planesEstudiante,
+      otrosPlanes,
+      planes,
+      guia:
+        'En una consulta general responde primero con planBase y, si existe, menciona brevemente planesEstudiante (UNL/UTPL). Luego pregunta si quiere conocer otras duraciones o variantes. No listes todos los planes salvo que el cliente pida la lista completa.',
+    },
+    publicSummary: `${listado}\n\nPlanes oficiales de ${branch.name} (${currency})`,
   }
 }
 
@@ -331,12 +409,57 @@ function consultarHorarios(context: BotToolContext, args: Record<string, unknown
 
   const branch = resolved.branch
   const fecha = readOptionalString(args, 'fecha')
+  const disciplina = readOptionalString(args, 'disciplina')
   if (fecha && !isValidDate(fecha)) {
     const text = 'La fecha debe tener formato YYYY-MM-DD.'
     return { ok: false, modelResult: { ok: false, error: text }, publicSummary: text }
   }
 
   const branchSettings = settingsForBranch(context.settings, branch.id)
+
+  if (disciplina) {
+    const target = normalize(disciplina)
+    const matches = branchSettings.classes.filter((item) => {
+      const name = normalize(item.name)
+      return name === target || name.includes(target) || target.includes(name)
+    })
+    if (matches.length === 0) {
+      const text = `No hay horarios de ${disciplina} cargados para ${branch.name}. Consulta en recepción.`
+      return {
+        ok: true,
+        modelResult: { ok: true, sede: branch.name, disciplina, clases: [], mensaje: text },
+        publicSummary: text,
+      }
+    }
+    const classLines = matches.map((item) => {
+      const hours = item.hours
+        .split(',')
+        .map((range) => range.trim().replace('-', ' a '))
+        .filter(Boolean)
+        .join(', ')
+      const note = item.note ? ` (${item.note})` : ''
+      return `• ${formatClassDays(item.days)}: ${hours}${note}`
+    })
+    const text = `Horarios de ${matches[0].name} en ${branch.name}:\n${classLines.join('\n')}`
+    return {
+      ok: true,
+      modelResult: {
+        ok: true,
+        sede: branch.name,
+        disciplina,
+        clases: matches.map((item) => ({
+          nombre: item.name,
+          dias: item.days.map((day) => WEEK_DAYS[day]),
+          horarios: item.hours.split(',').map((range) => range.trim()).filter(Boolean),
+          nota: item.note,
+        })),
+        texto: text,
+      },
+      publicSummary: text,
+    }
+  }
+
+  const classNames = Array.from(new Set(branchSettings.classes.map((item) => item.name)))
   const hasWeeklyHours = branchSettings.hours.some(Boolean)
 
   if (fecha) {
@@ -429,10 +552,19 @@ function consultarHorarios(context: BotToolContext, args: Record<string, unknown
         )
         .join('\n')}`
     : ''
+  const classesText = classNames.length
+    ? `\n\nDisciplinas con horario disponible: ${classNames.join(', ')}.`
+    : ''
   return {
     ok: true,
-    modelResult: { ok: true, sede: branch.name, horarioSemanal: weekly, excepciones: exceptions },
-    publicSummary: `Horarios de ${branch.name}:\n${scheduleText}${exceptionsText}`,
+    modelResult: {
+      ok: true,
+      sede: branch.name,
+      horarioSemanal: weekly,
+      excepciones: exceptions,
+      disciplinasDisponibles: classNames,
+    },
+    publicSummary: `Horarios de ${branch.name}:\n${scheduleText}${exceptionsText}${classesText}`,
   }
 }
 
@@ -536,18 +668,12 @@ function collectActivePromotions(context: BotToolContext): {
   return { today, promociones }
 }
 
-export function buildActivePromotionsAnnouncement(
-  context: BotToolContext
-): { text: string; titles: string[] } | null {
-  const collected = collectActivePromotions(context)
-  if (collected.promociones.length === 0) return null
-  const listado = collected.promociones
-    .map((promo) => `• ${promo.titulo} — ${promo.detalle} (vigente hasta ${promo.vigenteHasta})`)
-    .join('\n')
-  return {
-    text: `📢 Promociones vigentes:\n${listado}\n${PROMOTIONS_NOTE}`,
-    titles: collected.promociones.map((promo) => promo.titulo),
-  }
+export const PROMOTION_OFFER_TEXT = 'Por cierto, ¿te gustaría conocer nuestras promociones vigentes?'
+
+export function buildActivePromotionsOffer(context: BotToolContext): string | null {
+  const { promociones } = collectActivePromotions(context)
+  if (promociones.length === 0) return null
+  return PROMOTION_OFFER_TEXT
 }
 
 function consultarPromociones(context: BotToolContext): ToolExecutionResult {
@@ -570,6 +696,7 @@ function consultarPromociones(context: BotToolContext): ToolExecutionResult {
     ok: true,
     modelResult: { ok: true, fecha: today, promociones, nota: note },
     publicSummary: `${listado}\n${note}`,
+    promotionsShown: true,
   }
 }
 

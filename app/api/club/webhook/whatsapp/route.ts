@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { sendWhatsAppMessage, sendWhatsAppMedia } from '@/lib/evolution'
-import { routeIncomingMessageToChatbot } from '@/lib/chatbot/ingress'
+import { registerOutgoingHumanMessage, routeIncomingMessageToChatbot } from '@/lib/chatbot/ingress'
 import { isValidCedula, normalizeCedula } from '@/lib/cedula'
 
 export async function POST(req: Request) {
@@ -14,13 +14,33 @@ export async function POST(req: Request) {
     }
 
     const message = data?.message || data?.key ? data : null
-    if (!message || message.key?.fromMe) {
-      return NextResponse.json({ status: 'ignored_from_me' })
+    if (!message) {
+      return NextResponse.json({ status: 'ignored' })
     }
 
     const remoteJid = message.key?.remoteJid || ''
     if (remoteJid.includes('@g.us')) {
       return NextResponse.json({ status: 'ignored_group' })
+    }
+
+    // 1. Identificar Tenant por la instancia de Evolution API
+    const instanceName =
+      body.instance ||
+      body.instanceName ||
+      data?.instance ||
+      data?.instanceName ||
+      null
+
+    // Si escribe una persona desde el WhatsApp del gimnasio, el bot le cede el control 1 hora.
+    if (message.key?.fromMe) {
+      try {
+        const messageId =
+          typeof message.key?.id === 'string' && message.key.id.trim() ? message.key.id.trim() : null
+        await registerOutgoingHumanMessage({ instanceName, remoteJid, messageId })
+      } catch (error) {
+        console.error('No se pudo registrar toma de control humana:', error)
+      }
+      return NextResponse.json({ status: 'ignored_from_me' })
     }
 
     const phone = remoteJid.replace('@s.whatsapp.net', '').replace(/[^0-9]/g, '')
@@ -32,14 +52,6 @@ export async function POST(req: Request) {
       ''
     ).trim()
     const lowerText = rawText.toLowerCase()
-
-    // 1. Identificar Tenant por la instancia de Evolution API
-    const instanceName =
-      body.instance ||
-      body.instanceName ||
-      data?.instance ||
-      data?.instanceName ||
-      null
 
     let tenant = null
     if (instanceName) {

@@ -464,13 +464,14 @@ export async function applyPrivacyDecision(input: ApplyPrivacyDecisionInput): Pr
             remoteJid,
             sessionVersion: { increment: 1 },
             lastCommercialInboundAt: null,
-            expiresAt: null,
+            expiresAt: new Date(now.getTime() + CHATBOT_POLICY.humanControlMs),
           },
           create: {
             ...conversationScope,
             remoteJid,
             controlMode: 'HUMAN',
             history: [],
+            expiresAt: new Date(now.getTime() + CHATBOT_POLICY.humanControlMs),
           },
         })
         await db.chatbotBatch.deleteMany({ where: conversationScope })

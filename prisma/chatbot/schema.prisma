@@ -74,6 +74,8 @@ model ChatbotConversation {
   history                Json
   summary                Json?
   summaryUpdatedAt       DateTime?
+  promotionOfferSentAt   DateTime?
+  promotionsShownAt      DateTime?
   lastCommercialInboundAt DateTime?
   expiresAt              DateTime?
   createdAt              DateTime  @default(now())

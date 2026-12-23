@@ -44,6 +44,27 @@ export const AUDIO_DISABLED_REPLY =
 export const AUDIO_PENDING_CLUB_REPLY =
   'Por ahora no puedo procesar notas de voz mientras completas el proceso en curso. Escríbeme en texto, por favor.'
 
+export function humanControlUntil(now: Date): Date {
+  return new Date(now.getTime() + CHATBOT_POLICY.humanControlMs)
+}
+
+/**
+ * Una conversación en atención humana vuelve automáticamente al bot después de
+ * 1 hora desde el último handoff o mensaje humano. Se usa el menor entre el
+ * vencimiento explícito y updatedAt + 1 h para cubrir conversaciones antiguas.
+ */
+export function isHumanConversationExpired(
+  conversation: { controlMode: string; expiresAt?: Date | string | null; updatedAt?: Date | string | null },
+  now: Date
+): boolean {
+  if (conversation.controlMode !== 'HUMAN') return false
+  const explicit = conversation.expiresAt ? new Date(conversation.expiresAt).getTime() : Number.POSITIVE_INFINITY
+  const updated = conversation.updatedAt
+    ? new Date(conversation.updatedAt).getTime() + CHATBOT_POLICY.humanControlMs
+    : Number.POSITIVE_INFINITY
+  return Math.min(explicit, updated) <= now.getTime()
+}
+
 export function buildMediaNoticeReply(isAudio: boolean, audioAllowed: boolean): string {
   if (!isAudio) return MEDIA_NOTICE_REPLY
   return audioAllowed ? AUDIO_PENDING_CLUB_REPLY : AUDIO_DISABLED_REPLY
@@ -184,9 +205,16 @@ export async function routeIncomingMessageToChatbot(
 
   let route: IngressRoute = initialRoute
   const resetRequested = isResetCommand(input.text)
+  const now = new Date()
+  let humanModeActive = false
   try {
     const conversation = await db.chatbotConversation.findUnique({ where: conversationWhere })
-    if (conversation && conversation.controlMode !== 'BOT') {
+    if (conversation && conversation.controlMode === 'HUMAN') {
+      if (!isHumanConversationExpired(conversation, now)) {
+        humanModeActive = true
+      }
+      // Si expiró, se trata como BOT y enqueueBotMessage devuelve la conversación a BOT.
+    } else if (conversation && conversation.controlMode !== 'BOT') {
       const workerManaged =
         conversation.controlMode === 'PRIVACY_PENDING' || conversation.controlMode === 'PRIVACY_CONFIRM'
       if (!workerManaged) {
@@ -206,6 +234,9 @@ export async function routeIncomingMessageToChatbot(
     return { stop: true, status: 'chatbot_contingency' }
   }
 
+  if (humanModeActive && !resetRequested) {
+    return recordHumanWaiting(db, input, conversationKey)
+  }
   if (route === 'privacy' || route === 'human') {
     return recordHandoff(db, input, conversationKey, route, conversationWhere)
   }
@@ -272,6 +303,33 @@ async function recordMediaNotice(
   return { stop: true, status: 'media_noticed' }
 }
 
+async function recordHumanWaiting(
+  db: ChatbotDb,
+  input: ChatbotIngressInput,
+  conversationKey: string
+): Promise<ChatbotIngressResult> {
+  try {
+    await db.chatbotInboundEvent.create({
+      data: {
+        tenantId: input.tenantId,
+        instanceName: input.instanceName!,
+        messageId: input.messageId!,
+        conversationKey,
+        remoteJid: input.remoteJid,
+        route: 'human',
+        text: input.text.slice(0, CHATBOT_POLICY.maxIncomingTextLength) || null,
+        status: 'HANDOFF',
+      },
+    })
+  } catch (error) {
+    if (isUniqueConflict(error)) return { stop: true, status: 'duplicate' }
+    console.error('No se pudo registrar el mensaje en atención humana:', (error as Error).message)
+    return { stop: true, status: 'human_waiting_failed' }
+  }
+  // El bot queda en silencio mientras una persona tiene el control.
+  return { stop: true, status: 'human_waiting' }
+}
+
 async function recordHandoff(
   db: ChatbotDb,
   input: ChatbotIngressInput,
@@ -282,6 +340,7 @@ async function recordHandoff(
   const status = route === 'privacy' ? 'privacy_handoff' : 'human_handoff'
   const controlMode = route === 'privacy' ? 'PRIVACY_HOLD' : 'HUMAN'
   const replyText = route === 'privacy' ? PRIVACY_REPLY : HUMAN_REPLY
+  const humanUntil = humanControlUntil(new Date())
   try {
     await db.$transaction(async (tx) => {
       await tx.chatbotInboundEvent.create({
@@ -309,7 +368,7 @@ async function recordHandoff(
                   lastCommercialInboundAt: null,
                   expiresAt: null,
                 }
-              : { controlMode },
+              : { controlMode, expiresAt: humanUntil },
         })
       } else {
         await tx.chatbotConversation.create({
@@ -320,6 +379,7 @@ async function recordHandoff(
             remoteJid: input.remoteJid,
             controlMode,
             history: [],
+            ...(controlMode === 'HUMAN' ? { expiresAt: humanUntil } : {}),
           },
         })
       }
@@ -337,6 +397,105 @@ async function recordHandoff(
     // No crear socio por defecto aunque falle la persistencia del handoff.
     return { stop: true, status }
   }
+}
+
+/**
+ * Detecta un mensaje saliente escrito por una persona desde el WhatsApp del negocio
+ * (no enviado por el bot) y le cede el control de esa conversación por 1 hora.
+ */
+export async function registerOutgoingHumanMessage(input: {
+  instanceName: string | null
+  remoteJid: string
+  messageId: string | null
+  now?: Date
+}): Promise<boolean> {
+  if (!input.instanceName || !input.remoteJid || input.remoteJid.includes('@g.us')) return false
+  const phone = input.remoteJid.replace(/@s\.whatsapp\.net$/i, '').replace(/[^0-9]/g, '')
+  if (!phone) return false
+  let integration: { tenantId: string; enabled: boolean } | null = null
+  try {
+    integration = await prisma.chatbotIntegration.findUnique({
+      where: { evolutionInstanceName: input.instanceName },
+      select: { tenantId: true, enabled: true },
+    })
+  } catch {
+    return false
+  }
+  if (!integration || !integration.enabled) return false
+
+  let conversationKey: string
+  try {
+    conversationKey = buildConversationKey(integration.tenantId, input.instanceName, phone)
+  } catch {
+    return false
+  }
+
+  const db = getChatbotDb()
+  const now = input.now ?? new Date()
+  if (input.messageId) {
+    const ownOutbox = await db.chatbotOutbox.findFirst({
+      where: {
+        tenantId: integration.tenantId,
+        instanceName: input.instanceName,
+        evolutionMessageId: input.messageId,
+      },
+      select: { id: true },
+    })
+    if (ownOutbox) return false
+  }
+
+  const conversationWhere = {
+    tenantId_instanceName_conversationKey: {
+      tenantId: integration.tenantId,
+      instanceName: input.instanceName,
+      conversationKey,
+    },
+  }
+  const existing = await db.chatbotConversation.findUnique({ where: conversationWhere })
+  if (
+    existing &&
+    (existing.controlMode === 'PRIVACY_HOLD' ||
+      existing.controlMode === 'PRIVACY_PENDING' ||
+      existing.controlMode === 'PRIVACY_CONFIRM')
+  ) {
+    return false
+  }
+
+  const expiresAt = humanControlUntil(now)
+  if (existing) {
+    await db.chatbotConversation.update({
+      where: conversationWhere,
+      data: {
+        controlMode: 'HUMAN',
+        expiresAt,
+        lastCommercialInboundAt: null,
+        sessionVersion: { increment: 1 },
+      },
+    })
+  } else {
+    await db.chatbotConversation.create({
+      data: {
+        tenantId: integration.tenantId,
+        instanceName: input.instanceName,
+        conversationKey,
+        remoteJid: input.remoteJid,
+        controlMode: 'HUMAN',
+        history: [],
+        expiresAt,
+      },
+    })
+  }
+  // Cancela respuestas del bot que estuvieran en cola para no pisar a la persona.
+  await db.chatbotBatch
+    .deleteMany({
+      where: {
+        tenantId: integration.tenantId,
+        instanceName: input.instanceName,
+        conversationKey,
+      },
+    })
+    .catch(() => null)
+  return true
 }
 
 async function deliverFixedReply(
@@ -435,12 +594,16 @@ async function enqueueBotMessage(
 
       const conversation = await tx.chatbotConversation.findUnique({ where: conversationWhere })
       let sessionExpired = false
+      let humanExpired = false
       if (conversation) {
         const workerManaged =
           conversation.controlMode === 'PRIVACY_PENDING' || conversation.controlMode === 'PRIVACY_CONFIRM'
+        humanExpired =
+          conversation.controlMode === 'HUMAN' && isHumanConversationExpired(conversation, now)
         if (
           conversation.controlMode !== 'BOT' &&
           !workerManaged &&
+          !humanExpired &&
           (!resetRequested || conversation.controlMode === 'PRIVACY_HOLD')
         ) {
           return { stop: true, status: conversation.controlMode === 'PRIVACY_HOLD' ? 'privacy_handoff' : 'human_handoff' }
@@ -451,14 +614,15 @@ async function enqueueBotMessage(
             conversation.expiresAt &&
             new Date(conversation.expiresAt).getTime() <= now.getTime()
         )
+        const clearSession = resetRequested || sessionExpired || humanExpired
         // Solo un entrante comercial válido renueva los 720 h.
         await tx.chatbotConversation.update({
           where: conversationWhere,
           data: {
             lastCommercialInboundAt: now,
             expiresAt,
-            ...(resetRequested || sessionExpired ? { controlMode: 'BOT', history: [] } : {}),
-            ...(sessionExpired
+            ...(clearSession ? { controlMode: 'BOT', history: [] } : {}),
+            ...(sessionExpired || humanExpired
               ? { summary: ChatbotPrisma.JsonNull, summaryUpdatedAt: null, sessionVersion: { increment: 1 } }
               : {}),
           },
@@ -479,7 +643,7 @@ async function enqueueBotMessage(
       }
 
       const batch = await tx.chatbotBatch.findUnique({ where: conversationWhere })
-      if (!resetRequested && !sessionExpired && batch && batch.activationVersion === integration.activationVersion && batch.status === 'PENDING') {
+      if (!resetRequested && !sessionExpired && !humanExpired && batch && batch.activationVersion === integration.activationVersion && batch.status === 'PENDING') {
         const oldParts = Array.isArray(batch.parts) ? (batch.parts as string[]) : []
         await tx.chatbotBatch.update({
           where: conversationWhere,

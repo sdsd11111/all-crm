@@ -21,11 +21,19 @@ type ScheduleException = {
   note: string
 }
 
+type ClassSchedule = {
+  name: string
+  days: number[]
+  hours: string
+  note: string
+}
+
 type BranchSettings = {
   branchId: string
   hours: string[]
   exceptions: ScheduleException[]
   promotions: BranchPromotion[]
+  classes: ClassSchedule[]
 }
 
 type BranchInfo = {
@@ -46,6 +54,7 @@ function emptyBranchSettings(branchId: string): BranchSettings {
     hours: WEEK_DAYS.map(() => ''),
     exceptions: [],
     promotions: [],
+    classes: [],
   }
 }
 
@@ -115,6 +124,7 @@ export default function ClubConfiguracionBotPage() {
               hours: WEEK_DAYS.map((_, index) => found.hours?.[index] || ''),
               exceptions: found.exceptions || [],
               promotions: found.promotions || [],
+              classes: Array.isArray(found.classes) ? found.classes : [],
             }
           : emptyBranchSettings(branch.id)
       })

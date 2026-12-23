@@ -18,13 +18,19 @@ import {
   looksLikePersonName,
   type ClubStateSnapshot,
 } from '../../lib/chatbot/classifier'
-import { normalizeWhatsAppFormatting, validateBotReply } from '../../lib/chatbot/guardrails'
+import {
+  normalizeWhatsAppFormatting,
+  splitBotReplyIntoMessages,
+  validateBotReply,
+} from '../../lib/chatbot/guardrails'
 import {
   AUDIO_DISABLED_REPLY,
   AUDIO_PENDING_CLUB_REPLY,
   MEDIA_NOTICE_REPLY,
   buildConversationKey,
   buildMediaNoticeReply,
+  humanControlUntil,
+  isHumanConversationExpired,
 } from '../../lib/chatbot/ingress'
 import {
   buildSystemPrompt,
@@ -35,11 +41,12 @@ import {
 import {
   BOT_TOOL_DEFINITIONS,
   BOT_TOOL_NAMES,
-  buildActivePromotionsAnnouncement,
+  PROMOTION_OFFER_TEXT,
+  buildActivePromotionsOffer,
   executeBotTool,
   type BotToolContext,
 } from '../../lib/chatbot/tools'
-import { appendPromotionAnnouncementToFirstReply } from '../../lib/chatbot/worker'
+import { appendPromotionOfferToReply } from '../../lib/chatbot/worker'
 import {
   decodeAudioMarker,
   encodeAudioMarker,
@@ -105,18 +112,21 @@ const settings: ChatbotSettings = {
       promotions: [
         { title: 'Semana demo', description: 'Promoción informativa de prueba', startDate: '2026-12-01', endDate: '2026-12-07', active: true },
       ],
+      classes: [],
     },
     {
       branchId: 'b-sur',
       hours: hours.map((h) => (h ? '07:00-20:00' : '')),
       exceptions: [],
       promotions: [],
+      classes: [],
     },
     {
       branchId: 'b-jag',
       hours: hours.map(() => ''),
       exceptions: [],
       promotions: [],
+      classes: [],
     },
   ],
   humanNotifyPhones: [],
@@ -260,6 +270,33 @@ test('configuración del bot: solo horarios por sede; rechaza cualquier otro cam
   const unknownBranch = validateChatbotSettings(settings, ['b-centro', 'b-sur'])
   assert.equal(unknownBranch.ok, false)
 
+  const withClasses = validateChatbotSettings({
+    branches: [
+      {
+        ...settings.branches[0],
+        classes: [
+          { name: 'MMA', days: [0, 1, 2, 3, 4], hours: '16:00-17:00, 17:00-18:00', note: '' },
+          { name: 'Bailoterapia', days: [0, 2, 4], hours: '07:00-08:00', note: '' },
+        ],
+      },
+    ],
+  })
+  assert.equal(withClasses.ok, true)
+  if (withClasses.ok) {
+    assert.equal(withClasses.value.branches[0].classes.length, 2)
+  }
+  for (const badClasses of [
+    [{ name: '', days: [0], hours: '07:00-08:00', note: '' }],
+    [{ name: 'MMA', days: [], hours: '16:00-17:00', note: '' }],
+    [{ name: 'MMA', days: [0], hours: '25:00-26:00', note: '' }],
+    [{ name: 'MMA', days: [7], hours: '16:00-17:00', note: '' }],
+  ]) {
+    const result = validateChatbotSettings({
+      branches: [{ ...settings.branches[0], classes: badClasses }],
+    } as unknown)
+    assert.equal(result.ok, false)
+  }
+
   const update = parseChatbotSettingsUpdate({ version: 0, ...settings }, ['b-centro', 'b-sur', 'b-jag'])
   assert.equal(update.ok, true)
   if (update.ok) {
@@ -308,6 +345,24 @@ test('aviso a humanos: mensaje de notificación para números internos', () => {
   })
   assert.match(privacy, /Solicitud de privacidad/)
   assert.equal(privacy.includes('Retiren mi foto'), false)
+
+  const withContext = buildHumanHandoffNotification({
+    tenantName: 'Titanus Gym',
+    mode: 'HUMAN',
+    customerName: 'Cristhopher',
+    customerPhone: '593963410409',
+    messages: [
+      'Me das los horarios del titanus',
+      '¿Cuánto cuesta la mensualidad en Centro?',
+      'Pero quiero el semestre en pareja ¿Cuánto costaría?',
+    ],
+    lastAssistantReply: 'El semestre individual cuesta 140 USD.',
+  })
+  assert.match(withContext, /Contexto de la conversación/)
+  assert.match(withContext, /Me das los horarios del titanus/)
+  assert.match(withContext, /¿Cuánto cuesta la mensualidad en Centro\?/)
+  assert.match(withContext, /Pero quiero el semestre en pareja ¿Cuánto costaría\?/)
+  assert.match(withContext, /Última respuesta del bot/)
 })
 
 test('simulador demo: usa planes oficiales y responde sin IA', () => {
@@ -528,9 +583,32 @@ test('clasificador de entrada: Club, bot, privacidad, humano y multimedia', () =
   assert.equal(classify('No más promociones por favor'), 'bot')
 })
 
-test('promociones informativas: anuncio único al iniciar la conversación', () => {
-  // La promo base del fixture está vencida para toolContext.now (2026-12-17): no se anuncia.
-  assert.equal(buildActivePromotionsAnnouncement(toolContext), null)
+test('atención humana: el bot retoma el control después de 1 hora', () => {
+  const now = new Date('2026-12-22T20:00:00Z')
+  const until = humanControlUntil(now)
+  assert.equal(CHATBOT_POLICY.humanControlMs, 60 * 60 * 1000)
+  assert.equal(until.getTime() - now.getTime(), 60 * 60 * 1000)
+
+  const active = { controlMode: 'HUMAN', expiresAt: until, updatedAt: now }
+  assert.equal(isHumanConversationExpired(active, new Date(now.getTime() + 59 * 60 * 1000)), false)
+  assert.equal(isHumanConversationExpired(active, new Date(now.getTime() + 60 * 60 * 1000)), true)
+
+  // Conversaciones antiguas en HUMAN (incluso con expiresAt largo heredado) vuelven al bot tras 1 h.
+  const legacy = {
+    controlMode: 'HUMAN',
+    expiresAt: new Date(now.getTime() + 720 * 60 * 60 * 1000),
+    updatedAt: new Date(now.getTime() - 61 * 60 * 1000),
+  }
+  assert.equal(isHumanConversationExpired(legacy, now), true)
+  assert.equal(isHumanConversationExpired({ controlMode: 'HUMAN', expiresAt: null, updatedAt: now }, now), false)
+
+  assert.equal(isHumanConversationExpired({ controlMode: 'BOT', expiresAt: new Date(0), updatedAt: new Date(0) }, now), false)
+  assert.equal(isHumanConversationExpired({ controlMode: 'PRIVACY_HOLD', expiresAt: null, updatedAt: new Date(0) }, now), false)
+})
+
+test('promociones informativas: se ofrece conocerlas en vez de enviarlas de golpe', () => {
+  // La promo base del fixture está vencida para toolContext.now (2026-12-17): no se ofrece.
+  assert.equal(buildActivePromotionsOffer(toolContext), null)
 
   const activeSettings: ChatbotSettings = {
     branches: settings.branches.map((branch) =>
@@ -558,16 +636,13 @@ test('promociones informativas: anuncio único al iniciar la conversación', () 
     ),
     humanNotifyPhones: [],
   }
-  const announcement = buildActivePromotionsAnnouncement({ ...toolContext, settings: activeSettings })
-  assert.ok(announcement)
-  assert.match(announcement.text, /Promociones vigentes/)
-  assert.match(announcement.text, /Promo activa/)
-  assert.doesNotMatch(announcement.text, /Centro:/)
-  assert.match(announcement.text, /no modifican el precio oficial/)
-  assert.equal(announcement.text.includes('Promo apagada'), false)
-  assert.deepEqual(announcement.titles, ['Promo activa'])
+  const offer = buildActivePromotionsOffer({ ...toolContext, settings: activeSettings })
+  assert.equal(offer, PROMOTION_OFFER_TEXT)
+  assert.match(offer ?? '', /promociones/i)
+  assert.doesNotMatch(offer ?? '', /Promo activa|Centro:|vigente hasta/)
+  assert.equal(offer?.includes('Promo apagada'), false)
 
-  // Promoción replicada en todas las sedes: es del gimnasio y se anuncia una sola vez.
+  // Promoción replicada en todas las sedes: es del gimnasio y la oferta no se duplica.
   const repeatedSettings: ChatbotSettings = {
     branches: settings.branches.map((branch) => ({
       ...branch,
@@ -583,19 +658,13 @@ test('promociones informativas: anuncio único al iniciar la conversación', () 
     })),
     humanNotifyPhones: [],
   }
-  const repeated = buildActivePromotionsAnnouncement({ ...toolContext, settings: repeatedSettings })
-  assert.ok(repeated)
-  assert.deepEqual(repeated.titles, ['Promo única'])
-  assert.equal(repeated.text.split('Promo única').length - 1, 1)
+  assert.equal(buildActivePromotionsOffer({ ...toolContext, settings: repeatedSettings }), PROMOTION_OFFER_TEXT)
 
-  const withPromo = appendPromotionAnnouncementToFirstReply('Hola, ¿en qué te ayudo?', announcement)
-  assert.equal(withPromo, `Hola, ¿en qué te ayudo?\n\n${announcement.text}`)
-  // Si la primera respuesta ya menciona la promoción, no se duplica.
-  assert.equal(
-    appendPromotionAnnouncementToFirstReply('Sí, tenemos Promo activa este mes.', announcement),
-    'Sí, tenemos Promo activa este mes.'
-  )
-  assert.equal(appendPromotionAnnouncementToFirstReply('Hola', null), 'Hola')
+  const withOffer = appendPromotionOfferToReply('Hola, ¿en qué te ayudo?', offer)
+  assert.equal(withOffer, `Hola, ¿en qué te ayudo?\n\n${offer}`)
+  // Si la respuesta ya incluye la oferta, no se duplica.
+  assert.equal(appendPromotionOfferToReply(withOffer, offer), withOffer)
+  assert.equal(appendPromotionOfferToReply('Hola', null), 'Hola')
 })
 
 test('multimedia: aviso fijo de imagen/video o audio sin derivar a humano', () => {
@@ -671,6 +740,60 @@ test('guardrails del servidor: bloquea precios y enlaces inventados por la IA', 
   }).includes('*'), false)
 })
 
+test('respuestas largas: se dividen en mensajes cortos y naturales', () => {
+  const plansReply = `Estos son los planes de la sede UTPL:
+• Mensualidad Estándar: 25 USD (30 días)
+• Plan Estudiante 3 sedes: 35 USD (30 días)
+• Plan 3 sedes gimnasios: 40 USD (30 días)
+• Plan de pareja: 48 USD (30 días)
+• Plan Trimestral: 70 USD (90 días)
+• Semestral: 130 USD (180 días)
+• Anual: 240 USD (360 días)
+
+Para dos personas, el Plan de pareja es el que aplica: 48 USD por 30 días.
+
+Sobre descuentos para grupos de amigos: no tengo promociones activas publicadas, así que esa condición la confirma recepción. Puedes comunicarte por este mismo WhatsApp, o si prefieres te paso con una persona del equipo por aquí.`
+  const plansParts = splitBotReplyIntoMessages(plansReply)
+  assert.equal(plansParts.length, 3)
+  assert.match(plansParts[0], /^Estos son los planes de la sede UTPL/)
+  assert.match(plansParts[1], /^Para dos personas/)
+  assert.match(plansParts[2], /^Sobre descuentos/)
+
+  const comparisonReply = `No exactamente. La mayoría de planes coinciden entre Centro y Sur, pero UTPL tiene precios distintos en varios.
+
+CENTRO Y SUR (iguales)
+• Plan UNL: 25 USD (30 días)
+• Plan UTPL: 27 USD (30 días)
+• Mensualidad Estándar: 30 USD (30 días)
+• Plan Estudiante 3 sedes: 35 USD (30 días)
+• Plan 3 sedes gimnasios: 40 USD (30 días)
+• Plan de pareja: 55 USD (30 días)
+• Plan Trimestral: 75 USD (90 días)
+• Semestral: 140 USD (180 días)
+• Anual: 250 USD (360 días)
+
+UTPL
+• Mensualidad Estándar: 25 USD (30 días)
+• Plan Estudiante 3 sedes: 35 USD (30 días)
+• Plan 3 sedes gimnasios: 40 USD (30 días)
+• Plan de pareja: 48 USD (30 días)
+• Plan Trimestral: 70 USD (90 días)
+• Semestral: 130 USD (180 días)
+• Anual: 240 USD (360 días)
+
+En UTPL no aparecen los planes UNL ni UTPL. ¿Te paso el detalle de algún plan en particular?`
+  const comparisonParts = splitBotReplyIntoMessages(comparisonReply)
+  assert.equal(comparisonParts.length, 4)
+  assert.match(comparisonParts[0], /^No exactamente/)
+  assert.match(comparisonParts[1], /^CENTRO Y SUR/)
+  assert.match(comparisonParts[2], /^UTPL/)
+  assert.match(comparisonParts[3], /^En UTPL no aparecen/)
+  assert.ok(comparisonParts.every((part) => part.length <= 500))
+
+  assert.deepEqual(splitBotReplyIntoMessages('Hola, ¿en qué te ayudo?'), ['Hola, ¿en qué te ayudo?'])
+  assert.deepEqual(splitBotReplyIntoMessages('   '), [])
+})
+
 test('clave de conversación: HMAC estable por empresa, instancia y número', () => {
   const previous = process.env.CHATBOT_CONVERSATION_SECRET
   process.env.CHATBOT_CONVERSATION_SECRET = 's'.repeat(64)
@@ -724,9 +847,11 @@ test('herramientas registradas: catálogo de tools sin datos de tenant en argume
 test('consultar_planes: precios oficiales por sede y aislamiento multiempresa', () => {
   const centro = executeBotTool('consultar_planes', { sede: 'Centro' }, toolContext)
   assert.equal(centro.ok, true)
-  const centroData = centro.modelResult as { sede: string; planes: Array<{ precio: string }> }
+  const centroData = centro.modelResult as { sede: string; planes: Array<{ nombre: string; precio: string }> }
   assert.equal(centroData.sede, 'Centro')
   assert.deepEqual(centroData.planes.map((plan) => plan.precio), ['30.00', '75.50', '160.00', '300.00'])
+  assert.equal(centroData.planes[0].nombre, 'Mensualidad Estándar')
+  assert.match(centro.publicSummary ?? '', /^• Mensualidad Estándar — USD 30\.00/)
   assert.match(centro.publicSummary ?? '', /USD 30\.00/)
   assert.doesNotMatch(centro.publicSummary ?? '', /USD 35\.00/)
 
@@ -787,6 +912,51 @@ test('consultar_horarios: excepción por fecha antes del horario semanal', () =>
   )
   const badDate = executeBotTool('consultar_horarios', { sede: 'Centro', fecha: '2026-02-31' }, toolContext)
   assert.equal(badDate.ok, false)
+})
+
+test('consultar_horarios: horarios de disciplinas por sede', () => {
+  const withClasses: BotToolContext = {
+    ...toolContext,
+    settings: {
+      ...settings,
+      branches: settings.branches.map((branch) =>
+        branch.branchId === 'b-centro'
+          ? {
+              ...branch,
+              classes: [
+                {
+                  name: 'MMA',
+                  days: [0, 1, 2, 3, 4],
+                  hours: '16:00-17:00, 17:00-18:00',
+                  note: '',
+                },
+                {
+                  name: 'Bailoterapia',
+                  days: [0, 2, 4],
+                  hours: '07:00-08:00',
+                  note: '',
+                },
+              ],
+            }
+          : branch
+      ),
+    },
+  }
+  const mma = executeBotTool('consultar_horarios', { sede: 'Centro', disciplina: 'MMA' }, withClasses)
+  assert.equal(mma.ok, true)
+  assert.match(mma.publicSummary ?? '', /Horarios de MMA en Centro/)
+  assert.match(mma.publicSummary ?? '', /Lunes a viernes: 16:00 a 17:00, 17:00 a 18:00/)
+  assert.doesNotMatch(mma.publicSummary ?? '', /11:00/)
+  const dance = executeBotTool('consultar_horarios', { sede: 'Centro', disciplina: 'bailoterapia' }, withClasses)
+  assert.match(dance.publicSummary ?? '', /Lunes, miércoles y viernes: 07:00 a 08:00/)
+  const missing = executeBotTool('consultar_horarios', { sede: 'Centro', disciplina: 'Natación' }, withClasses)
+  assert.match(missing.publicSummary ?? '', /No hay horarios de Natación cargados para Centro/)
+  const weekly = executeBotTool('consultar_horarios', { sede: 'Centro' }, withClasses)
+  assert.match(weekly.publicSummary ?? '', /Disciplinas con horario disponible: MMA, Bailoterapia/)
+  assert.deepEqual((weekly.modelResult as { disciplinasDisponibles: string[] }).disciplinasDisponibles, [
+    'MMA',
+    'Bailoterapia',
+  ])
 })
 
 test('consultar_sedes: dirección oficial por sede, sin teléfono, precios ni horarios', () => {
@@ -863,6 +1033,8 @@ test('consultar_promociones: solo activas y vigentes en America/Guayaquil', () =
   const data = during.modelResult as { promociones: Array<{ titulo: string }> }
   assert.deepEqual(data.promociones.map((promo) => promo.titulo), ['Semana demo'])
   assert.match(during.publicSummary ?? '', /no modifican el precio oficial/)
+  assert.equal(during.promotionsShown, true)
+  assert.equal(executeBotTool('consultar_promociones', {}, toolContext).promotionsShown, undefined)
 
   // 2026-12-08 02:00 UTC todavía es 2026-12-07 en Ecuador: la promoción sigue vigente.
   const lateUtc: BotToolContext = { ...duringContext, now: new Date('2026-12-08T02:00:00Z') }
@@ -950,6 +1122,8 @@ test('IA con herramientas: prompt sin catálogo ni datos de socio y parseo compa
   assert.match(prompt, /en el mismo turno llama a derivar_privacidad y a las herramientas comerciales/)
   assert.match(prompt, /en el mismo turno llama a derivar_humano y a las herramientas comerciales/)
   assert.match(prompt, /solicitar_baja_privacidad/)
+  assert.match(prompt, /Mensualidad Estándar \(plan base\)/)
+  assert.match(prompt, /nunca unifiques ni inventes precios/)
   const promptWithSummary = buildSystemPrompt(
     makeAiContext({
       summary: {

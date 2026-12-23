@@ -8,6 +8,8 @@ export function buildHumanHandoffNotification(input: {
   customerName?: string | null
   customerPhone: string
   lastMessage?: string | null
+  messages?: string[]
+  lastAssistantReply?: string | null
 }): string {
   const title = input.mode === 'PRIVACY_HOLD' ? 'Solicitud de privacidad' : 'Atención humana solicitada'
   const lines = [
@@ -17,8 +19,27 @@ export function buildHumanHandoffNotification(input: {
     `👤 Cliente: ${input.customerName || 'Cliente'}`,
     `📱 Número: +${input.customerPhone}`,
   ]
-  if (input.mode === 'HUMAN' && input.lastMessage?.trim()) {
-    lines.push(`💬 Último mensaje: ${input.lastMessage.trim().slice(0, 220)}`)
+  if (input.mode === 'HUMAN') {
+    const rawMessages =
+      input.messages && input.messages.length > 0
+        ? input.messages
+        : input.lastMessage
+          ? [input.lastMessage]
+          : []
+    const messages = rawMessages
+      .map((text) => text.replace(/\s+/g, ' ').trim())
+      .filter((text) => text && text !== '[audio]')
+      .slice(-6)
+    if (messages.length === 1) {
+      lines.push('', `💬 Último mensaje del cliente: ${messages[0].slice(0, 600)}`)
+    } else if (messages.length > 1) {
+      lines.push('', '💬 Contexto de la conversación (mensajes del cliente):')
+      messages.forEach((text, index) => lines.push(`${index + 1}. ${text.slice(0, 600)}`))
+    }
+    const lastReply = input.lastAssistantReply?.replace(/\s+/g, ' ').trim()
+    if (lastReply) {
+      lines.push('', `🤖 Última respuesta del bot: ${lastReply.slice(0, 350)}`)
+    }
   }
   lines.push('', 'Revisa la conversación en el WhatsApp del gimnasio.')
   return lines.join('\n')
@@ -33,6 +54,8 @@ export async function notifyHumanHandoff(input: {
   tenantName: string
   mode: 'HUMAN' | 'PRIVACY_HOLD'
   lastMessage?: string | null
+  messages?: string[]
+  lastAssistantReply?: string | null
   phones: string[]
   idempotencySeed: string
   send?: (input: { tenantId: string; instanceName: string; phone: string; text: string }) => Promise<EvolutionSendResult>
@@ -47,6 +70,8 @@ export async function notifyHumanHandoff(input: {
     customerName: input.customerName,
     customerPhone: input.customerPhone,
     lastMessage: input.lastMessage,
+    messages: input.messages,
+    lastAssistantReply: input.lastAssistantReply,
   })
   const send = input.send ?? sendTextViaEvolution
 

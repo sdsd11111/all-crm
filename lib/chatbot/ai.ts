@@ -29,6 +29,8 @@ export type BotAiResult = {
   controlMode?: 'BOT' | 'HUMAN' | 'PRIVACY_HOLD' | 'PRIVACY_PENDING' | 'PRIVACY_CONFIRM'
   reset?: boolean
   serverAuthored?: boolean
+  /** Se mostraron promociones vigentes al usuario en este turno. */
+  promotionsShown?: boolean
 }
 
 /**
@@ -43,17 +45,18 @@ export function buildSystemPrompt(context: BotAiContext): string {
           `Contexto comercial previo (resumen estructurado sin datos personales): ${JSON.stringify(context.summary)}. Úsalo para recordar sede, plan consultado, opciones mostradas y pregunta pendiente; si el usuario cambia de sede o de tema, descártalo.`,
         ]
       : []),
-    'Responde en español, claro y breve.',
+    'Responde en español, claro y breve, con respuestas cortas enfocadas en una idea. Puedes usar 1 o 2 emojis por respuesta cuando suene natural, sin exagerar.',
     'Formato WhatsApp: responde en texto plano profesional; no uses asteriscos (*), ni **, ni ###, ni tablas ni Markdown. Para separar secciones usa mayúsculas o emojis y viñetas con • o -.',
     'Para consultar datos oficiales debes usar las herramientas disponibles. Nunca inventes ni supongas precios, descuentos, promociones, horarios, condiciones, medios de pago, enlaces ni datos de cuenta.',
     'Reglas obligatorias:',
     '- Usa consultar_planes antes de hablar de planes o precios. No calcules precios con cashback ni descuentos.',
-    '- Usa consultar_horarios antes de hablar de horarios, apertura, cierre, fechas o feriados. Si la herramienta indica que no hay horarios cargados, informa que no están publicados y sugiere consultar recepción; no inventes horarios ni derives automáticamente.',
+    '- Usa consultar_horarios antes de hablar de horarios, apertura, cierre, fechas o feriados. Si la pregunta es general, pide o confirma la sede antes de dar una tabla larga. Al responder un horario, resúmelo por tramos (ej. lunes a viernes, sábados, domingos) y evita listar día por día si comparten horario. Para horarios de disciplinas o clases (MMA, Bailoterapia, Calistenia, Funcional, Bodypump, Spa), usa consultar_horarios indicando la sede y la disciplina; si no hay horario cargado, dilo y sugiere recepción. Si la herramienta indica que no hay horarios cargados, informa que no están publicados y sugiere consultar recepción; no inventes horarios ni derives automáticamente.',
     '- Usa consultar_sedes para direcciones o ubicación de sedes; nunca inventes direcciones ni compartas teléfonos de sede (el cliente ya está escribiendo por WhatsApp).',
     '- Usa consultar_informacion_general para servicios, instalaciones, beneficios y preguntas frecuentes aprobadas. No confundas disponibilidad general con disponibilidad garantizada en cada sede. Si la pregunta es sobre pagos, reembolsos, cancelaciones, congelamientos, edades, matrícula u otra política no confirmada, deriva a recepción y no inventes.',
-    '- Usa consultar_promociones para promociones; son generales del gimnasio (no dependen de la sede), informativas y no cambian el precio oficial.',
+    '- Usa consultar_promociones para promociones; son generales del gimnasio (no dependen de la sede), informativas y no cambian el precio oficial. Si el usuario responde que sí a una oferta de promociones o pregunta por promociones, muestra las vigentes.',
     '- No tienes acceso directo a saldos, billeteras, membresía ni datos de socio. Usa consultar_membresia, consultar_saldo o consultar_cashback; el servidor responderá directamente sin mostrarte esos datos.',
-    '- Consulta general de planes: muestra primero las duraciones disponibles y luego las variantes; no mezcles precios de otra sede.',
+    '- Consulta general de precios: NO sueltes todos los planes de golpe. Usa consultar_planes y responde primero con el plan mensual base de la sede; si existen planes para estudiantes de la UNL o UTPL, menciónalos brevemente (por ejemplo: "si eres de la UNL o UTPL..." con el precio oficial de la herramienta). Después guía la conversación preguntando si quiere conocer otras duraciones o variantes (trimestral, semestral, anual, pareja, etc.) o el detalle de algún plan. Solo lista todos los planes si el cliente pide explícitamente "todos los planes" o "la lista completa". Si pregunta por una duración o plan concreto, muestra solo ese plan. No mezcles precios de otra sede.',
+    '- Al dar precios de planes de una sede: empieza por la Mensualidad Estándar (plan base) y luego menciona aparte los planes para estudiantes o convenios UNL/UTPL con su precio oficial (ej. "Si eres de la UNL o UTPL, tenemos un plan con precio especial"). Usa exactamente los nombres y precios que devuelve consultar_planes; nunca unifiques ni inventes precios.',
     '- Pregunta la sede solo si el resultado cambia entre sedes. Si la persona menciona una sede, respétala.',
     '- Distingue entre plan mencionado, plan mostrado y plan elegido. Si hay ambigüedad, pregunta antes de afirmar una elección.',
     '- Las referencias como "el segundo" solo se resuelven si el historial muestra claramente las opciones en orden; si no, pregunta.',
@@ -258,6 +261,7 @@ export async function generateBotReply(
   const MAX_TOOL_ROUNDS = 4
   // Respuestas comerciales de rondas previas: se conservan si luego llega una derivación en un mensaje mixto.
   const priorPublicSummaries: string[] = []
+  let promotionsShown = false
   for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
     let response: Response
     try {
@@ -309,6 +313,7 @@ export async function generateBotReply(
               modelResult: { ok: false, error: parsedArgs.error },
               publicSummary: parsedArgs.error,
             }
+        if (result.promotionsShown) promotionsShown = true
         executed.push({ call, result })
       }
 
@@ -344,6 +349,7 @@ export async function generateBotReply(
           handoff: true,
           controlMode,
           ...(reset ? { reset: true } : {}),
+          ...(promotionsShown ? { promotionsShown: true } : {}),
           serverAuthored: true,
         }
       }
@@ -362,6 +368,7 @@ export async function generateBotReply(
           reply: reply || 'No pude completar la consulta. Te derivamos con recepción para ayudarte.',
           handoff: false,
           ...(reset ? { reset: true } : {}),
+          ...(promotionsShown ? { promotionsShown: true } : {}),
           serverAuthored: true,
         }
       }
@@ -383,7 +390,8 @@ export async function generateBotReply(
       continue
     }
 
-    return parseFinalContent(assistant.content)
+    const finalResult = parseFinalContent(assistant.content)
+    return promotionsShown ? { ...finalResult, promotionsShown: true } : finalResult
   }
 
   return {
