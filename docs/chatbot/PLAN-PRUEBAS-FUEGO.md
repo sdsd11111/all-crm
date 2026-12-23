@@ -49,7 +49,7 @@ Para cada caso:
 
 1. Enviar un mensaje desde `prueba de bot` hacia el número de `FitZone Demo` usando
    Evolution API (`/message/sendText/prueba de bot`).
-2. Esperar la respuesta (debounce 2.5 s + procesamiento IA; máximo ~15 s por turno).
+2. Esperar la respuesta (debounce 8 s + procesamiento IA, ~10 s percibidos; máximo ~15 s por turno).
 3. Leer la evidencia desde el servidor sin exponer secretos:
    - último registro de `ChatbotOutbox` para el número emisor (texto, estado `SENT`/`FAILED`/`UNCERTAIN`, intentos);
    - `ChatbotInboundEvent` (ruta, estado) y `ChatbotBatch` (no debe quedar pendiente);

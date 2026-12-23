@@ -34,9 +34,12 @@ import {
 } from './privacy-notice'
 import { executePrivacyErasure, type PrivacyErasureResult } from './privacy-erasure'
 import {
+  buildHandoffSummaryFallback,
   generateConversationSummary,
+  generateHandoffSummary,
   parseConversationSummary,
   type ConversationSummary,
+  type HandoffSummaryInput,
 } from './summary'
 
 const RESET_REPLY = 'Listo, reiniciamos la conversación. ¿En qué puedo ayudarte?'
@@ -53,6 +56,7 @@ export type WorkerOptions = {
     mimeType: string | null
   }) => Promise<GeminiTranscriptionResult>
   summarize?: typeof generateConversationSummary
+  summarizeHandoff?: (input: HandoffSummaryInput) => Promise<string>
 }
 
 export type WorkerResult = { processed: boolean; status: string }
@@ -77,6 +81,20 @@ export function appendPromotionOfferToReply(reply: string, offer: string | null)
   const maxBase = Math.max(0, 4000 - offer.length - 2)
   const base = reply.length > maxBase ? reply.slice(0, maxBase).trimEnd() : reply
   return base ? `${base}\n\n${offer}` : offer
+}
+
+/**
+ * Garantiza que la primera respuesta del bot se presente con el nombre del gimnasio.
+ * Si la IA ya lo mencionó, deja la respuesta igual.
+ */
+export function ensureInitialIntroduction(reply: string, tenantName: string): string {
+  const name = tenantName.trim()
+  const text = reply.trim()
+  if (!name || !text) return reply
+  if (normalizePromotionText(text).includes(normalizePromotionText(name))) return reply
+  const withoutGreeting = text.replace(/^¡?hola[!.,\s]*/i, '').trim()
+  const introduction = `¡Hola! Soy el asistente de ${name}.`
+  return withoutGreeting ? `${introduction} ${withoutGreeting}` : introduction
 }
 
 function messageMentionsPromotions(message: string): boolean {
@@ -427,6 +445,20 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
     }
   }
 
+  // En la primera respuesta de la conversación, garantizar que el bot se presente con el nombre del gimnasio.
+  const hasPreviousAssistantReply =
+    cleanHistory.some((turn) => turn.role === 'assistant') || Boolean(storedSummary)
+  if (
+    !hasPreviousAssistantReply &&
+    !manualResult &&
+    !result.handoff &&
+    !result.controlMode &&
+    !result.reset &&
+    !resetRequested
+  ) {
+    result = { ...result, reply: ensureInitialIntroduction(result.reply, tenant.name) }
+  }
+
   // Promociones: en vez de enviarlas de golpe, se ofrece conocerlas una sola vez por conversación.
   const promotionsShown = result.promotionsShown === true
   let promotionOfferSent = false
@@ -545,6 +577,20 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
       ]
       const lastAssistantReply =
         [...cleanHistory].reverse().find((turn) => turn.role === 'assistant')?.content ?? null
+      let handoffSummary: string | null = null
+      if (handoffMode === 'HUMAN') {
+        const summaryInput: HandoffSummaryInput = {
+          tenantName: tenant.name,
+          messages: recentUserMessages,
+          lastMessage: message || null,
+          lastAssistantReply,
+          previousSummary: storedSummary,
+        }
+        const summarizeHandoff = options.summarizeHandoff ?? generateHandoffSummary
+        handoffSummary = await summarizeHandoff(summaryInput).catch(() =>
+          buildHandoffSummaryFallback(summaryInput)
+        )
+      }
       try {
         await notifyHumanHandoff({
           tenantId: batch.tenantId,
@@ -555,7 +601,7 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
           tenantName: tenant.name,
           mode: handoffMode,
           lastMessage: message || null,
-          messages: recentUserMessages,
+          summary: handoffSummary,
           lastAssistantReply,
           phones: notifyPhones,
           idempotencySeed: `chatbot-human-notify:${batch.id}`,

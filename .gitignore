@@ -40,6 +40,8 @@ next-env.d.ts
 # vps keys y credenciales privadas
 /vps-entrada/
 vps-entrada/
+/vps-entrada-oracle/
+vps-entrada-oracle/
 
 # audios internos de reuniones (no versionar)
 /Audios reuniones/

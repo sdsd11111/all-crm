@@ -8,7 +8,7 @@ export function buildHumanHandoffNotification(input: {
   customerName?: string | null
   customerPhone: string
   lastMessage?: string | null
-  messages?: string[]
+  summary?: string | null
   lastAssistantReply?: string | null
 }): string {
   const title = input.mode === 'PRIVACY_HOLD' ? 'Solicitud de privacidad' : 'Atención humana solicitada'
@@ -20,21 +20,17 @@ export function buildHumanHandoffNotification(input: {
     `📱 Número: +${input.customerPhone}`,
   ]
   if (input.mode === 'HUMAN') {
-    const rawMessages =
-      input.messages && input.messages.length > 0
-        ? input.messages
-        : input.lastMessage
-          ? [input.lastMessage]
-          : []
-    const messages = rawMessages
-      .map((text) => text.replace(/\s+/g, ' ').trim())
-      .filter((text) => text && text !== '[audio]')
-      .slice(-6)
-    if (messages.length === 1) {
-      lines.push('', `💬 Último mensaje del cliente: ${messages[0].slice(0, 600)}`)
-    } else if (messages.length > 1) {
-      lines.push('', '💬 Contexto de la conversación (mensajes del cliente):')
-      messages.forEach((text, index) => lines.push(`${index + 1}. ${text.slice(0, 600)}`))
+    const summary = input.summary
+      ?.replace(/[ \t]+/g, ' ')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim()
+    if (summary) {
+      lines.push('', '📝 Resumen de la conversación:', summary.slice(0, 1200))
+    } else {
+      const lastMessage = input.lastMessage?.replace(/\s+/g, ' ').trim()
+      if (lastMessage) {
+        lines.push('', `💬 Último mensaje del cliente: ${lastMessage.slice(0, 600)}`)
+      }
     }
     const lastReply = input.lastAssistantReply?.replace(/\s+/g, ' ').trim()
     if (lastReply) {
@@ -54,7 +50,7 @@ export async function notifyHumanHandoff(input: {
   tenantName: string
   mode: 'HUMAN' | 'PRIVACY_HOLD'
   lastMessage?: string | null
-  messages?: string[]
+  summary?: string | null
   lastAssistantReply?: string | null
   phones: string[]
   idempotencySeed: string
@@ -70,7 +66,7 @@ export async function notifyHumanHandoff(input: {
     customerName: input.customerName,
     customerPhone: input.customerPhone,
     lastMessage: input.lastMessage,
-    messages: input.messages,
+    summary: input.summary,
     lastAssistantReply: input.lastAssistantReply,
   })
   const send = input.send ?? sendTextViaEvolution

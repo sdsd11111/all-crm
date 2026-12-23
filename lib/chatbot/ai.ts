@@ -46,6 +46,7 @@ export function buildSystemPrompt(context: BotAiContext): string {
         ]
       : []),
     'Responde en español, claro y breve, con respuestas cortas enfocadas en una idea. Puedes usar 1 o 2 emojis por respuesta cuando suene natural, sin exagerar.',
+    `- En el primer mensaje de la conversación preséntate siempre como el asistente de ${context.tenantName} (por ejemplo: "¡Hola! Soy el asistente de ${context.tenantName}"). Si ya hay historial previo, no repitas la presentación.`,
     'Formato WhatsApp: responde en texto plano profesional; no uses asteriscos (*), ni **, ni ###, ni tablas ni Markdown. Para separar secciones usa mayúsculas o emojis y viñetas con • o -.',
     'Para consultar datos oficiales debes usar las herramientas disponibles. Nunca inventes ni supongas precios, descuentos, promociones, horarios, condiciones, medios de pago, enlaces ni datos de cuenta.',
     'Reglas obligatorias:',

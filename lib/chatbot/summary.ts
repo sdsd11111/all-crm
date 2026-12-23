@@ -150,3 +150,102 @@ export async function generateConversationSummary(
     return null
   }
 }
+
+export type HandoffSummaryInput = {
+  tenantName: string
+  messages: string[]
+  lastMessage?: string | null
+  lastAssistantReply?: string | null
+  previousSummary?: ConversationSummary | null
+}
+
+const HANDOFF_SUMMARY_SYSTEM_PROMPT = [
+  'Redacta un resumen breve y claro para el equipo de recepción de un gimnasio sobre una conversación de WhatsApp.',
+  'Responde en español, en 2 a 4 líneas (máximo 700 caracteres), en texto plano sin Markdown ni asteriscos.',
+  'Indica qué consultó el cliente, la sede o plan de interés y qué necesita o queda pendiente para que recepción lo atienda.',
+  'Usa solo la información del historial y de la última respuesta del bot. No inventes precios, promociones ni condiciones.',
+  'No incluyas nombres de personas, teléfonos, cédulas, correos ni enlaces.',
+].join('\n')
+
+function cleanHandoffSummary(value: string): string {
+  return value
+    .replace(/^```(?:texto|text)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .replace(/[*_#`]/g, '')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n{2,}/g, '\n')
+    .trim()
+    .slice(0, 700)
+}
+
+/** Resumen legible de respaldo si la IA no está disponible o falla. */
+export function buildHandoffSummaryFallback(input: HandoffSummaryInput): string {
+  const summary = input.previousSummary
+  const parts: string[] = []
+  if (summary?.tema) parts.push(`Tema: ${summary.tema}`)
+  if (summary?.sede) parts.push(`Sede: ${summary.sede}`)
+  if (summary?.planConsultado) parts.push(`Plan consultado: ${summary.planConsultado}`)
+  if (summary?.opcionesMostradas?.length) parts.push(`Opciones mostradas: ${summary.opcionesMostradas.join(', ')}`)
+  if (summary?.eleccionExplicita) parts.push(`Opción de interés: ${summary.eleccionExplicita}`)
+  if (summary?.preguntaPendiente) parts.push(`Pendiente: ${summary.preguntaPendiente}`)
+  const lastMessage = (input.lastMessage || input.messages[input.messages.length - 1] || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (lastMessage) parts.push(`Último mensaje del cliente: ${lastMessage.slice(0, 300)}`)
+  return parts.length > 0 ? parts.join(' · ').slice(0, 700) : 'El cliente solicita atención de recepción.'
+}
+
+export async function generateHandoffSummary(
+  input: HandoffSummaryInput,
+  options: { fetchImpl?: typeof fetch; env?: Record<string, string | undefined> } = {}
+): Promise<string> {
+  const fallback = buildHandoffSummaryFallback(input)
+  const env = options.env ?? process.env
+  const config = resolveAiConfig(env as NodeJS.ProcessEnv)
+  if (!config) return fallback
+  const fetchImpl = options.fetchImpl ?? fetch
+  const messages = input.messages
+    .map((text) => (typeof text === 'string' ? text.replace(/\s+/g, ' ').trim() : ''))
+    .filter((text) => text && text !== '[audio]')
+    .slice(-8)
+  const userPayload = {
+    gimnasio: input.tenantName,
+    mensajesRecientes: messages,
+    mensajeActual: input.lastMessage?.replace(/\s+/g, ' ').trim() || null,
+    ultimaRespuestaBot: input.lastAssistantReply?.replace(/\s+/g, ' ').trim() || null,
+    resumenPrevio: input.previousSummary ?? null,
+  }
+
+  try {
+    const response = await fetchImpl(`${config.baseUrl}/chat/completions`, {
+      method: 'POST',
+      redirect: 'error',
+      signal: AbortSignal.timeout(12000),
+      headers: { Authorization: `Bearer ${config.apiKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: config.model,
+        temperature: 0.2,
+        max_tokens: 300,
+        messages: [
+          { role: 'system', content: HANDOFF_SUMMARY_SYSTEM_PROMPT },
+          { role: 'user', content: JSON.stringify(userPayload) },
+        ],
+      }),
+    })
+    if (!response.ok) {
+      const detail = await response.text().catch(() => '')
+      console.error(`${config.provider} resumen de recepción respondió ${response.status}:`, detail.slice(0, 300))
+      return fallback
+    }
+    const data = (await response.json().catch(() => null)) as {
+      choices?: Array<{ message?: { content?: unknown } }>
+    } | null
+    const content = data?.choices?.[0]?.message?.content
+    if (typeof content !== 'string') return fallback
+    const summary = cleanHandoffSummary(content)
+    return summary || fallback
+  } catch (error) {
+    console.error('No se pudo generar el resumen de recepción:', (error as Error).message)
+    return fallback
+  }
+}

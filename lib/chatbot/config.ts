@@ -4,9 +4,9 @@ export const CHATBOT_POLICY = Object.freeze({
   memoryMs: 720 * 60 * 60 * 1000,
   /** Tiempo máximo que el bot deja el control a una persona antes de retomarlo. */
   humanControlMs: 60 * 60 * 1000,
-  textDebounceMs: 2500,
-  mediaDebounceMs: 4000,
-  maxBatchWaitMs: 8000,
+  textDebounceMs: 8000,
+  mediaDebounceMs: 8000,
+  maxBatchWaitMs: 12000,
   maxIncomingTextLength: 1500,
   simulatorMaxMessageLength: 500,
 })

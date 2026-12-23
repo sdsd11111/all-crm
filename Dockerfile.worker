@@ -3,8 +3,7 @@ RUN apk add --no-cache libc6-compat openssl
 WORKDIR /app
 
 COPY package.json package-lock.json ./
-COPY prisma ./prisma/
-RUN npm ci
+RUN npm ci --ignore-scripts --no-audit --no-fund
 
 COPY . .
 RUN npx prisma generate && npx prisma generate --schema prisma/chatbot/schema.prisma \

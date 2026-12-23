@@ -7,9 +7,8 @@ RUN apk add --no-cache libc6-compat openssl
 WORKDIR /app
 
 COPY package.json package-lock.json* ./
-COPY prisma ./prisma/
 
-RUN npm ci
+RUN npm ci --ignore-scripts --no-audit --no-fund
 
 # 2. Generar Prisma Client y compilar Next.js
 FROM base AS builder
@@ -20,7 +19,7 @@ COPY . .
 ENV NEXT_TELEMETRY_DISABLED=1
 ENV NODE_ENV=production
 
-RUN npx prisma generate
+# npm run build ya ejecuta prisma generate (main + chatbot) y next build.
 RUN npm run build
 
 # 3. Runner para producción ligero

@@ -46,7 +46,7 @@ import {
   executeBotTool,
   type BotToolContext,
 } from '../../lib/chatbot/tools'
-import { appendPromotionOfferToReply } from '../../lib/chatbot/worker'
+import { appendPromotionOfferToReply, ensureInitialIntroduction } from '../../lib/chatbot/worker'
 import {
   decodeAudioMarker,
   encodeAudioMarker,
@@ -54,7 +54,12 @@ import {
   transcribeAudioWithGemini,
 } from '../../lib/chatbot/audio'
 import { eraseLandingPrivacyResponses } from '../../lib/chatbot/privacy-erasure'
-import { generateConversationSummary, parseConversationSummary } from '../../lib/chatbot/summary'
+import {
+  buildHandoffSummaryFallback,
+  generateConversationSummary,
+  generateHandoffSummary,
+  parseConversationSummary,
+} from '../../lib/chatbot/summary'
 import { purgeExpiredConversations } from '../../lib/chatbot/purge'
 import { buildHumanHandoffNotification } from '../../lib/chatbot/human-notify'
 import {
@@ -167,9 +172,9 @@ const makeAiContext = (overrides: Partial<BotAiContext> = {}): BotAiContext => (
 test('política fija de memoria: 720 horas', () => {
   assert.equal(CHATBOT_POLICY.memoryHours, 720)
   assert.equal(CHATBOT_POLICY.memoryMs, 720 * 60 * 60 * 1000)
-  assert.equal(CHATBOT_POLICY.textDebounceMs, 2500)
-  assert.equal(CHATBOT_POLICY.mediaDebounceMs, 4000)
-  assert.equal(CHATBOT_POLICY.maxBatchWaitMs, 8000)
+  assert.equal(CHATBOT_POLICY.textDebounceMs, 8000)
+  assert.equal(CHATBOT_POLICY.mediaDebounceMs, 8000)
+  assert.equal(CHATBOT_POLICY.maxBatchWaitMs, 12000)
 })
 
 test('catálogo oficial: solo lectura, sedes activas, multisede y sin cashback en el precio', () => {
@@ -342,27 +347,80 @@ test('aviso a humanos: mensaje de notificación para números internos', () => {
     customerName: 'Yair',
     customerPhone: '593967491847',
     lastMessage: 'Retiren mi foto',
+    summary: 'No debe mostrarse en privacidad',
   })
   assert.match(privacy, /Solicitud de privacidad/)
   assert.equal(privacy.includes('Retiren mi foto'), false)
+  assert.equal(privacy.includes('No debe mostrarse en privacidad'), false)
 
-  const withContext = buildHumanHandoffNotification({
+  const withSummary = buildHumanHandoffNotification({
     tenantName: 'Titanus Gym',
     mode: 'HUMAN',
     customerName: 'Cristhopher',
     customerPhone: '593963410409',
-    messages: [
-      'Me das los horarios del titanus',
-      '¿Cuánto cuesta la mensualidad en Centro?',
-      'Pero quiero el semestre en pareja ¿Cuánto costaría?',
-    ],
+    summary: 'El cliente consultó horarios, la mensualidad en Centro y el semestre en pareja.',
     lastAssistantReply: 'El semestre individual cuesta 140 USD.',
   })
-  assert.match(withContext, /Contexto de la conversación/)
-  assert.match(withContext, /Me das los horarios del titanus/)
-  assert.match(withContext, /¿Cuánto cuesta la mensualidad en Centro\?/)
-  assert.match(withContext, /Pero quiero el semestre en pareja ¿Cuánto costaría\?/)
-  assert.match(withContext, /Última respuesta del bot/)
+  assert.match(withSummary, /Resumen de la conversación/)
+  assert.match(withSummary, /El cliente consultó horarios, la mensualidad en Centro y el semestre en pareja\./)
+  assert.doesNotMatch(withSummary, /Contexto de la conversación \(mensajes del cliente\)/)
+  assert.match(withSummary, /Última respuesta del bot/)
+})
+
+test('resumen para recepción: IA breve y respaldo legible si falla', async () => {
+  const input = {
+    tenantName: 'Titanus Gym',
+    messages: [
+      '¿Qué horarios tiene el gimnasio?',
+      '¿Hay MMA en el Sur?',
+      '¿Cuánto cuesta y hay plan en pareja?',
+      'Quiero utilizar la promoción, ¿cómo hago?',
+    ],
+    lastMessage: 'Quiero utilizar la promoción, ¿cómo hago?',
+    lastAssistantReply: 'Tenemos una promoción vigente hasta el 25 de diciembre.',
+    previousSummary: {
+      tema: 'Promociones',
+      sede: 'Sur',
+      planConsultado: 'Plan de pareja',
+      opcionesMostradas: ['Mensualidad Estándar', 'Plan de pareja'],
+      eleccionExplicita: null,
+      preguntaPendiente: 'Cómo usar la promoción',
+    },
+  }
+  let seenBody: Record<string, unknown> = {}
+  const fakeFetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+    seenBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+    return new Response(
+      JSON.stringify({
+        choices: [
+          {
+            message: {
+              content: 'El cliente pregunta por horarios y MMA en Sur, costos y plan en pareja. Quiere usar la promoción vigente y pregunta cómo hacerlo.',
+            },
+          },
+        ],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    )
+  }) as typeof fetch
+  const generated = await generateHandoffSummary(input, {
+    fetchImpl: fakeFetch,
+    env: { CHATBOT_AI_PROVIDER: 'deepseek', DEEPSEEK_API_KEY: 'test-key' },
+  })
+  assert.match(generated, /Quiere usar la promoción vigente/)
+  assert.match(JSON.stringify(seenBody.messages), /No inventes precios, promociones ni condiciones/)
+  assert.match(JSON.stringify(seenBody.messages), /Quiero utilizar la promoción/)
+
+  const failing = await generateHandoffSummary(input, {
+    fetchImpl: (async () => new Response('error', { status: 500 })) as typeof fetch,
+    env: { CHATBOT_AI_PROVIDER: 'deepseek', DEEPSEEK_API_KEY: 'test-key' },
+  })
+  assert.match(failing, /Tema: Promociones/)
+  assert.match(failing, /Sede: Sur/)
+  assert.match(failing, /Pendiente: Cómo usar la promoción/)
+  assert.match(failing, /Último mensaje del cliente: Quiero utilizar la promoción/)
+  const fallback = buildHandoffSummaryFallback({ tenantName: 'Titanus Gym', messages: [] })
+  assert.equal(fallback, 'El cliente solicita atención de recepción.')
 })
 
 test('simulador demo: usa planes oficiales y responde sin IA', () => {
@@ -665,6 +723,22 @@ test('promociones informativas: se ofrece conocerlas en vez de enviarlas de golp
   // Si la respuesta ya incluye la oferta, no se duplica.
   assert.equal(appendPromotionOfferToReply(withOffer, offer), withOffer)
   assert.equal(appendPromotionOfferToReply('Hola', null), 'Hola')
+})
+
+test('presentación inicial: la primera respuesta dice que es el asistente de Titanus Gym', () => {
+  assert.equal(
+    ensureInitialIntroduction('¡Hola! ¿En qué te puedo ayudar? 😊', 'Titanus Gym'),
+    '¡Hola! Soy el asistente de Titanus Gym. ¿En qué te puedo ayudar? 😊'
+  )
+  assert.equal(
+    ensureInitialIntroduction('Claro, te ayudo con eso.', 'Titanus Gym'),
+    '¡Hola! Soy el asistente de Titanus Gym. Claro, te ayudo con eso.'
+  )
+  // Si la IA ya se presentó con el nombre del gimnasio, no se duplica.
+  assert.equal(
+    ensureInitialIntroduction('¡Hola! Soy el asistente de Titanus Gym. ¿En qué te ayudo?', 'Titanus Gym'),
+    '¡Hola! Soy el asistente de Titanus Gym. ¿En qué te ayudo?'
+  )
 })
 
 test('multimedia: aviso fijo de imagen/video o audio sin derivar a humano', () => {
@@ -1124,6 +1198,7 @@ test('IA con herramientas: prompt sin catálogo ni datos de socio y parseo compa
   assert.match(prompt, /solicitar_baja_privacidad/)
   assert.match(prompt, /Mensualidad Estándar \(plan base\)/)
   assert.match(prompt, /nunca unifiques ni inventes precios/)
+  assert.match(prompt, /primer mensaje de la conversación preséntate siempre como el asistente de Gimnasio Demo/)
   const promptWithSummary = buildSystemPrompt(
     makeAiContext({
       summary: {
