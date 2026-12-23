@@ -17,6 +17,7 @@ import {
 import { HUMAN_REPLY, PRIVACY_REPLY } from './tools'
 import { sendTextViaEvolution } from './evolution-send'
 import { encodeAudioMarker } from './audio'
+import { logChatbotIncident } from './incidents'
 
 export type ChatbotIngressInput = {
   tenantId: string
@@ -342,6 +343,7 @@ async function recordHandoff(
   const replyText = route === 'privacy' ? PRIVACY_REPLY : HUMAN_REPLY
   const humanUntil = humanControlUntil(new Date())
   try {
+    let newlyHandedOff = false
     await db.$transaction(async (tx) => {
       await tx.chatbotInboundEvent.create({
         data: {
@@ -356,6 +358,7 @@ async function recordHandoff(
         },
       })
       const conversation = await tx.chatbotConversation.findUnique({ where: conversationWhere })
+      newlyHandedOff = conversation?.controlMode !== controlMode
       if (conversation) {
         await tx.chatbotConversation.update({
           where: conversationWhere,
@@ -384,6 +387,25 @@ async function recordHandoff(
         })
       }
     })
+    if (newlyHandedOff) {
+      await logChatbotIncident(
+        {
+          tenantId: input.tenantId,
+          instanceName: input.instanceName!,
+          conversationKey,
+          remoteJid: input.remoteJid,
+          kind: route === 'privacy' ? 'HANDOFF_PRIVACY' : 'HANDOFF_HUMAN',
+          reason: route === 'privacy' ? 'ingress_privacidad' : 'ingress_humano',
+          summary:
+            route === 'privacy'
+              ? 'Derivación a privacidad desde la entrada del mensaje (sin IA).'
+              : 'Derivación a atención humana desde la entrada del mensaje (sin IA).',
+          userMessage: input.text,
+          details: { handoffMode: controlMode, handoffSource: 'ingress' },
+        },
+        db
+      )
+    }
     // Acuse fijo del servidor (sin IA y sin contenido sensible) para que la persona no quede en silencio.
     try {
       await deliverFixedReply(db, input, conversationKey, replyText, 'chatbot-handoff')

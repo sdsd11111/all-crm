@@ -18,6 +18,7 @@ export type PrivacyErasureResult = {
   conversationAnonymized: boolean
   inboundTextsCleared: number
   outboxDeleted: number
+  incidentLogsDeleted: number
   landingStatus: LandingEraseStatus
   landingDeleted: number
 }
@@ -156,6 +157,9 @@ export async function executePrivacyErasure(input: {
   const outboxDeleted = await db.chatbotOutbox.deleteMany({
     where: input.conversationScope,
   })
+  const incidentLogsDeleted = await db.chatbotIncidentLog.deleteMany({
+    where: input.conversationScope,
+  })
 
   const landing = await eraseLandingPrivacyResponses({
     tenantId: input.tenantId,
@@ -170,6 +174,7 @@ export async function executePrivacyErasure(input: {
     conversationAnonymized: conversationUpdate.count > 0,
     inboundTextsCleared: inboundCleared.count,
     outboxDeleted: outboxDeleted.count,
+    incidentLogsDeleted: incidentLogsDeleted.count,
     landingStatus: landing.status,
     landingDeleted: landing.deleted,
   }

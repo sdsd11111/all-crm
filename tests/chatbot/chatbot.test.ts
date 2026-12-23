@@ -19,10 +19,13 @@ import {
   type ClubStateSnapshot,
 } from '../../lib/chatbot/classifier'
 import {
+  buildGuardrailCorrection,
   normalizeWhatsAppFormatting,
   splitBotReplyIntoMessages,
   validateBotReply,
+  validateBotReplyDetailed,
 } from '../../lib/chatbot/guardrails'
+import { logChatbotIncident } from '../../lib/chatbot/incidents'
 import {
   AUDIO_DISABLED_REPLY,
   AUDIO_PENDING_CLUB_REPLY,
@@ -44,6 +47,7 @@ import {
   PROMOTION_OFFER_TEXT,
   buildActivePromotionsOffer,
   executeBotTool,
+  executeBotToolAsync,
   type BotToolContext,
 } from '../../lib/chatbot/tools'
 import { appendPromotionOfferToReply, ensureInitialIntroduction } from '../../lib/chatbot/worker'
@@ -766,11 +770,31 @@ test('guardrails del servidor: bloquea precios y enlaces inventados por la IA', 
   const inventedPrice = validateBotReply({ reply: 'El plan cuesta $20.00 USD.', handoff: false }, context)
   assert.equal(inventedPrice.handoff, true)
   assert.equal(inventedPrice.controlMode, 'HUMAN')
-  assert.match(inventedPrice.reply, /No puedo confirmar esa información/)
+  assert.match(inventedPrice.reply, /Para no darte un dato equivocado/)
+  assert.match(inventedPrice.reply, /recepción/)
+
+  // El detalle del bloqueo queda disponible para el registro de errores del bot.
+  const priceDetail = validateBotReplyDetailed(
+    { reply: 'El plan de pareja cuesta $55 y sale $27.50 por persona.', handoff: false },
+    context
+  )
+  assert.equal(priceDetail.issue?.code, 'invented_price')
+  assert.deepEqual(priceDetail.issue?.details?.unknownAmounts, [55, 27.5])
+  assert.equal(priceDetail.result.handoff, true)
+  assert.match(priceDetail.issue?.summary ?? '', /27\.5/)
+  const correction = buildGuardrailCorrection(priceDetail.issue!)
+  assert.match(correction, /27\.5/)
+  assert.match(correction, /no dividas ni calcules precios por persona/i)
 
   const inventedLink = validateBotReply({ reply: 'Paga aquí: https://pago-falso.example', handoff: false }, context)
   assert.equal(inventedLink.handoff, true)
   assert.doesNotMatch(inventedLink.reply, /pago-falso/)
+  const linkDetail = validateBotReplyDetailed(
+    { reply: 'Paga aquí: https://pago-falso.example', handoff: false },
+    context
+  )
+  assert.equal(linkDetail.issue?.code, 'disallowed_url')
+  assert.deepEqual(linkDetail.issue?.details?.disallowedUrls, ['https://pago-falso.example'])
 
   const tooLong = validateBotReply({ reply: 'x'.repeat(4001), handoff: false }, context)
   assert.equal(tooLong.handoff, true)
@@ -892,6 +916,7 @@ test('herramientas registradas: catálogo de tools sin datos de tenant en argume
     'consultar_planes',
     'consultar_horarios',
     'consultar_sedes',
+    'calcular_distancia_sedes',
     'consultar_informacion_general',
     'consultar_promociones',
     'consultar_membresia',
@@ -901,7 +926,7 @@ test('herramientas registradas: catálogo de tools sin datos de tenant en argume
     'derivar_humano',
     'solicitar_baja_privacidad',
   ])
-  assert.equal(BOT_TOOL_DEFINITIONS.length, 11)
+  assert.equal(BOT_TOOL_DEFINITIONS.length, 12)
   assert.equal(BOT_TOOL_NAMES.includes('reiniciar_conversacion'), false)
   for (const definition of BOT_TOOL_DEFINITIONS) {
     assert.equal(definition.type, 'function')
@@ -930,9 +955,31 @@ test('consultar_planes: precios oficiales por sede y aislamiento multiempresa', 
   assert.doesNotMatch(centro.publicSummary ?? '', /USD 35\.00/)
 
   const sur = executeBotTool('consultar_planes', { sede: 'Sur' }, toolContext)
-  const surData = sur.modelResult as { planes: Array<{ precio: string }> }
+  const surData = sur.modelResult as {
+    planes: Array<{ precio: string }>
+    planesPareja: Array<{ nombre: string; precio: string }>
+    guia: string
+  }
   assert.ok(surData.planes.some((plan) => plan.precio === '35.00'))
   assert.ok(!surData.planes.some((plan) => plan.precio === '30.00'))
+  assert.match(surData.guia, /no dividas ni calcules el precio por persona/i)
+
+  const contextWithCouplePlan: BotToolContext = {
+    ...toolContext,
+    catalog: buildOfficialCatalog(
+      [
+        { id: 'p-sur-mensual', name: 'Mensualidad Estándar', price: '30', durationDays: 30, isActive: true, branchId: 'b-sur' },
+        { id: 'p-sur-pareja', name: 'Plan de pareja', price: '55', durationDays: 30, isActive: true, branchId: 'b-sur' },
+      ],
+      branches,
+      'USD'
+    ),
+  }
+  const couple = executeBotTool('consultar_planes', { sede: 'Sur' }, contextWithCouplePlan)
+  const coupleData = couple.modelResult as { planesPareja: Array<{ nombre: string; precio: string }> }
+  assert.deepEqual(coupleData.planesPareja, [
+    { nombre: 'Plan de pareja', precio: '55.00', moneda: 'USD', duracionDias: 30 },
+  ])
 
   const unknown = executeBotTool('consultar_planes', { sede: 'Sede Fantasma' }, toolContext)
   assert.equal(unknown.ok, false)
@@ -1059,6 +1106,108 @@ test('consultar_sedes: dirección oficial por sede, sin teléfono, precios ni ho
   assert.doesNotMatch(all.publicSummary ?? '', /Teléfono:|593/)
 })
 
+test('calcular_distancia_sedes: geocodifica la dirección del cliente y ordena sedes por distancia', async () => {
+  const geoBranches = [
+    { ...branches[0], id: 'b-centro', name: 'Centro', code: 'CENTRO', latitude: -3.9937509, longitude: -79.1998474 },
+    { ...branches[1], id: 'b-sur', name: 'Sur', code: 'SUR', latitude: -4.0326703, longitude: -79.2025944 },
+    { ...branches[2], id: 'b-jag', name: 'UTPL', code: 'UTPL', latitude: -3.9848987, longitude: -79.1980288 },
+  ]
+  const geoContext: BotToolContext = {
+    ...toolContext,
+    catalog: buildOfficialCatalog(plans, geoBranches, 'USD'),
+  }
+  const requests: string[] = []
+  const fakeFetch = (async (input: RequestInfo | URL) => {
+    const url = String(input)
+    requests.push(url)
+    if (url.startsWith('https://nominatim.test/search')) {
+      const q = new URL(url).searchParams.get('q') || ''
+      if (q.includes('Cuxibamba y Ancón')) {
+        return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      if (q.includes('Cuxibamba')) {
+        return new Response(JSON.stringify([{ lat: '-3.9997', lon: '-79.2019', display_name: 'Cuxibamba, Loja' }]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      if (q.includes('Ancón')) {
+        return new Response(JSON.stringify([{ lat: '-3.9879', lon: '-79.2063', display_name: 'Ancón, Loja' }]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
+    if (url.startsWith('https://osrm.test/table/v1/driving/')) {
+      return new Response(
+        JSON.stringify({
+          code: 'Ok',
+          distances: [[900, 4500, 2000]],
+          durations: [[120, 480, 300]],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    }
+    throw new Error(`URL inesperada: ${url}`)
+  }) as typeof fetch
+
+  const options = {
+    fetchImpl: fakeFetch,
+    env: {
+      NOMINATIM_BASE_URL: 'https://nominatim.test',
+      OSRM_BASE_URL: 'https://osrm.test',
+      CHATBOT_GEO_USER_AGENT: 'TestBot/1.0',
+    },
+    sleep: async () => {},
+  }
+  const result = await executeBotToolAsync(
+    'calcular_distancia_sedes',
+    { direccion: 'Cuxibamba y Ancón' },
+    geoContext,
+    options
+  )
+  assert.equal(result.ok, true)
+  const data = result.modelResult as {
+    ubicacionAproximada: boolean
+    sedes: Array<{ nombre: string; distanciaKm: number; tiempoAproxMin: number; esMasCercana: boolean }>
+  }
+  assert.equal(data.ubicacionAproximada, true)
+  assert.deepEqual(data.sedes.map((sede) => sede.nombre), ['Centro', 'UTPL', 'Sur'])
+  assert.deepEqual(data.sedes[0], {
+    nombre: 'Centro',
+    direccion: 'Av. Orillas del Zamora y Segundo Puertas Moreno, Loja',
+    distanciaKm: 0.9,
+    tiempoAproxMin: 2,
+    esMasCercana: true,
+  })
+  assert.match(result.publicSummary ?? '', /Sedes más cercanas a "Cuxibamba y Ancón" \(ubicación aproximada\)/)
+  assert.match(result.publicSummary ?? '', /Centro — 0\.9 km \(aprox\. 2 min en auto\)/)
+  assert.match(result.publicSummary ?? '', /La más cercana es Centro/)
+  assert.equal(requests.filter((url) => url.startsWith('https://nominatim.test')).length, 3)
+  assert.equal(requests.filter((url) => url.startsWith('https://osrm.test')).length, 1)
+  assert.equal(requests.some((url) => url.includes('tenantId')), false)
+
+  const missingAddress = await executeBotToolAsync('calcular_distancia_sedes', {}, geoContext, options)
+  assert.equal(missingAddress.ok, false)
+  assert.match(missingAddress.publicSummary ?? '', /Necesito la dirección/)
+
+  const noLocation = await executeBotToolAsync(
+    'calcular_distancia_sedes',
+    { direccion: 'Loja' },
+    {
+      ...geoContext,
+      catalog: buildOfficialCatalog(plans, branches, 'USD'),
+    },
+    {
+      ...options,
+      fetchImpl: (async () => new Response('[]', { status: 200 })) as typeof fetch,
+    }
+  )
+  assert.equal(noLocation.ok, false)
+  assert.match(noLocation.publicSummary ?? '', /No hay ubicaciones configuradas/)
+})
+
 test('consultar_informacion_general: información aprobada sin precios ni horarios', () => {
   const info = executeBotTool('consultar_informacion_general', {}, toolContext)
   assert.equal(info.ok, true)
@@ -1161,6 +1310,15 @@ test('derivar_privacidad y derivar_humano: control del servidor; reinicio solo p
   const human = executeBotTool('derivar_humano', {}, toolContext)
   assert.equal(human.handoff, true)
   assert.equal(human.controlMode, 'HUMAN')
+  assert.match(human.handoffReason ?? '', /solicitó atención humana/)
+
+  const humanWithReason = executeBotTool(
+    'derivar_humano',
+    { motivo: 'El cliente pidió hablar con una persona' },
+    toolContext
+  )
+  assert.equal(humanWithReason.controlMode, 'HUMAN')
+  assert.equal(humanWithReason.handoffReason, 'ia: El cliente pidió hablar con una persona')
 
   // Baja de privacidad: pide confirmación solo si el cliente ya aceptó el aviso.
   const deletionAccepted = executeBotTool(
@@ -1198,7 +1356,18 @@ test('IA con herramientas: prompt sin catálogo ni datos de socio y parseo compa
   assert.match(prompt, /solicitar_baja_privacidad/)
   assert.match(prompt, /Mensualidad Estándar \(plan base\)/)
   assert.match(prompt, /nunca unifiques ni inventes precios/)
+  assert.match(prompt, /Plan de pareja y su precio oficial total/)
+  assert.match(prompt, /No dividas ni calcules el precio por persona/)
+  assert.match(prompt, /derivar_humano indicando en motivo/)
+  assert.match(prompt, /calcular_distancia_sedes/)
+  assert.match(prompt, /No inventes distancias ni tiempos/)
+  assert.match(prompt, /No muestres coordenadas, latitud\/longitud/)
+  assert.match(prompt, /no uses una plantilla fija/)
   assert.match(prompt, /primer mensaje de la conversación preséntate siempre como el asistente de Gimnasio Demo/)
+  const promptWithCorrection = buildSystemPrompt(
+    makeAiContext({ correctionNote: 'No dividas el precio por persona.' })
+  )
+  assert.match(promptWithCorrection, /Corrección obligatoria para este intento: No dividas el precio por persona\./)
   const promptWithSummary = buildSystemPrompt(
     makeAiContext({
       summary: {
@@ -1302,7 +1471,7 @@ test('IA con herramientas: loop de tool calling, respuesta sensible directa y pr
     assert.equal(result.handoff, false)
     assert.equal(requests.length, 2)
     assert.match(requests[0].url, /^https:\/\/api\.groq\.com\/openai\/v1\/chat\/completions$/)
-    assert.equal((requests[0].body.tools as unknown[]).length, 11)
+    assert.equal((requests[0].body.tools as unknown[]).length, 12)
     assert.equal(requests[0].body.response_format, undefined)
 
     const firstPayload = JSON.stringify(requests[0].body)
@@ -1409,6 +1578,64 @@ test('IA con herramientas: loop de tool calling, respuesta sensible directa y pr
     assert.equal(result.controlMode, 'HUMAN')
     assert.equal(result.serverAuthored, true)
     assert.match(result.reply, /recepción/)
+    assert.equal(result.handoffSource, 'provider_error')
+    assert.equal(result.diagnostic?.kind, 'AI_ERROR')
+    assert.equal(result.diagnostic?.reason, 'http_error')
+    assert.equal(result.diagnostic?.details?.status, 400)
+  } finally {
+    restoreEnv()
+  }
+
+  // Respuesta final inválida del proveedor: deriva, registra diagnóstico y no deja al cliente sin respuesta.
+  process.env.CHATBOT_AI_PROVIDER = 'deepseek'
+  process.env.DEEPSEEK_API_KEY = 'test-deepseek-key'
+  try {
+    const fakeFetch = (async () =>
+      new Response(
+        JSON.stringify({ choices: [{ message: { content: '{"reply":' } }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )) as typeof fetch
+    const result = await generateBotReply(makeAiContext({ message: '¿Tienen plan de pareja?' }), fakeFetch)
+    assert.equal(result.handoff, true)
+    assert.equal(result.controlMode, 'HUMAN')
+    assert.equal(result.diagnostic?.kind, 'AI_ERROR')
+    assert.equal(result.diagnostic?.reason, 'invalid_response')
+    assert.equal(result.handoffSource, 'invalid_response')
+  } finally {
+    restoreEnv()
+  }
+
+  // Motivo de derivación desde la herramienta: queda disponible para el log de incidencias.
+  process.env.CHATBOT_AI_PROVIDER = 'deepseek'
+  process.env.DEEPSEEK_API_KEY = 'test-deepseek-key'
+  try {
+    const fakeFetch = (async () =>
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: null,
+                tool_calls: [
+                  {
+                    id: 'call_humano_motivo',
+                    type: 'function',
+                    function: {
+                      name: 'derivar_humano',
+                      arguments: '{"motivo":"El cliente pidió hablar con una persona"}',
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )) as typeof fetch
+    const result = await generateBotReply(makeAiContext({ message: 'Quiero hablar con una persona' }), fakeFetch)
+    assert.equal(result.controlMode, 'HUMAN')
+    assert.equal(result.handoffSource, 'ai_tool')
+    assert.equal(result.handoffReason, 'ia: El cliente pidió hablar con una persona')
   } finally {
     restoreEnv()
   }
@@ -1450,7 +1677,7 @@ test('IA con herramientas: loop de tool calling, respuesta sensible directa y pr
     const result = await generateBotReply(makeAiContext({ message: 'hola' }), fakeFetch)
     assert.match(requestedUrl, /^https:\/\/api\.deepseek\.com\/chat\/completions$/)
     assert.equal(requestBody.model, 'deepseek-chat')
-    assert.equal((requestBody.tools as unknown[]).length, 11)
+    assert.equal((requestBody.tools as unknown[]).length, 12)
     assert.equal(result.reply, 'Hola desde DeepSeek')
     assert.equal(result.handoff, false)
   } finally {
@@ -1656,6 +1883,61 @@ test('LLM2: resumen estructurado sin datos sensibles y tolerancia a fallos', asy
     }
   )
   assert.equal(failing, null)
+})
+
+test('registro de errores del bot: guarda la incidencia y no falla si la base no responde', async () => {
+  const saved: Array<Record<string, unknown>> = []
+  const fakeDb = {
+    chatbotIncidentLog: {
+      create: async ({ data }: { data: Record<string, unknown> }) => {
+        saved.push(data)
+        return data
+      },
+    },
+  }
+  const now = new Date('2026-12-24T02:37:46.000Z')
+  await logChatbotIncident(
+    {
+      tenantId: 'tenant-demo',
+      instanceName: 'FitZone Demo',
+      conversationKey: 'conv-key',
+      remoteJid: '593963410409@s.whatsapp.net',
+      kind: 'GUARDRAIL',
+      reason: 'invented_price',
+      summary: 'La IA respondió con un monto no oficial: 27.5.',
+      userMessage: '¿Tienen plan de pareja?',
+      aiRawReply: 'El plan de pareja cuesta $55 y sale $27.50 por persona.',
+      details: { unknownAmounts: [27.5], handoffMode: 'HUMAN' },
+    },
+    fakeDb as any,
+    now
+  )
+  assert.equal(saved.length, 1)
+  assert.equal(saved[0].kind, 'GUARDRAIL')
+  assert.equal(saved[0].reason, 'invented_price')
+  assert.equal(saved[0].aiRawReply, 'El plan de pareja cuesta $55 y sale $27.50 por persona.')
+  assert.equal((saved[0].details as Record<string, unknown>).handoffMode, 'HUMAN')
+  assert.equal(saved[0].createdAt, now)
+
+  const failingDb = {
+    chatbotIncidentLog: {
+      create: async () => {
+        throw new Error('base caida')
+      },
+    },
+  }
+  await logChatbotIncident(
+    {
+      tenantId: 'tenant-demo',
+      instanceName: 'FitZone Demo',
+      conversationKey: 'conv-key',
+      remoteJid: '593963410409@s.whatsapp.net',
+      kind: 'HANDOFF_HUMAN',
+      reason: 'ia_solicito_humano',
+    },
+    failingDb as any,
+    now
+  )
 })
 
 test('purga física de 720 h: no borra a 719:59:59 y borra a 720:00:00', async () => {

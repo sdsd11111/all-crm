@@ -134,8 +134,10 @@ async function main() {
   await applyFiles(process.env.DATABASE_URL || '', 'DATABASE_URL', [
     'prisma/sql/20261216_chatbot_integration.sql',
     'prisma/sql/20261218_roles_audit.sql',
+    'prisma/sql/20261224_branch_coordinates.sql',
   ])
   await verifyTables(process.env.DATABASE_URL || '', 'DATABASE_URL', {
+    Branch: ['latitude', 'longitude'],
     Customer: ['cedula', 'isLead', 'leadSource'],
     Payment: ['partnerCustomerId'],
     Staff: ['username', 'loginEnabled'],
@@ -151,11 +153,13 @@ async function main() {
     'prisma/chatbot/migrations/0006_conversation_summary/migration.sql',
     'prisma/chatbot/migrations/0007_human_notify_phones/migration.sql',
     'prisma/chatbot/migrations/0008_promotion_offer_state/migration.sql',
+    'prisma/chatbot/migrations/0009_incident_log/migration.sql',
   ])
   await verifyTables(process.env.CHATBOT_DATABASE_URL || '', 'CHATBOT_DATABASE_URL', {
     ChatbotSettings: ['branches', 'humanNotifyPhones'],
     ChatbotPrivacyNotice: ['status', 'pendingMessage'],
     ChatbotConversation: ['summary', 'summaryUpdatedAt', 'promotionOfferSentAt', 'promotionsShownAt'],
+    ChatbotIncidentLog: ['kind', 'reason', 'summary', 'userMessage', 'aiRawReply', 'details'],
   })
   console.log('[chatbot:migrate] tablas del chatbot verificadas')
   await seedTitanusClassSchedules(

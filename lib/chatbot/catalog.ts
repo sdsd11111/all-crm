@@ -15,6 +15,8 @@ export type BranchSource = {
   isActive: boolean
   address?: string | null
   phone?: string | null
+  latitude?: unknown
+  longitude?: unknown
 }
 
 export type OfficialPlan = {
@@ -31,6 +33,8 @@ export type OfficialBranchCatalog = {
   isMain: boolean
   address: string | null
   phone: string | null
+  latitude: number | null
+  longitude: number | null
   plans: OfficialPlan[]
 }
 
@@ -85,6 +89,8 @@ export function buildOfficialCatalog(
         })
         .sort((a, b) => Number(a.price) - Number(b.price) || a.name.localeCompare(b.name))
 
+      const latitude = branch.latitude === null || branch.latitude === undefined ? NaN : Number(branch.latitude)
+      const longitude = branch.longitude === null || branch.longitude === undefined ? NaN : Number(branch.longitude)
       return {
         id: branch.id,
         name: branch.name,
@@ -92,6 +98,8 @@ export function buildOfficialCatalog(
         isMain: branch.isMain,
         address: branch.address?.trim() || null,
         phone: branch.phone?.trim() || null,
+        latitude: Number.isFinite(latitude) ? latitude : null,
+        longitude: Number.isFinite(longitude) ? longitude : null,
         plans: branchPlans,
       }
     }),

@@ -8,10 +8,17 @@ import { DEFAULT_CHATBOT_SETTINGS, validateChatbotSettings } from './settings'
 import { validateGeneralInfo } from './general-info'
 import { generateBotReply, type AiTurn, type BotAiContext, type BotAiResult } from './ai'
 import { isResetCommand } from './classifier'
-import { normalizeWhatsAppFormatting, splitBotReplyIntoMessages, validateBotReply } from './guardrails'
+import {
+  buildGuardrailCorrection,
+  normalizeWhatsAppFormatting,
+  splitBotReplyIntoMessages,
+  validateBotReplyDetailed,
+  type GuardrailIssue,
+} from './guardrails'
 import { hasActiveClubStateReadOnly, lookupCustomerReadOnly } from './club-bridge'
 import { buildActivePromotionsOffer, type BotToolContext } from './tools'
 import { notifyHumanHandoff } from './human-notify'
+import { logChatbotIncident, type ChatbotIncidentKind } from './incidents'
 import {
   decodeAudioMarker,
   isAudioMarker,
@@ -190,7 +197,17 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
     prisma.branch.findMany({
       where: { tenantId: batch.tenantId, isActive: true },
       orderBy: [{ isMain: 'desc' }, { createdAt: 'asc' }],
-      select: { id: true, name: true, code: true, isMain: true, isActive: true, address: true, phone: true },
+      select: {
+        id: true,
+        name: true,
+        code: true,
+        isMain: true,
+        isActive: true,
+        address: true,
+        phone: true,
+        latitude: true,
+        longitude: true,
+      },
     }),
     prisma.membershipPlan.findMany({
       where: { tenantId: batch.tenantId, isActive: true },
@@ -226,6 +243,7 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
   const transcribe =
     options.transcribeAudio ?? ((input) => transcribeWhatsAppAudio(input))
   let audioFailed = false
+  let audioFailureDetail: string | null = null
   const resolvedParts: string[] = []
   for (const part of rawParts) {
     if (!isAudioMarker(part)) {
@@ -235,6 +253,7 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
     const marker = decodeAudioMarker(part)
     if (!marker) {
       audioFailed = true
+      audioFailureDetail = audioFailureDetail ?? 'marcador de audio inválido'
       continue
     }
     try {
@@ -249,11 +268,14 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
       } else {
         audioFailed = true
         const reason = transcription.ok ? 'transcripción vacía' : transcription.error
+        audioFailureDetail = audioFailureDetail ?? reason
         console.error('No se pudo transcribir audio del chatbot:', reason)
       }
     } catch (error) {
       audioFailed = true
-      console.error('No se pudo transcribir audio del chatbot:', (error as Error).message)
+      const message = (error as Error).message
+      audioFailureDetail = audioFailureDetail ?? message
+      console.error('No se pudo transcribir audio del chatbot:', message)
     }
   }
   const message = resolvedParts.join('\n').trim().slice(0, CHATBOT_POLICY.maxIncomingTextLength * 4)
@@ -264,6 +286,7 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
   const clientWithCedula = isPrivacyClient(customer)
   let consentStatus: string | null = null
   let manualResult: BotAiResult | null = null
+  let manualIncidentReason: string | null = null
   let acceptedResetToBot = false
 
   if (customer && clientWithCedula) {
@@ -310,6 +333,7 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
           controlMode: 'PRIVACY_HOLD',
           serverAuthored: true,
         }
+        manualIncidentReason = 'baja_privacidad_confirmada'
       } else if (decision === 'CANCEL') {
         manualResult = {
           reply: PRIVACY_DELETE_CANCELLED_REPLY,
@@ -332,6 +356,7 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
         controlMode: 'HUMAN',
         serverAuthored: true,
       }
+      manualIncidentReason = 'privacidad_rechazada'
     } else if (consentStatus !== 'ACCEPTED') {
       // Sin registro, PENDING o WITHDRAWN: no se responde con IA; se emite/reemite el enlace.
       const link = await issuePrivacyNoticeLink({ tenantId: batch.tenantId, customerId: customer.id })
@@ -345,6 +370,7 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
             controlMode: 'HUMAN',
             serverAuthored: true,
           }
+          manualIncidentReason = 'privacidad_rechazada'
         } else {
           manualResult = {
             reply: 'No puedo enviarte el enlace de privacidad en este momento. Te derivamos con recepción para ayudarte.',
@@ -352,6 +378,7 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
             controlMode: 'HUMAN',
             serverAuthored: true,
           }
+          manualIncidentReason = 'enlace_privacidad_fallido'
         }
       } else {
         const resetNow = isResetCommand(message)
@@ -423,6 +450,9 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
   }
 
   let result: BotAiResult
+  let rawAiResult: BotAiResult | null = null
+  let guardrailIssue: GuardrailIssue | null = null
+  let guardrailCorrected = false
   if (manualResult) {
     result = manualResult
   } else if (!message && audioFailed) {
@@ -437,11 +467,69 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
   } else {
     try {
       const raw = await ai(context)
-      result = validateBotReply(raw, context)
+      rawAiResult = raw
+      const validation = validateBotReplyDetailed(raw, context)
+      result = validation.result
+      guardrailIssue = validation.issue ?? null
+      // Si el guardrail bloqueó un precio/enlace inventado, se pide a la IA corregir y se reintenta una vez.
+      if (
+        validation.issue &&
+        (validation.issue.code === 'invented_price' || validation.issue.code === 'disallowed_url')
+      ) {
+        try {
+          const retryRaw = await ai({
+            ...context,
+            correctionNote: buildGuardrailCorrection(validation.issue),
+          })
+          const retryValidation = validateBotReplyDetailed(retryRaw, context)
+          if (retryRaw.diagnostic) {
+            rawAiResult = retryRaw
+            result = retryValidation.result
+            guardrailIssue = null
+          } else if (!retryValidation.issue) {
+            result = retryValidation.result
+            guardrailCorrected = true
+            guardrailIssue = {
+              ...validation.issue,
+              details: { ...(validation.issue.details ?? {}), correctedByRetry: true },
+            }
+          } else {
+            rawAiResult = retryRaw
+            result = retryValidation.result
+            guardrailIssue = {
+              ...retryValidation.issue,
+              details: {
+                ...(retryValidation.issue.details ?? {}),
+                firstIssue: validation.issue.code,
+                retried: true,
+              },
+            }
+          }
+        } catch (retryError) {
+          console.error(
+            'No se pudo reintentar la respuesta bloqueada por guardrail:',
+            (retryError as Error).message
+          )
+        }
+      }
     } catch (error) {
-      console.error('Error generando respuesta del chatbot:', (error as Error).message)
-      await db.chatbotBatch.update({ where: { id: batch.id }, data: { status: 'FAILED' } })
-      return { processed: true, status: 'ai_error' }
+      const message = (error as Error).message
+      console.error('Error generando respuesta del chatbot:', message)
+      // Ante un fallo inesperado de la IA no se deja al cliente sin respuesta: se deriva y se registra.
+      rawAiResult = {
+        reply: 'No puedo responderte automáticamente en este momento. Te derivamos con recepción para ayudarte.',
+        handoff: true,
+        controlMode: 'HUMAN',
+        serverAuthored: true,
+        handoffReason: `Error generando respuesta: ${message}`,
+        handoffSource: 'provider_error',
+        diagnostic: {
+          kind: 'AI_ERROR',
+          reason: 'ai_exception',
+          summary: `Error generando respuesta del chatbot: ${message}`,
+        },
+      }
+      result = rawAiResult
     }
   }
 
@@ -564,6 +652,87 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
   const handoffMode =
     !resetApplied && result.handoff ? result.controlMode ?? 'HUMAN' : null
   const privacyLocked = handoffMode === 'PRIVACY_HOLD' || handoffMode === 'PRIVACY_PENDING'
+
+  // Registro de incidencias para diagnostico (no bloquea la respuesta si falla).
+  let incidentKind: ChatbotIncidentKind | null = null
+  let incidentReason = ''
+  let incidentSummary: string | null = null
+  let incidentRawReply: string | null = null
+  let incidentDetails: Record<string, unknown> | null = null
+  if (guardrailIssue) {
+    incidentKind = 'GUARDRAIL'
+    incidentReason = guardrailIssue.code
+    incidentSummary = guardrailCorrected
+      ? `${guardrailIssue.summary} La IA corrigió la respuesta automáticamente.`
+      : `${guardrailIssue.summary} Se reemplazó por derivación a recepción.`
+    incidentRawReply = rawAiResult?.reply ?? null
+    incidentDetails = {
+      ...(guardrailIssue.details ?? {}),
+      handoffMode,
+      finalReply: result.reply,
+      correctedByRetry: guardrailCorrected,
+      provider: process.env.CHATBOT_AI_PROVIDER || null,
+    }
+  } else if (rawAiResult?.diagnostic) {
+    incidentKind = 'AI_ERROR'
+    incidentReason = rawAiResult.diagnostic.reason
+    incidentSummary = `${rawAiResult.diagnostic.summary} Se derivó a recepción.`
+    incidentDetails = {
+      ...(rawAiResult.diagnostic.details ?? {}),
+      handoffMode,
+    }
+  } else if (!manualResult && !message && audioFailed) {
+    incidentKind = 'AUDIO_ERROR'
+    incidentReason = 'transcription_failed'
+    incidentSummary = `${
+      audioFailureDetail
+        ? `No se pudo transcribir el audio: ${audioFailureDetail}`
+        : 'No se pudo transcribir el audio.'
+    } Se derivó a recepción.`
+    incidentDetails = { handoffMode }
+  } else if (handoffMode === 'HUMAN' || handoffMode === 'PRIVACY_HOLD') {
+    incidentKind = handoffMode === 'PRIVACY_HOLD' ? 'HANDOFF_PRIVACY' : 'HANDOFF_HUMAN'
+    if (manualResult) {
+      incidentReason = manualIncidentReason ?? (handoffMode === 'PRIVACY_HOLD' ? 'flujo_privacidad' : 'flujo_manual')
+      incidentSummary = incidentReason === 'privacidad_rechazada'
+        ? 'El cliente rechazó el aviso de privacidad; se deriva a recepción.'
+        : incidentReason === 'enlace_privacidad_fallido'
+          ? 'No se pudo enviar el enlace de privacidad; se deriva a recepción.'
+          : incidentReason === 'baja_privacidad_confirmada'
+            ? 'El cliente confirmó la baja de privacidad.'
+            : 'Derivación por flujo de privacidad.'
+    } else if (result.handoffSource === 'ai_tool') {
+      incidentReason = handoffMode === 'PRIVACY_HOLD' ? 'ia_solicito_privacidad' : 'ia_solicito_humano'
+      incidentSummary = result.handoffReason ?? 'La IA solicitó derivar la conversación.'
+    } else {
+      incidentReason = handoffMode === 'PRIVACY_HOLD' ? 'derivacion_privacidad' : 'derivacion_humana'
+      incidentSummary = result.handoffReason ?? 'La conversación se derivó a recepción.'
+    }
+    incidentDetails = {
+      handoffMode,
+      handoffSource: result.handoffSource ?? (manualResult ? 'manual' : 'desconocido'),
+      handoffReason: result.handoffReason ?? null,
+      finalReply: result.reply,
+    }
+  }
+  if (incidentKind) {
+    await logChatbotIncident(
+      {
+        tenantId: batch.tenantId,
+        instanceName: batch.instanceName,
+        conversationKey: batch.conversationKey,
+        remoteJid: batch.remoteJid,
+        kind: incidentKind,
+        reason: incidentReason,
+        summary: incidentSummary,
+        userMessage: message || (!manualResult && audioFailed ? '[audio]' : null),
+        aiRawReply: incidentRawReply,
+        details: incidentDetails,
+      },
+      db,
+      now
+    )
+  }
 
   // Aviso a los números internos configurados cuando la conversación pasa a atención humana/privacidad.
   if (handoffMode === 'HUMAN' || handoffMode === 'PRIVACY_HOLD') {

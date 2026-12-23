@@ -1,6 +1,7 @@
 import type { OfficialBranchCatalog, OfficialCatalog } from './catalog'
 import { formatGeneralInfo, type GeneralInfo } from './general-info'
 import { defaultBranchSettings, WEEK_DAYS, type BranchSettings, type ChatbotSettings } from './settings'
+import { calculateDistancesToBranches, type DistanceOptions } from './distance'
 
 export type ToolWalletAccount = {
   balance: number
@@ -39,6 +40,8 @@ export type ToolExecutionResult = {
   directReply?: string
   handoff?: boolean
   controlMode?: BotToolControlMode
+  /** Motivo legible de la derivación (para logs de incidencias). */
+  handoffReason?: string
   reset?: boolean
   /** La herramienta mostró promociones vigentes al usuario. */
   promotionsShown?: boolean
@@ -105,6 +108,25 @@ export const BOT_TOOL_DEFINITIONS: BotToolDefinition[] = [
   {
     type: 'function',
     function: {
+      name: 'calcular_distancia_sedes',
+      description:
+        'Calcula distancia y tiempo aproximado en auto desde la dirección, barrio, sector o referencia del cliente hasta las sedes activas con ubicación configurada. Devuelve las sedes ordenadas de la más cercana a la más lejana (OpenStreetMap/OSRM).',
+      parameters: {
+        type: 'object',
+        properties: {
+          direccion: {
+            type: ['string', 'null'],
+            description:
+              'Dirección, barrio, sector o referencia textual que indicó el cliente (ej. "Cuxibamba y Ancón", "Av. Pío Jaramillo").',
+          },
+        },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'consultar_informacion_general',
       description:
         'Consulta información general aprobada del gimnasio: servicios, instalaciones, beneficios y preguntas frecuentes. No contiene precios ni horarios oficiales.',
@@ -157,8 +179,18 @@ export const BOT_TOOL_DEFINITIONS: BotToolDefinition[] = [
     type: 'function',
     function: {
       name: 'derivar_humano',
-      description: 'Deriva la conversación a recepción humana.',
-      parameters: { type: 'object', properties: {}, additionalProperties: false },
+      description:
+        'Deriva la conversación a recepción humana. Indica siempre en motivo por qué se deriva (ej. el cliente pidió hablar con una persona, reclamo, consulta fuera de la información disponible).',
+      parameters: {
+        type: 'object',
+        properties: {
+          motivo: {
+            type: ['string', 'null'],
+            description: 'Motivo breve de la derivación para el registro interno.',
+          },
+        },
+        additionalProperties: false,
+      },
     },
   },
   {
@@ -376,6 +408,7 @@ function consultarPlanes(context: BotToolContext, args: Record<string, unknown>)
       plan !== planBase &&
       /\b(unl|utpl|estudiante)\b/.test(normalize(plan.nombre))
   )
+  const planesPareja = planes.filter((plan) => /\bpareja\b/.test(normalize(plan.nombre)))
   const otrosPlanes = planes.filter((plan) => plan !== planBase && !planesEstudiante.includes(plan))
   const listado = planes
     .map((plan) => `• ${plan.nombre} — ${currency} ${plan.precio} (${plan.duracionDias} días)`)
@@ -388,10 +421,11 @@ function consultarPlanes(context: BotToolContext, args: Record<string, unknown>)
       moneda: currency,
       planBase,
       planesEstudiante,
+      planesPareja,
       otrosPlanes,
       planes,
       guia:
-        'En una consulta general responde primero con planBase y, si existe, menciona brevemente planesEstudiante (UNL/UTPL). Luego pregunta si quiere conocer otras duraciones o variantes. No listes todos los planes salvo que el cliente pida la lista completa.',
+        'En una consulta general responde primero con planBase y, si existe, menciona brevemente planesEstudiante (UNL/UTPL). Luego pregunta si quiere conocer otras duraciones o variantes. No listes todos los planes salvo que el cliente pida la lista completa. Si pregunta por un plan para dos personas, con su pareja o acompañante y existe plan en planesPareja, responde con ese plan y su precio oficial total tal como aparece en planesPareja; no derives a recepción en ese caso. No dividas ni calcules el precio por persona ni totales: usa solo el precio oficial del plan.',
     },
     publicSummary: `${listado}\n\nPlanes oficiales de ${branch.name} (${currency})`,
   }
@@ -753,9 +787,72 @@ function consultarBilletera(context: BotToolContext, kind: 'saldo' | 'cashback')
   return { ok: true, directReply: text }
 }
 
+function formatDistance(value: number): string {
+  return value < 10 ? value.toFixed(1) : String(Math.round(value))
+}
+
+async function consultarDistanciasSedes(
+  context: BotToolContext,
+  rawArgs: unknown,
+  options: DistanceOptions
+): Promise<ToolExecutionResult> {
+  const rawAddress =
+    isPlainObject(rawArgs) && typeof rawArgs.direccion === 'string'
+      ? rawArgs.direccion.trim().slice(0, 200)
+      : ''
+  if (!rawAddress) {
+    const text = 'Necesito la dirección, barrio o referencia del cliente para calcular la sede más cercana.'
+    return { ok: false, modelResult: { ok: false, error: text }, publicSummary: text }
+  }
+
+  const calculation = await calculateDistancesToBranches(
+    { address: rawAddress, branches: context.catalog.branches },
+    options
+  )
+  if (!calculation.ok) {
+    const text =
+      calculation.reason === 'geocoding_failed'
+        ? 'No pude ubicar esa dirección. Pide una dirección o referencia más específica (calle y sector) o sugiere consultar en recepción.'
+        : 'No hay ubicaciones configuradas para las sedes.'
+    return { ok: false, modelResult: { ok: false, error: text }, publicSummary: text }
+  }
+
+  const lines = calculation.branches.map(
+    (item) =>
+      `• ${item.branchName} — ${formatDistance(item.distanceKm)} km${
+        item.durationMin !== null ? ` (aprox. ${item.durationMin} min en auto)` : ' (aprox. en línea recta)'
+      }`
+  )
+  const header = calculation.client.approximate
+    ? `Sedes más cercanas a "${rawAddress}" (ubicación aproximada):`
+    : `Sedes más cercanas a "${rawAddress}":`
+  const nearest = calculation.branches[0]
+  const note = calculation.routingApproximate
+    ? 'Distancias aproximadas en línea recta; no se pudo calcular ruta en auto.'
+    : 'Distancias y tiempos aproximados en auto (OpenStreetMap/OSRM).'
+  const publicSummary = `${header}\n${lines.join('\n')}\nLa más cercana es ${nearest.branchName}.\n${note}`
+  return {
+    ok: true,
+    modelResult: {
+      ok: true,
+      direccionCliente: calculation.client.label,
+      ubicacionAproximada: calculation.client.approximate,
+      sedes: calculation.branches.map((item) => ({
+        nombre: item.branchName,
+        direccion: item.address,
+        distanciaKm: item.distanceKm,
+        tiempoAproxMin: item.durationMin,
+        esMasCercana: item.isNearest,
+      })),
+      nota: 'Datos aproximados de distancia y tiempo. Redacta una respuesta natural, cercana y conversacional en español recomendando la sede más cercana según estos datos; no menciones coordenadas ni servicios técnicos ni copies esta estructura. No inventes distancias ni tiempos.',
+    },
+    publicSummary,
+  }
+}
+
 /**
  * Ejecuta una herramienta con autoridad server-side.
- * Los argumentos del modelo solo pueden elegir sede/fecha; nunca tenant, cliente
+ * Los argumentos del modelo solo pueden elegir sede/fecha/dirección; nunca tenant, cliente
  * ni datos de cuenta. Los datos de cuenta se responden directamente al usuario.
  */
 export function executeBotTool(
@@ -788,14 +885,18 @@ export function executeBotTool(
           directReply: PRIVACY_REPLY,
           handoff: true,
           controlMode: 'PRIVACY_HOLD',
+          handoffReason: 'ia: solicitud de privacidad',
         }
-      case 'derivar_humano':
+      case 'derivar_humano': {
+        const motivo = readOptionalString(args, 'motivo')
         return {
           ok: true,
           directReply: HUMAN_REPLY,
           handoff: true,
           controlMode: 'HUMAN',
+          handoffReason: motivo ? `ia: ${motivo}` : 'ia: solicitó atención humana',
         }
+      }
       case 'solicitar_baja_privacidad':
         if (context.privacyConsentStatus !== 'ACCEPTED') {
           return {
@@ -826,4 +927,17 @@ export function executeBotTool(
       publicSummary: 'No pude consultar esa información. Te derivo con recepción.',
     }
   }
+}
+
+/** Ejecutor usado por la IA: las herramientas con red (distancias) se esperan de forma asíncrona. */
+export async function executeBotToolAsync(
+  name: string,
+  rawArgs: unknown,
+  context: BotToolContext,
+  options: DistanceOptions = {}
+): Promise<ToolExecutionResult> {
+  if (name === 'calcular_distancia_sedes') {
+    return consultarDistanciasSedes(context, rawArgs, options)
+  }
+  return executeBotTool(name, rawArgs, context)
 }

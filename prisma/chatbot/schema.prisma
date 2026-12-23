@@ -121,3 +121,25 @@ model ChatbotPrivacyNotice {
   @@unique([tenantId, customerId])
   @@index([tenantId])
 }
+
+// Registro de incidencias del bot para diagnostico: derivaciones, guardrails y fallos de IA.
+// Incluye el mensaje del cliente y la respuesta original de la IA; se limpia con la baja de privacidad
+// y se purga junto con la retencion de memoria (720 h).
+model ChatbotIncidentLog {
+  id              String   @id @default(uuid())
+  tenantId        String   @db.VarChar(191)
+  instanceName    String   @db.VarChar(100)
+  conversationKey String   @db.VarChar(64)
+  remoteJid       String   @db.VarChar(191)
+  kind            String   @db.VarChar(40)
+  reason          String   @db.VarChar(100)
+  summary         String?  @db.Text
+  userMessage     String?  @db.Text
+  aiRawReply      String?  @db.Text
+  details         Json?
+  createdAt       DateTime @default(now())
+
+  @@index([tenantId, createdAt])
+  @@index([conversationKey, createdAt])
+  @@index([kind])
+}

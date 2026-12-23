@@ -1,6 +1,7 @@
 import type { BotAiContext, BotAiResult } from './ai'
 
-const FALLBACK_REPLY = 'No puedo confirmar esa información. Te derivo con recepción para revisarla.'
+const FALLBACK_REPLY =
+  'Para no darte un dato equivocado, te paso con una persona de recepción que te confirma esa información.'
 
 /**
  * Deja el texto en formato plano y profesional para WhatsApp:
@@ -129,16 +130,48 @@ function urlsIn(text: string): string[] {
   return Array.from(text.matchAll(/https?:\/\/[^\s)]+/gi)).map((match) => match[0].replace(/[.,;]+$/, ''))
 }
 
+export type GuardrailIssue = {
+  code: 'empty_reply' | 'too_long' | 'invented_price' | 'disallowed_url'
+  summary: string
+  details?: Record<string, unknown>
+}
+
+export type GuardrailValidation = {
+  result: BotAiResult
+  issue?: GuardrailIssue
+}
+
+const FALLBACK_RESULT: BotAiResult = {
+  reply: FALLBACK_REPLY,
+  handoff: true,
+  controlMode: 'HUMAN',
+  serverAuthored: true,
+}
+
 /**
  * Validación del servidor sobre la respuesta de la IA:
  * - No permite importes que no existan en los planes oficiales.
  * - No permite URLs que no estén en los datos oficiales autorizados.
  * Si algo falla, no se envía la respuesta inventada: se deriva a recepción.
+ * Devuelve además el detalle del bloqueo para registrarlo en los logs del bot.
  */
-export function validateBotReply(result: BotAiResult, context: BotAiContext): BotAiResult {
+export function validateBotReplyDetailed(result: BotAiResult, context: BotAiContext): GuardrailValidation {
   const reply = normalizeWhatsAppFormatting(result.reply)
-  if (!reply || reply.length > 4000) {
-    return { reply: FALLBACK_REPLY, handoff: true, controlMode: 'HUMAN', serverAuthored: true }
+  if (!reply) {
+    return {
+      result: FALLBACK_RESULT,
+      issue: { code: 'empty_reply', summary: 'La IA devolvió una respuesta vacía.' },
+    }
+  }
+  if (reply.length > 4000) {
+    return {
+      result: FALLBACK_RESULT,
+      issue: {
+        code: 'too_long',
+        summary: `La IA devolvió una respuesta demasiado larga (${reply.length} caracteres).`,
+        details: { length: reply.length },
+      },
+    }
   }
 
   const passThrough = {
@@ -148,11 +181,14 @@ export function validateBotReply(result: BotAiResult, context: BotAiContext): Bo
     ...(result.reset ? { reset: true } : {}),
     ...(result.promotionsShown ? { promotionsShown: true } : {}),
     ...(result.serverAuthored ? { serverAuthored: true } : {}),
+    ...(result.handoffReason ? { handoffReason: result.handoffReason } : {}),
+    ...(result.handoffSource ? { handoffSource: result.handoffSource } : {}),
+    ...(result.diagnostic ? { diagnostic: result.diagnostic } : {}),
   }
 
   // Las respuestas factuales generadas por herramientas del servidor no pasan
   // por validación de precios de planes (p. ej. saldo de billetera).
-  if (result.serverAuthored) return passThrough
+  if (result.serverAuthored) return { result: passThrough }
 
   const allowedPrices = new Set<number>()
   for (const branch of context.catalog.branches) {
@@ -161,18 +197,56 @@ export function validateBotReply(result: BotAiResult, context: BotAiContext): Bo
       if (Number.isFinite(numeric)) allowedPrices.add(Number(numeric.toFixed(2)))
     }
   }
-  for (const amount of moneyAmounts(reply)) {
-    if (!allowedPrices.has(Number(amount.toFixed(2)))) {
-      return { reply: FALLBACK_REPLY, handoff: true, controlMode: 'HUMAN', serverAuthored: true }
+  const unknownAmounts = Array.from(
+    new Set(
+      moneyAmounts(reply)
+        .map((amount) => Number(amount.toFixed(2)))
+        .filter((amount) => !allowedPrices.has(amount))
+    )
+  )
+  if (unknownAmounts.length > 0) {
+    return {
+      result: FALLBACK_RESULT,
+      issue: {
+        code: 'invented_price',
+        summary: `La IA respondió con un monto que no está en los planes oficiales: ${unknownAmounts.join(', ')}.`,
+        details: { unknownAmounts },
+      },
     }
   }
 
   const officialText = JSON.stringify({ catalog: context.catalog, settings: context.settings })
-  for (const url of urlsIn(reply)) {
-    if (!officialText.includes(url)) {
-      return { reply: FALLBACK_REPLY, handoff: true, controlMode: 'HUMAN', serverAuthored: true }
+  const disallowedUrls = urlsIn(reply).filter((url) => !officialText.includes(url))
+  if (disallowedUrls.length > 0) {
+    return {
+      result: FALLBACK_RESULT,
+      issue: {
+        code: 'disallowed_url',
+        summary: `La IA incluyó un enlace no autorizado: ${disallowedUrls.join(', ')}.`,
+        details: { disallowedUrls },
+      },
     }
   }
 
-  return passThrough
+  return { result: passThrough }
+}
+
+export function validateBotReply(result: BotAiResult, context: BotAiContext): BotAiResult {
+  return validateBotReplyDetailed(result, context).result
+}
+
+/** Instrucción para que la IA corrija una respuesta bloqueada por guardrail antes de derivar. */
+export function buildGuardrailCorrection(issue: GuardrailIssue): string {
+  if (issue.code === 'invented_price') {
+    const amounts = Array.isArray(issue.details?.unknownAmounts)
+      ? issue.details?.unknownAmounts
+      : []
+    return `Tu respuesta anterior fue bloqueada porque incluía un monto que no es un precio oficial de plan${
+      amounts.length ? ` (${amounts.join(', ')})` : ''
+    }. Responde de nuevo usando ÚNICAMENTE los precios oficiales exactos que devuelve consultar_planes; no dividas ni calcules precios por persona ni totales de varios meses. Si el plan existe en la sede, responde con su nombre y su precio oficial total; no derives a recepción.`
+  }
+  if (issue.code === 'disallowed_url') {
+    return 'Tu respuesta anterior fue bloqueada porque incluía un enlace no autorizado. Responde de nuevo sin enlaces inventados; usa solo la información oficial de las herramientas.'
+  }
+  return 'Tu respuesta anterior fue bloqueada por el servidor. Responde de nuevo de forma breve usando solo información oficial de las herramientas.'
 }

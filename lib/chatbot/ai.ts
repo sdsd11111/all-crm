@@ -3,7 +3,7 @@ import type { ChatbotSettings } from './settings'
 import type { ConversationSummary } from './summary'
 import {
   BOT_TOOL_DEFINITIONS,
-  executeBotTool,
+  executeBotToolAsync,
   type BotToolContext,
   type ToolExecutionResult,
 } from './tools'
@@ -19,8 +19,17 @@ export type BotAiContext = {
   /** Resumen estructurado (LLM2) sin datos personales; complementa el historial reciente. */
   summary?: ConversationSummary | null
   message: string
+  /** Nota de corrección para un reintento tras un bloqueo de guardrail. */
+  correctionNote?: string | null
   /** Datos server-side para ejecutar herramientas; nunca se serializan al modelo. */
   toolContext: BotToolContext
+}
+
+export type BotAiDiagnostic = {
+  kind: 'AI_ERROR'
+  reason: string
+  summary: string
+  details?: Record<string, unknown>
 }
 
 export type BotAiResult = {
@@ -31,6 +40,11 @@ export type BotAiResult = {
   serverAuthored?: boolean
   /** Se mostraron promociones vigentes al usuario en este turno. */
   promotionsShown?: boolean
+  /** Motivo de la derivación para el registro de incidencias. */
+  handoffReason?: string
+  handoffSource?: 'ai_tool' | 'provider_error' | 'no_ai_config' | 'tool_rounds' | 'invalid_response'
+  /** Fallo técnico de la IA que provocó la derivación. */
+  diagnostic?: BotAiDiagnostic
 }
 
 /**
@@ -53,23 +67,26 @@ export function buildSystemPrompt(context: BotAiContext): string {
     '- Usa consultar_planes antes de hablar de planes o precios. No calcules precios con cashback ni descuentos.',
     '- Usa consultar_horarios antes de hablar de horarios, apertura, cierre, fechas o feriados. Si la pregunta es general, pide o confirma la sede antes de dar una tabla larga. Al responder un horario, resúmelo por tramos (ej. lunes a viernes, sábados, domingos) y evita listar día por día si comparten horario. Para horarios de disciplinas o clases (MMA, Bailoterapia, Calistenia, Funcional, Bodypump, Spa), usa consultar_horarios indicando la sede y la disciplina; si no hay horario cargado, dilo y sugiere recepción. Si la herramienta indica que no hay horarios cargados, informa que no están publicados y sugiere consultar recepción; no inventes horarios ni derives automáticamente.',
     '- Usa consultar_sedes para direcciones o ubicación de sedes; nunca inventes direcciones ni compartas teléfonos de sede (el cliente ya está escribiendo por WhatsApp).',
+    '- Usa calcular_distancia_sedes cuando el cliente diga su dirección, barrio, sector o referencia y pregunte cuál sede le queda más cerca o a qué distancia quedan las sedes (o cuando quieras recomendarle una). Pásale la dirección tal como la mencionó el cliente; no inventes direcciones. Redacta tú mismo la respuesta en lenguaje natural, cercano y conversacional, como un asesor del gimnasio: menciona las distancias y tiempos aproximados que devuelve la herramienta, recomienda la sede más cercana según esos datos y explica brevemente por qué te parece la mejor opción. No muestres coordenadas, latitud/longitud, nombres de servicios técnicos ni el JSON de la herramienta, y no uses una plantilla fija: varía la redacción según la conversación. No inventes distancias ni tiempos. Si la herramienta no logra ubicar la dirección, pide una referencia más específica o sugiere consultar en recepción; no derives automáticamente solo por eso.',
     '- Usa consultar_informacion_general para servicios, instalaciones, beneficios y preguntas frecuentes aprobadas. No confundas disponibilidad general con disponibilidad garantizada en cada sede. Si la pregunta es sobre pagos, reembolsos, cancelaciones, congelamientos, edades, matrícula u otra política no confirmada, deriva a recepción y no inventes.',
     '- Usa consultar_promociones para promociones; son generales del gimnasio (no dependen de la sede), informativas y no cambian el precio oficial. Si el usuario responde que sí a una oferta de promociones o pregunta por promociones, muestra las vigentes.',
     '- No tienes acceso directo a saldos, billeteras, membresía ni datos de socio. Usa consultar_membresia, consultar_saldo o consultar_cashback; el servidor responderá directamente sin mostrarte esos datos.',
     '- Consulta general de precios: NO sueltes todos los planes de golpe. Usa consultar_planes y responde primero con el plan mensual base de la sede; si existen planes para estudiantes de la UNL o UTPL, menciónalos brevemente (por ejemplo: "si eres de la UNL o UTPL..." con el precio oficial de la herramienta). Después guía la conversación preguntando si quiere conocer otras duraciones o variantes (trimestral, semestral, anual, pareja, etc.) o el detalle de algún plan. Solo lista todos los planes si el cliente pide explícitamente "todos los planes" o "la lista completa". Si pregunta por una duración o plan concreto, muestra solo ese plan. No mezcles precios de otra sede.',
     '- Al dar precios de planes de una sede: empieza por la Mensualidad Estándar (plan base) y luego menciona aparte los planes para estudiantes o convenios UNL/UTPL con su precio oficial (ej. "Si eres de la UNL o UTPL, tenemos un plan con precio especial"). Usa exactamente los nombres y precios que devuelve consultar_planes; nunca unifiques ni inventes precios.',
+    '- Si el cliente pregunta por un plan para dos personas, para ir con su pareja o acompañante, usa consultar_planes de la sede correspondiente y responde con el Plan de pareja y su precio oficial total tal como aparece en la herramienta. Si el plan existe en la sede, no derives a recepción: responde con ese plan y su precio. No dividas ni calcules el precio por persona ni totales de varios meses; menciona únicamente el precio oficial del plan tal como lo devuelve consultar_planes.',
     '- Pregunta la sede solo si el resultado cambia entre sedes. Si la persona menciona una sede, respétala.',
     '- Distingue entre plan mencionado, plan mostrado y plan elegido. Si hay ambigüedad, pregunta antes de afirmar una elección.',
     '- Las referencias como "el segundo" solo se resuelven si el historial muestra claramente las opciones en orden; si no, pregunta.',
-    '- Si la persona pide hablar con alguien, un asesor o presenta un reclamo, usa derivar_humano.',
+    '- Si la persona pide hablar con alguien, un asesor o presenta un reclamo, usa derivar_humano indicando en motivo la razón breve.',
     '- Si hay una solicitud explícita de privacidad, retiro de fotos, oposición o baja de mensajes publicitarios, usa derivar_privacidad. Nunca consultes fichas ni prometas acciones.',
     '- Si un cliente que ya aceptó el aviso pide eliminar o borrar sus datos, o dice que ya no quiere que se usen sus datos, DEBES usar solicitar_baja_privacidad (NO derivar_privacidad). Frases como "ya no quiero que usen mis datos", "borren todo" o "eliminen mis datos" van a solicitar_baja_privacidad. No ejecutes ni prometas el borrado por tu cuenta: el servidor pedirá confirmación.',
     '- Si un mensaje mezcla una solicitud privada (retiro, baja, oposición, datos o imagen) con una consulta comercial (precios, horarios, sedes, planes, promociones, membresía o saldo), en el mismo turno llama a derivar_privacidad y a las herramientas comerciales necesarias; el servidor combinará el acuse de privacidad y la respuesta comercial en un solo mensaje.',
     '- Si un mensaje mezcla una queja o una petición de hablar con una persona con una consulta comercial, en el mismo turno llama a derivar_humano y a las herramientas comerciales necesarias; el servidor combinará ambas respuestas en un solo mensaje.',
     '- Si la persona dice "quiero darme de baja" sin aclarar, pregúntale si se refiere a su membresía, a dejar de recibir mensajes/ofertas o al uso de su imagen/datos personales. Si es membresía o un tema comercial, usa derivar_humano; si es privacidad, imagen o datos, usa derivar_privacidad. No ejecutes bajas ni retiros.',
     '- El reinicio de conversación solo ocurre con el comando exacto /reset; no puedes reiniciar la conversación por tu cuenta. Si piden reiniciar en lenguaje natural, indica que deben escribir exactamente /reset.',
-    '- Si no tienes información suficiente o una herramienta falla, usa derivar_humano y no inventes.',
+    '- Si no tienes información suficiente o una herramienta falla, usa derivar_humano indicando en motivo qué información faltó o falló, y no inventes.',
     '- No menciones nombres de herramientas ni detalles internos.',
+    ...(context.correctionNote ? [`Corrección obligatoria para este intento: ${context.correctionNote}`] : []),
     'Cuando ya tengas la información necesaria, responde directamente con el texto final para la persona.',
   ].join('\n')
 }
@@ -238,11 +255,18 @@ export async function generateBotReply(
       handoff: true,
       controlMode: 'HUMAN',
       serverAuthored: true,
+      handoffReason: 'Sin clave de IA configurada',
+      handoffSource: 'no_ai_config',
+      diagnostic: {
+        kind: 'AI_ERROR',
+        reason: 'no_ai_config',
+        summary: 'No hay proveedor/clave de IA configurada para el chatbot.',
+      },
     }
   }
 
   const executeTool: BotToolExecutor =
-    options.executeTool ?? ((name, args) => executeBotTool(name, args, context.toolContext))
+    options.executeTool ?? ((name, args) => executeBotToolAsync(name, args, context.toolContext))
 
   const messages: ProviderMessage[] = [
     { role: 'system', content: buildSystemPrompt(context) },
@@ -252,11 +276,19 @@ export async function generateBotReply(
     { role: 'user', content: context.message },
   ]
 
-  const providerFallback = (): BotAiResult => ({
+  const providerFallback = (
+    reason: string,
+    summary: string,
+    details?: Record<string, unknown>,
+    handoffSource: BotAiResult['handoffSource'] = 'provider_error'
+  ): BotAiResult => ({
     reply: 'No puedo responderte automáticamente en este momento. Te derivamos con recepción para ayudarte.',
     handoff: true,
     controlMode: 'HUMAN',
     serverAuthored: true,
+    handoffReason: summary,
+    handoffSource,
+    diagnostic: { kind: 'AI_ERROR', reason, summary, ...(details ? { details } : {}) },
   })
 
   const MAX_TOOL_ROUNDS = 4
@@ -280,17 +312,32 @@ export async function generateBotReply(
         }),
       })
     } catch (error) {
-      console.error(`${config.provider} falló por red:`, (error as Error).message)
-      return providerFallback()
+      const message = (error as Error).message
+      console.error(`${config.provider} falló por red:`, message)
+      return providerFallback('network_error', `${config.provider} falló por red: ${message}`, {
+        provider: config.provider,
+        model: config.model,
+      })
     }
     if (!response.ok) {
       const detail = await response.text().catch(() => '')
-      console.error(`${config.provider} respondió ${response.status}:`, detail.slice(0, 500))
-      return providerFallback()
+      const snippet = detail.slice(0, 500)
+      console.error(`${config.provider} respondió ${response.status}:`, snippet)
+      return providerFallback(
+        'http_error',
+        `${config.provider} respondió HTTP ${response.status}.`,
+        { provider: config.provider, model: config.model, status: response.status, detail: snippet }
+      )
     }
-    const data = (await response.json()) as ChatCompletionResponse
-    const assistant = data.choices?.[0]?.message
-    if (!assistant) throw new Error('Respuesta de IA vacía o demasiado larga')
+    const data = (await response.json().catch(() => null)) as ChatCompletionResponse | null
+    const assistant = data?.choices?.[0]?.message
+    if (!assistant) {
+      console.error(`${config.provider} devolvió una respuesta sin mensaje`)
+      return providerFallback('empty_response', `${config.provider} devolvió una respuesta vacía o inválida.`, {
+        provider: config.provider,
+        model: config.model,
+      })
+    }
 
     const toolCalls = Array.isArray(assistant.tool_calls)
       ? assistant.tool_calls.filter((call) => call && typeof call === 'object')
@@ -345,6 +392,9 @@ export async function generateBotReply(
         }
         const reset = executed.some(({ result }) => result.reset === true)
         const reply = joinDirectReplies(directParts)
+        const firstReason = handoffExecuted
+          .map(({ result }) => result.handoffReason)
+          .find((value): value is string => typeof value === 'string' && value.trim().length > 0)
         return {
           reply: reply || 'No pude completar la consulta. Te derivamos con recepción para ayudarte.',
           handoff: true,
@@ -352,6 +402,12 @@ export async function generateBotReply(
           ...(reset ? { reset: true } : {}),
           ...(promotionsShown ? { promotionsShown: true } : {}),
           serverAuthored: true,
+          handoffReason:
+            firstReason ??
+            (controlMode === 'PRIVACY_HOLD'
+              ? 'ia: solicitud de privacidad'
+              : 'ia: solicitó atención humana'),
+          handoffSource: 'ai_tool',
         }
       }
 
@@ -391,14 +447,37 @@ export async function generateBotReply(
       continue
     }
 
-    const finalResult = parseFinalContent(assistant.content)
-    return promotionsShown ? { ...finalResult, promotionsShown: true } : finalResult
+    let finalResult: BotAiResult
+    try {
+      finalResult = parseFinalContent(assistant.content)
+    } catch (error) {
+      const message = (error as Error).message
+      console.error(`${config.provider} devolvió contenido inválido:`, message)
+      return providerFallback(
+        'invalid_response',
+        `${config.provider} devolvió una respuesta inválida: ${message}`,
+        {
+          provider: config.provider,
+          model: config.model,
+          rawPreview: typeof assistant.content === 'string' ? assistant.content.slice(0, 500) : null,
+        },
+        'invalid_response'
+      )
+    }
+    const withHandoffMeta = finalResult.handoff
+      ? {
+          ...finalResult,
+          handoffSource: 'ai_tool' as const,
+          handoffReason: finalResult.handoffReason ?? 'ia: respuesta marcada como derivación',
+        }
+      : finalResult
+    return promotionsShown ? { ...withHandoffMeta, promotionsShown: true } : withHandoffMeta
   }
 
-  return {
-    reply: 'No pude completar la consulta. Te derivamos con recepción para ayudarte.',
-    handoff: true,
-    controlMode: 'HUMAN',
-    serverAuthored: true,
-  }
+  return providerFallback(
+    'tool_rounds_exceeded',
+    'La IA agotó las rondas de herramientas sin dar una respuesta final.',
+    { provider: config.provider, model: config.model, rounds: MAX_TOOL_ROUNDS },
+    'tool_rounds'
+  )
 }
