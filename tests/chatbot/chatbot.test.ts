@@ -27,6 +27,12 @@ import {
 } from '../../lib/chatbot/guardrails'
 import { logChatbotIncident } from '../../lib/chatbot/incidents'
 import {
+  MAX_CORRECTION_LENGTH,
+  executeAdminCommand,
+  parseAdminCommand,
+  validateAdminPhones,
+} from '../../lib/chatbot/admin-commands'
+import {
   AUDIO_DISABLED_REPLY,
   AUDIO_PENDING_CLUB_REPLY,
   MEDIA_NOTICE_REPLY,
@@ -332,6 +338,106 @@ test('configuración del bot: solo horarios por sede; rechaza cualquier otro cam
     humanNotifyPhones: ['abc'],
   })
   assert.equal(notifyBad.ok, false)
+})
+
+test('número autorizado: whitelist, comandos /corregir /correcciones /borrar y límites', async () => {
+  assert.deepEqual(parseAdminCommand('/Corregir   Si preguntan por sauna, responde que no hay.'), {
+    kind: 'add_correction',
+    text: 'Si preguntan por sauna, responde que no hay.',
+  })
+  assert.deepEqual(parseAdminCommand('/correcciones'), { kind: 'list_corrections' })
+  assert.deepEqual(parseAdminCommand('/borrar #AbC12345'), { kind: 'delete_correction', id: 'AbC12345' })
+  assert.deepEqual(parseAdminCommand('/ayuda'), { kind: 'help' })
+  assert.equal(parseAdminCommand('/reset'), null)
+  assert.equal(parseAdminCommand('hola'), null)
+
+  const validPhones = validateAdminPhones(['593 963 410 409', '593963410409', '+593 99 999 9999'])
+  assert.equal(validPhones.ok, true)
+  if (validPhones.ok) {
+    assert.deepEqual(validPhones.value, ['593963410409', '593999999999'])
+  }
+  assert.equal(validateAdminPhones(['abc']).ok, false)
+
+  const rows: Array<{ id: string; tenantId: string; text: string }> = []
+  const fakeDb = {
+    chatbotCorrection: {
+      count: async ({ where }: any) => rows.filter((row) => row.tenantId === where.tenantId).length,
+      create: async ({ data }: any) => {
+        rows.push({ id: data.id, tenantId: data.tenantId, text: data.text })
+        return { id: data.id }
+      },
+      findMany: async ({ where }: any) =>
+        rows
+          .filter(
+            (row) =>
+              row.tenantId === where.tenantId &&
+              (!where.id?.startsWith || row.id.startsWith(where.id.startsWith))
+          )
+          .map((row) => ({ id: row.id, text: row.text })),
+      deleteMany: async ({ where }: any) => {
+        const before = rows.length
+        for (let index = rows.length - 1; index >= 0; index -= 1) {
+          if (rows[index].tenantId === where.tenantId && rows[index].id === where.id) rows.splice(index, 1)
+        }
+        return { count: before - rows.length }
+      },
+    },
+  } as unknown as Parameters<typeof executeAdminCommand>[0]['db']
+
+  const saved = await executeAdminCommand({
+    db: fakeDb,
+    tenantId: 't1',
+    command: { kind: 'add_correction', text: 'Si preguntan por sauna, responde que no contamos con sauna.' },
+    now: new Date(),
+  })
+  assert.equal(saved.status, 'admin_correction_saved')
+  assert.match(saved.reply, /Corrección guardada \(#/)
+  assert.equal(saved.audit?.action, 'CHATBOT_CORRECTION_SAVE')
+  assert.equal(rows.length, 1)
+
+  const shortId = rows[0].id.slice(0, 8)
+  const listed = await executeAdminCommand({
+    db: fakeDb,
+    tenantId: 't1',
+    command: { kind: 'list_corrections' },
+    now: new Date(),
+  })
+  assert.match(listed.reply, new RegExp(shortId))
+  assert.match(listed.reply, /sauna/)
+
+  const otherTenant = await executeAdminCommand({
+    db: fakeDb,
+    tenantId: 't2',
+    command: { kind: 'list_corrections' },
+    now: new Date(),
+  })
+  assert.match(otherTenant.reply, /No hay correcciones/)
+
+  const deleted = await executeAdminCommand({
+    db: fakeDb,
+    tenantId: 't1',
+    command: { kind: 'delete_correction', id: shortId },
+    now: new Date(),
+  })
+  assert.equal(deleted.status, 'admin_correction_deleted')
+  assert.equal(deleted.audit?.action, 'CHATBOT_CORRECTION_DELETE')
+  assert.equal(rows.length, 0)
+
+  const empty = await executeAdminCommand({
+    db: fakeDb,
+    tenantId: 't1',
+    command: { kind: 'add_correction', text: '   ' },
+    now: new Date(),
+  })
+  assert.equal(empty.status, 'admin_usage')
+
+  const tooLong = await executeAdminCommand({
+    db: fakeDb,
+    tenantId: 't1',
+    command: { kind: 'add_correction', text: 'a'.repeat(MAX_CORRECTION_LENGTH + 1) },
+    now: new Date(),
+  })
+  assert.equal(tooLong.status, 'admin_rejected')
 })
 
 test('aviso a humanos: mensaje de notificación para números internos', () => {
@@ -1382,6 +1488,14 @@ test('IA con herramientas: prompt sin catálogo ni datos de socio y parseo compa
   )
   assert.match(promptWithSummary, /Contexto comercial previo/)
   assert.match(promptWithSummary, /opcionesMostradas/)
+  const promptWithCorrections = buildSystemPrompt(
+    makeAiContext({
+      corrections: ['Si preguntan por sauna, responde que no contamos con sauna.'],
+    })
+  )
+  assert.match(promptWithCorrections, /Correcciones aprobadas por el administrador/)
+  assert.match(promptWithCorrections, /Si preguntan por sauna, responde que no contamos con sauna\./)
+  assert.match(promptWithCorrections, /nunca cambies precios oficiales de planes/)
   assert.doesNotMatch(prompt, /"price":"30\.00"/)
   assert.doesNotMatch(prompt, /\bCentro\b/)
   assert.doesNotMatch(prompt, /42\.50/)

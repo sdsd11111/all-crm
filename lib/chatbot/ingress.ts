@@ -18,6 +18,13 @@ import { HUMAN_REPLY, PRIVACY_REPLY } from './tools'
 import { sendTextViaEvolution } from './evolution-send'
 import { encodeAudioMarker } from './audio'
 import { logChatbotIncident } from './incidents'
+import { recordAudit } from '@/lib/audit'
+import {
+  executeAdminCommand,
+  isAuthorizedAdminPhone,
+  parseAdminCommand,
+  type AdminCommand,
+} from './admin-commands'
 
 export type ChatbotIngressInput = {
   tenantId: string
@@ -158,6 +165,9 @@ export async function routeIncomingMessageToChatbot(
     return { stop: false }
   }
 
+  const db = getChatbotDb()
+  const isAdminPhone = await isAuthorizedAdminPhone(db, input.tenantId, input.phone)
+
   let clubState: ClubStateSnapshot
   let existingCustomer: Awaited<ReturnType<typeof lookupCustomerReadOnly>> = null
   try {
@@ -172,13 +182,16 @@ export async function routeIncomingMessageToChatbot(
     return { stop: true, status: 'chatbot_contingency' }
   }
 
-  const initialRoute = classifyIncomingMessage({
+  const classifiedRoute = classifyIncomingMessage({
     text: input.text,
     hasMedia: input.hasMedia,
     isAudio: Boolean(input.isAudio),
     audioEnabled: audioAllowed,
     clubState,
   })
+  // El número autorizado se usa como número de pruebas: el texto pasa por el bot (salvo QR de Club).
+  const initialRoute: IngressRoute =
+    isAdminPhone && !input.hasMedia && classifiedRoute !== 'club' ? 'bot' : classifiedRoute
 
   // Comandos y respuestas esperadas de Club siguen su flujo original sin cambios.
   if (initialRoute === 'club') return { stop: false }
@@ -195,7 +208,13 @@ export async function routeIncomingMessageToChatbot(
     return { stop: true, status: 'chatbot_not_configured' }
   }
 
-  const db = getChatbotDb()
+  if (isAdminPhone && !input.hasMedia) {
+    const adminCommand = parseAdminCommand(input.text)
+    if (adminCommand) {
+      return executeIngressAdminCommand(db, input, conversationKey, adminCommand)
+    }
+  }
+
   const conversationWhere = {
     tenantId_instanceName_conversationKey: {
       tenantId: input.tenantId,
@@ -208,31 +227,33 @@ export async function routeIncomingMessageToChatbot(
   const resetRequested = isResetCommand(input.text)
   const now = new Date()
   let humanModeActive = false
-  try {
-    const conversation = await db.chatbotConversation.findUnique({ where: conversationWhere })
-    if (conversation && conversation.controlMode === 'HUMAN') {
-      if (!isHumanConversationExpired(conversation, now)) {
-        humanModeActive = true
-      }
-      // Si expiró, se trata como BOT y enqueueBotMessage devuelve la conversación a BOT.
-    } else if (conversation && conversation.controlMode !== 'BOT') {
-      const workerManaged =
-        conversation.controlMode === 'PRIVACY_PENDING' || conversation.controlMode === 'PRIVACY_CONFIRM'
-      if (!workerManaged) {
-        // /reset puede devolver el control desde atención humana, pero nunca
-        // borra ni sale de una retención de privacidad. Una solicitud explícita
-        // de privacidad siempre pasa a PRIVACY_HOLD aunque esté en HUMAN.
-        if (!resetRequested || conversation.controlMode === 'PRIVACY_HOLD') {
-          route =
-            initialRoute === 'privacy' || conversation.controlMode === 'PRIVACY_HOLD'
-              ? 'privacy'
-              : 'human'
+  if (!isAdminPhone) {
+    try {
+      const conversation = await db.chatbotConversation.findUnique({ where: conversationWhere })
+      if (conversation && conversation.controlMode === 'HUMAN') {
+        if (!isHumanConversationExpired(conversation, now)) {
+          humanModeActive = true
+        }
+        // Si expiró, se trata como BOT y enqueueBotMessage devuelve la conversación a BOT.
+      } else if (conversation && conversation.controlMode !== 'BOT') {
+        const workerManaged =
+          conversation.controlMode === 'PRIVACY_PENDING' || conversation.controlMode === 'PRIVACY_CONFIRM'
+        if (!workerManaged) {
+          // /reset puede devolver el control desde atención humana, pero nunca
+          // borra ni sale de una retención de privacidad. Una solicitud explícita
+          // de privacidad siempre pasa a PRIVACY_HOLD aunque esté en HUMAN.
+          if (!resetRequested || conversation.controlMode === 'PRIVACY_HOLD') {
+            route =
+              initialRoute === 'privacy' || conversation.controlMode === 'PRIVACY_HOLD'
+                ? 'privacy'
+                : 'human'
+          }
         }
       }
+    } catch (error) {
+      console.error('No se pudo leer conversación del chatbot:', (error as Error).message)
+      return { stop: true, status: 'chatbot_contingency' }
     }
-  } catch (error) {
-    console.error('No se pudo leer conversación del chatbot:', (error as Error).message)
-    return { stop: true, status: 'chatbot_contingency' }
   }
 
   if (humanModeActive && !resetRequested) {
@@ -246,7 +267,8 @@ export async function routeIncomingMessageToChatbot(
   }
 
   // Los números nuevos que escriben al bot se registran como lead (nombre + teléfono, sin cédula).
-  if (!existingCustomer && (route === 'bot' || route === 'audio')) {
+  // El número autorizado es interno de pruebas: nunca se registra como socio/lead.
+  if (!isAdminPhone && !existingCustomer && (route === 'bot' || route === 'audio')) {
     try {
       await createLeadCustomerIfMissing({
         tenantId: input.tenantId,
@@ -258,7 +280,7 @@ export async function routeIncomingMessageToChatbot(
     }
   }
 
-  return enqueueBotMessage(db, input, integration, conversationKey, conversationWhere)
+  return enqueueBotMessage(db, input, integration, conversationKey, conversationWhere, isAdminPhone)
 }
 
 type ChatbotDb = ReturnType<typeof getChatbotDb>
@@ -302,6 +324,72 @@ async function recordMediaNotice(
     console.error('No se pudo enviar el aviso de multimedia del chatbot:', (error as Error).message)
   }
   return { stop: true, status: 'media_noticed' }
+}
+
+async function executeIngressAdminCommand(
+  db: ChatbotDb,
+  input: ChatbotIngressInput,
+  conversationKey: string,
+  command: AdminCommand
+): Promise<ChatbotIngressResult> {
+  try {
+    await db.chatbotInboundEvent.create({
+      data: {
+        tenantId: input.tenantId,
+        instanceName: input.instanceName!,
+        messageId: input.messageId!,
+        conversationKey,
+        remoteJid: input.remoteJid,
+        route: 'admin',
+        text: input.text.slice(0, CHATBOT_POLICY.maxIncomingTextLength) || null,
+        status: 'PROCESSED',
+      },
+    })
+  } catch (error) {
+    if (isUniqueConflict(error)) return { stop: true, status: 'duplicate' }
+    console.error('No se pudo registrar el comando del número autorizado:', (error as Error).message)
+    return { stop: true, status: 'admin_command_failed' }
+  }
+
+  try {
+    const result = await executeAdminCommand({
+      db,
+      tenantId: input.tenantId,
+      command,
+      now: new Date(),
+    })
+    if (result.audit) {
+      const correctionId =
+        typeof result.audit.metadata.correctionId === 'string'
+          ? result.audit.metadata.correctionId
+          : null
+      await recordAudit({
+        tenantId: input.tenantId,
+        actor: { type: 'SYSTEM', id: null, role: 'CHATBOT_ADMIN' },
+        branchId: null,
+        action: result.audit.action,
+        entityType: 'ChatbotCorrection',
+        entityId: correctionId,
+        metadata: result.audit.metadata,
+      })
+    }
+    await deliverFixedReply(db, input, conversationKey, result.reply, 'chatbot-admin')
+    return { stop: true, status: result.status }
+  } catch (error) {
+    console.error('No se pudo ejecutar el comando del número autorizado:', (error as Error).message)
+    try {
+      await deliverFixedReply(
+        db,
+        input,
+        conversationKey,
+        'No pude ejecutar el comando en este momento. Intenta de nuevo.',
+        'chatbot-admin-error'
+      )
+    } catch {
+      // Sin respuesta fija si también falla el envío.
+    }
+    return { stop: true, status: 'admin_command_failed' }
+  }
 }
 
 async function recordHumanWaiting(
@@ -582,7 +670,8 @@ async function enqueueBotMessage(
   input: ChatbotIngressInput,
   integration: { activationVersion: number },
   conversationKey: string,
-  conversationWhere: ConversationWhere
+  conversationWhere: ConversationWhere,
+  isAdminPhone = false
 ): Promise<ChatbotIngressResult> {
   const now = new Date()
   const debounce = input.hasMedia ? CHATBOT_POLICY.mediaDebounceMs : CHATBOT_POLICY.textDebounceMs
@@ -617,12 +706,15 @@ async function enqueueBotMessage(
       const conversation = await tx.chatbotConversation.findUnique({ where: conversationWhere })
       let sessionExpired = false
       let humanExpired = false
+      let adminResetToBot = false
       if (conversation) {
         const workerManaged =
           conversation.controlMode === 'PRIVACY_PENDING' || conversation.controlMode === 'PRIVACY_CONFIRM'
         humanExpired =
           conversation.controlMode === 'HUMAN' && isHumanConversationExpired(conversation, now)
+        adminResetToBot = isAdminPhone && conversation.controlMode !== 'BOT'
         if (
+          !isAdminPhone &&
           conversation.controlMode !== 'BOT' &&
           !workerManaged &&
           !humanExpired &&
@@ -636,7 +728,7 @@ async function enqueueBotMessage(
             conversation.expiresAt &&
             new Date(conversation.expiresAt).getTime() <= now.getTime()
         )
-        const clearSession = resetRequested || sessionExpired || humanExpired
+        const clearSession = resetRequested || sessionExpired || humanExpired || adminResetToBot
         // Solo un entrante comercial válido renueva los 720 h.
         await tx.chatbotConversation.update({
           where: conversationWhere,
@@ -644,7 +736,7 @@ async function enqueueBotMessage(
             lastCommercialInboundAt: now,
             expiresAt,
             ...(clearSession ? { controlMode: 'BOT', history: [] } : {}),
-            ...(sessionExpired || humanExpired
+            ...(sessionExpired || humanExpired || adminResetToBot
               ? { summary: ChatbotPrisma.JsonNull, summaryUpdatedAt: null, sessionVersion: { increment: 1 } }
               : {}),
           },
@@ -665,7 +757,7 @@ async function enqueueBotMessage(
       }
 
       const batch = await tx.chatbotBatch.findUnique({ where: conversationWhere })
-      if (!resetRequested && !sessionExpired && !humanExpired && batch && batch.activationVersion === integration.activationVersion && batch.status === 'PENDING') {
+      if (!resetRequested && !sessionExpired && !humanExpired && !adminResetToBot && batch && batch.activationVersion === integration.activationVersion && batch.status === 'PENDING') {
         const oldParts = Array.isArray(batch.parts) ? (batch.parts as string[]) : []
         await tx.chatbotBatch.update({
           where: conversationWhere,

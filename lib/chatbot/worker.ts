@@ -18,6 +18,7 @@ import {
 import { hasActiveClubStateReadOnly, lookupCustomerReadOnly } from './club-bridge'
 import { buildActivePromotionsOffer, type BotToolContext } from './tools'
 import { notifyHumanHandoff } from './human-notify'
+import { MAX_CORRECTIONS_PER_TENANT } from './admin-commands'
 import { logChatbotIncident, type ChatbotIncidentKind } from './incidents'
 import {
   decodeAudioMarker,
@@ -193,7 +194,7 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
     return drop('cancelled_club_state')
   }
 
-  const [branches, plans, settingsRow, customer] = await Promise.all([
+  const [branches, plans, settingsRow, customer, correctionRows, adminPhoneRow] = await Promise.all([
     prisma.branch.findMany({
       where: { tenantId: batch.tenantId, isActive: true },
       orderBy: [{ isMain: 'desc' }, { createdAt: 'asc' }],
@@ -216,7 +217,23 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
     }),
     db.chatbotSettings.findUnique({ where: { tenantId: batch.tenantId } }),
     lookupCustomerReadOnly(batch.tenantId, phone),
+    db.chatbotCorrection
+      .findMany({
+        where: { tenantId: batch.tenantId },
+        orderBy: { createdAt: 'asc' },
+        select: { text: true },
+        take: MAX_CORRECTIONS_PER_TENANT,
+      })
+      .catch(() => [] as Array<{ text: string }>),
+    db.chatbotAdminPhone
+      .findUnique({
+        where: { tenantId_phone: { tenantId: batch.tenantId, phone } },
+        select: { id: true },
+      })
+      .catch(() => null),
   ])
+  const corrections = correctionRows.map((row) => row.text)
+  const isAdminPhone = Boolean(adminPhoneRow)
 
   const catalog = buildOfficialCatalog(plans, branches, tenant.currency || 'USD')
   let settings = DEFAULT_CHATBOT_SETTINGS
@@ -289,7 +306,7 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
   let manualIncidentReason: string | null = null
   let acceptedResetToBot = false
 
-  if (customer && clientWithCedula) {
+  if (!isAdminPhone && customer && clientWithCedula) {
     const notice = await db.chatbotPrivacyNotice.findUnique({
       where: { tenantId_customerId: { tenantId: batch.tenantId, customerId: customer.id } },
       select: { status: true, noticeVersion: true, respondedAt: true },
@@ -409,7 +426,7 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
         serverAuthored: true,
       }
     }
-  } else if (conversation.controlMode === 'PRIVACY_CONFIRM') {
+  } else if (!isAdminPhone && conversation.controlMode === 'PRIVACY_CONFIRM') {
     acceptedResetToBot = true
   }
 
@@ -446,6 +463,7 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
     toolContext,
     history: cleanHistory,
     summary: resetRequested ? null : storedSummary,
+    corrections,
     message,
   }
 

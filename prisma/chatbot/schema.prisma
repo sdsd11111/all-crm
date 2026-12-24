@@ -122,6 +122,30 @@ model ChatbotPrivacyNotice {
   @@index([tenantId])
 }
 
+// Numeros internos autorizados (numero de pruebas) que pueden guardar correcciones para el bot.
+model ChatbotAdminPhone {
+  id        String   @id @default(uuid())
+  tenantId  String   @db.VarChar(191)
+  phone     String   @db.VarChar(20)
+  createdAt DateTime @default(now())
+  createdBy String?  @db.VarChar(191)
+
+  @@unique([tenantId, phone])
+  @@index([tenantId])
+}
+
+// Correcciones aprobadas por un numero autorizado; se aplican en el prompt del bot.
+model ChatbotCorrection {
+  id        String   @id @default(uuid())
+  tenantId  String   @db.VarChar(191)
+  text      String   @db.Text
+  createdBy String?  @db.VarChar(191)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([tenantId, createdAt])
+}
+
 // Registro de incidencias del bot para diagnostico: derivaciones, guardrails y fallos de IA.
 // Incluye el mensaje del cliente y la respuesta original de la IA; se limpia con la baja de privacidad
 // y se purga junto con la retencion de memoria (720 h).

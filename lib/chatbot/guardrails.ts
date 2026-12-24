@@ -215,7 +215,11 @@ export function validateBotReplyDetailed(result: BotAiResult, context: BotAiCont
     }
   }
 
-  const officialText = JSON.stringify({ catalog: context.catalog, settings: context.settings })
+  const officialText = JSON.stringify({
+    catalog: context.catalog,
+    settings: context.settings,
+    corrections: context.corrections ?? [],
+  })
   const disallowedUrls = urlsIn(reply).filter((url) => !officialText.includes(url))
   if (disallowedUrls.length > 0) {
     return {

@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from 'react'
 import axios from 'axios'
-import { Bell, CalendarDays, Megaphone, Plus, RefreshCw, Save, Trash2 } from 'lucide-react'
+import { Bell, CalendarDays, Megaphone, Plus, RefreshCw, Save, ShieldCheck, Trash2 } from 'lucide-react'
 
 const WEEK_DAYS = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'] as const
 
@@ -43,7 +43,13 @@ type BranchInfo = {
   isMain: boolean
 }
 
-type Tab = 'schedule' | 'promotions' | 'notifications'
+type AdminCorrection = {
+  id: string
+  text: string
+  createdAt: string
+}
+
+type Tab = 'schedule' | 'promotions' | 'notifications' | 'admin'
 
 const inputClass =
   'w-full bg-zinc-900 border border-white/10 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-[var(--color-primary,#00F5D4)]'
@@ -97,10 +103,17 @@ export default function ClubConfiguracionBotPage() {
   const [branchId, setBranchId] = useState('')
   const [tab, setTab] = useState<Tab>('schedule')
   const [notifyText, setNotifyText] = useState('')
+  const [adminPhonesText, setAdminPhonesText] = useState('')
+  const [savedAdminPhones, setSavedAdminPhones] = useState<string[]>([])
+  const [corrections, setCorrections] = useState<AdminCorrection[]>([])
+  const [savingAdmin, setSavingAdmin] = useState(false)
+  const [deletingCorrectionId, setDeletingCorrectionId] = useState<string | null>(null)
   const [snapshot, setSnapshot] = useState('')
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
 
   const parsedNotifyPhones = parseNotifyPhones(notifyText)
+  const parsedAdminPhones = parseNotifyPhones(adminPhonesText)
+  const adminDirty = JSON.stringify(parsedAdminPhones) !== JSON.stringify(savedAdminPhones)
   const dirty =
     !loading &&
     snapshot !== JSON.stringify({ branches: settingsBranches, humanNotifyPhones: parsedNotifyPhones })
@@ -141,6 +154,19 @@ export default function ClubConfiguracionBotPage() {
       )
       setNotifyText(phones.join('\n'))
       setSnapshot(JSON.stringify({ branches: nextSettings, humanNotifyPhones: phones }))
+      try {
+        const adminRes = await axios.get('/api/club/chatbot-admin')
+        if (adminRes.data?.success) {
+          const adminPhones: string[] = adminRes.data.adminPhones || []
+          setAdminPhonesText(adminPhones.join('\n'))
+          setSavedAdminPhones(adminPhones)
+          setCorrections(adminRes.data.corrections || [])
+        }
+      } catch {
+        setAdminPhonesText('')
+        setSavedAdminPhones([])
+        setCorrections([])
+      }
     } catch (error: any) {
       setMessage({
         type: 'error',
@@ -266,6 +292,49 @@ export default function ClubConfiguracionBotPage() {
     }
   }
 
+  async function saveAdminPhones() {
+    if (savingAdmin || !adminDirty) return
+    setSavingAdmin(true)
+    setMessage(null)
+    try {
+      const res = await axios.put('/api/club/chatbot-admin', { adminPhones: parsedAdminPhones })
+      if (!res.data?.success) throw new Error(res.data?.error || 'No se pudo guardar')
+      const saved: string[] = res.data.adminPhones || parsedAdminPhones
+      setSavedAdminPhones(saved)
+      setAdminPhonesText(saved.join('\n'))
+      setMessage({
+        type: 'success',
+        text: 'Número autorizado guardado. Desde ese WhatsApp el bot responde a /corregir, /correcciones, /borrar y /reset.',
+      })
+    } catch (error: any) {
+      setMessage({
+        type: 'error',
+        text: error?.response?.data?.error || error?.message || 'No se pudo guardar el número autorizado',
+      })
+    } finally {
+      setSavingAdmin(false)
+    }
+  }
+
+  async function deleteCorrection(id: string) {
+    if (deletingCorrectionId) return
+    setDeletingCorrectionId(id)
+    setMessage(null)
+    try {
+      const res = await axios.delete('/api/club/chatbot-admin', { params: { id } })
+      if (!res.data?.success) throw new Error(res.data?.error || 'No se pudo eliminar')
+      setCorrections((prev) => prev.filter((item) => item.id !== id))
+      setMessage({ type: 'success', text: 'Corrección eliminada.' })
+    } catch (error: any) {
+      setMessage({
+        type: 'error',
+        text: error?.response?.data?.error || error?.message || 'No se pudo eliminar la corrección',
+      })
+    } finally {
+      setDeletingCorrectionId(null)
+    }
+  }
+
   const tabButton = (id: Tab, label: string, Icon: React.ComponentType<{ className?: string }>) => (
     <button
       type="button"
@@ -327,6 +396,7 @@ export default function ClubConfiguracionBotPage() {
         {tabButton('schedule', 'Horarios y excepciones', CalendarDays)}
         {tabButton('promotions', 'Promociones', Megaphone)}
         {tabButton('notifications', 'Avisos a humanos', Bell)}
+        {tabButton('admin', 'Número autorizado', ShieldCheck)}
       </div>
 
       {loading ? (
@@ -650,6 +720,87 @@ export default function ClubConfiguracionBotPage() {
               </p>
               <p className="text-xs text-zinc-500">Números detectados: {parsedNotifyPhones.length}</p>
             </section>
+          )}
+
+          {tab === 'admin' && (
+            <div className="space-y-5">
+              <section className="rounded-2xl border border-white/10 bg-[var(--bg-card,#05101C)] p-5 space-y-3">
+                <div>
+                  <h2 className="text-lg font-black text-white">Número autorizado (número de pruebas)</h2>
+                  <p className="text-xs text-zinc-400 mt-1">
+                    Números internos que pueden corregir al bot desde WhatsApp. Desde ese número el bot reconoce
+                    comandos como /corregir, /correcciones, /borrar y /reset; las correcciones guardadas se aplican en
+                    las respuestas.
+                  </p>
+                </div>
+                <label htmlFor="admin-phones" className="block text-xs font-bold uppercase tracking-widest text-zinc-400">
+                  Números autorizados (uno por línea o separados por coma)
+                </label>
+                <textarea
+                  id="admin-phones"
+                  value={adminPhonesText}
+                  onChange={(event) => {
+                    setAdminPhonesText(event.target.value)
+                    setMessage(null)
+                  }}
+                  rows={4}
+                  maxLength={400}
+                  placeholder={'Ej.\n593963410409'}
+                  className={inputClass + ' font-mono'}
+                />
+                <p className="text-xs text-zinc-500">
+                  Usa el número completo con código de país, solo dígitos. Ese número no se registra como socio ni pasa a
+                  atención humana: siempre conversa con el bot.
+                </p>
+                <p className="text-xs text-zinc-500">Números detectados: {parsedAdminPhones.length}</p>
+                <button
+                  type="button"
+                  disabled={savingAdmin || loading || !adminDirty}
+                  onClick={() => void saveAdminPhones()}
+                  className="px-4 py-2.5 rounded-xl bg-[var(--color-primary,#00F5D4)] text-black text-xs font-black flex items-center gap-2 disabled:opacity-50"
+                >
+                  <Save className="w-4 h-4" /> {savingAdmin ? 'Guardando…' : 'Guardar número autorizado'}
+                </button>
+              </section>
+
+              <section className="rounded-2xl border border-white/10 bg-[var(--bg-card,#05101C)] p-5 space-y-3">
+                <div>
+                  <h2 className="text-lg font-black text-white">Correcciones guardadas</h2>
+                  <p className="text-xs text-zinc-400 mt-1">
+                    El bot las aplica como reglas del negocio; no cambian precios oficiales ni horarios oficiales. Desde
+                    el número autorizado puedes agregarlas con /corregir &lt;instrucción&gt;.
+                  </p>
+                </div>
+                {corrections.length === 0 ? (
+                  <p className="text-sm text-zinc-400">No hay correcciones guardadas.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {corrections.map((item) => (
+                      <div
+                        key={item.id}
+                        className="rounded-xl border border-white/10 bg-black/25 p-3 flex items-start justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-sm text-white whitespace-pre-wrap break-words">{item.text}</p>
+                          <p className="text-[11px] text-zinc-500 font-mono mt-1">
+                            #{item.id.slice(0, 8)} · {new Date(item.createdAt).toLocaleString('es-EC')}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={deletingCorrectionId === item.id}
+                          onClick={() => void deleteCorrection(item.id)}
+                          className="shrink-0 px-3 py-2 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-300 text-xs font-bold flex items-center gap-1.5 disabled:opacity-50"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />{' '}
+                          {deletingCorrectionId === item.id ? 'Eliminando…' : 'Eliminar'}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            </div>
           )}
 
           <div className="flex items-center gap-3 text-xs text-zinc-500">

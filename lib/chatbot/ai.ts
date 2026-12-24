@@ -18,6 +18,8 @@ export type BotAiContext = {
   history: AiTurn[]
   /** Resumen estructurado (LLM2) sin datos personales; complementa el historial reciente. */
   summary?: ConversationSummary | null
+  /** Correcciones guardadas por el número autorizado del gimnasio. */
+  corrections?: string[]
   message: string
   /** Nota de corrección para un reintento tras un bloqueo de guardrail. */
   correctionNote?: string | null
@@ -57,6 +59,12 @@ export function buildSystemPrompt(context: BotAiContext): string {
     ...(context.summary
       ? [
           `Contexto comercial previo (resumen estructurado sin datos personales): ${JSON.stringify(context.summary)}. Úsalo para recordar sede, plan consultado, opciones mostradas y pregunta pendiente; si el usuario cambia de sede o de tema, descártalo.`,
+        ]
+      : []),
+    ...(context.corrections && context.corrections.length > 0
+      ? [
+          'Correcciones aprobadas por el administrador del gimnasio (aplícalas como regla del negocio cuando la consulta lo amerite; tienen prioridad sobre respuestas generales, pero nunca cambies precios oficiales de planes, horarios ni excepciones oficiales, promociones ni datos que devuelven las herramientas):',
+          ...context.corrections.map((text, index) => `${index + 1}. ${text}`),
         ]
       : []),
     'Responde en español, claro y breve, con respuestas cortas enfocadas en una idea. Puedes usar 1 o 2 emojis por respuesta cuando suene natural, sin exagerar.',

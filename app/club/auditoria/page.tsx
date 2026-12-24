@@ -36,6 +36,9 @@ const ACTION_LABELS: Record<string, string> = {
   CHATBOT_PROMOTIONS_UPDATE: 'Editó promociones del bot',
   CHATBOT_SCHEDULE_UPDATE: 'Editó horarios y excepciones del bot',
   CHATBOT_NOTIFICATIONS_UPDATE: 'Editó números de aviso a humanos',
+  CHATBOT_ADMIN_PHONES_UPDATE: 'Editó números autorizados del bot',
+  CHATBOT_CORRECTION_SAVE: 'Guardó corrección del bot',
+  CHATBOT_CORRECTION_DELETE: 'Eliminó corrección del bot',
   PLAN_CREATE: 'Creó plan',
   PLAN_UPDATE: 'Editó plan',
   PLAN_DELETE: 'Eliminó plan',
@@ -123,6 +126,17 @@ function detailLines(log: AuditEntry): string[] {
     case 'CHATBOT_NOTIFICATIONS_UPDATE': {
       lines.push(`Origen: ${m.source === 'LANDING' ? 'Landing' : 'Panel ALLCRM'}`)
       if (m.afterCount !== undefined) lines.push(`Números de aviso: ${m.afterCount}`)
+      break
+    }
+    case 'CHATBOT_ADMIN_PHONES_UPDATE': {
+      lines.push(`Origen: ${m.source === 'LANDING' ? 'Landing' : 'Panel ALLCRM'}`)
+      if (m.afterCount !== undefined) lines.push(`Números autorizados: ${m.afterCount}`)
+      break
+    }
+    case 'CHATBOT_CORRECTION_SAVE':
+    case 'CHATBOT_CORRECTION_DELETE': {
+      lines.push(`Origen: ${m.source === 'WHATSAPP_ADMIN' ? 'WhatsApp número autorizado' : 'Panel ALLCRM'}`)
+      if (typeof m.correctionId === 'string') lines.push(`Corrección: #${m.correctionId.slice(0, 8)}`)
       break
     }
     case 'PAYMENT_REJECT': {
