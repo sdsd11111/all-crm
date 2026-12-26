@@ -425,7 +425,9 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
           }
         }
         manualResult = {
-          reply: link.message,
+          reply: resetRequested
+            ? 'Para reiniciar la conversación primero abre el enlace del aviso de privacidad y elige "Acepto el aviso" o "No acepto".'
+            : link.message,
           handoff: true,
           controlMode: 'PRIVACY_PENDING',
           serverAuthored: true,
