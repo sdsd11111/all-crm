@@ -54,6 +54,25 @@ export function buildPrivacyNoticeMessage(url: string): string {
   return `Para continuar chateando necesitamos tu autorización para tratar tus datos personales. Revisa y acepta o rechaza nuestro aviso de privacidad aquí: ${url}`
 }
 
+export const PRIVACY_PENDING_LINK_WINDOW_MS = 24 * 60 * 60 * 1000
+export const PRIVACY_PENDING_REMINDER =
+  'Ya te enviamos el enlace del aviso de privacidad en los mensajes anteriores. Ábrelo y elige "Acepto el aviso" o "No acepto" para continuar. Si no quieres aceptar, en el enlace puedes elegir "No acepto".'
+
+/**
+ * Si el enlace pendiente se envió hace menos de 24 h se reutiliza (no se rota el token)
+ * y solo se recuerda al cliente que abra el enlace ya enviado.
+ */
+export function shouldReusePendingPrivacyLink(
+  existing: { status?: string | null; sentAt?: Date | string | null } | null | undefined,
+  now: Date
+): boolean {
+  if (!existing || existing.status !== 'PENDING' || !existing.sentAt) return false
+  const sentAt = existing.sentAt instanceof Date ? existing.sentAt.getTime() : new Date(existing.sentAt).getTime()
+  if (!Number.isFinite(sentAt)) return false
+  const elapsed = now.getTime() - sentAt
+  return elapsed >= 0 && elapsed < PRIVACY_PENDING_LINK_WINDOW_MS
+}
+
 function normalizeConfirmationText(raw: string): string {
   return String(raw ?? '')
     .normalize('NFD')
@@ -133,12 +152,15 @@ export async function issuePrivacyNoticeLink(input: {
   })
   if (existing?.status === 'ACCEPTED') return { ok: false, reason: 'accepted' }
   if (existing?.status === 'DECLINED') return { ok: false, reason: 'declined' }
+  const now = new Date()
+  if (shouldReusePendingPrivacyLink(existing, now)) {
+    return { ok: true, message: PRIVACY_PENDING_REMINDER, noticeId: existing!.id }
+  }
 
   const token = randomBytes(32).toString('base64url')
   const url = buildPrivacyNoticeUrl(baseUrl, token)
   const message = buildPrivacyNoticeMessage(url)
   const tokenHash = hashPrivacyToken(token)
-  const now = new Date()
 
   if (existing) {
     await db.chatbotPrivacyNotice.update({
@@ -349,9 +371,12 @@ export async function applyPrivacyDecision(input: ApplyPrivacyDecisionInput): Pr
   const now = input.now ?? new Date()
   const tokenHash = hashPrivacyToken(input.token)
   const notice = await db.chatbotPrivacyNotice.findUnique({ where: { tokenHash } })
-  if (!notice || notice.tenantId !== input.tenantId) {
+  if (!notice) {
     throw new ChatbotHttpError(404, 'Enlace de privacidad inválido o no disponible')
   }
+  // El token pertenece a la empresa que emitió el aviso; la credencial del servidor
+  // (p. ej. la landing) puede ser de otra integración y aun así validar el enlace.
+  const tenantId = notice.tenantId
   if (notice.status !== 'PENDING') {
     const status = (notice.status as PrivacyConsentStatus) || 'PENDING'
     return {
@@ -375,11 +400,11 @@ export async function applyPrivacyDecision(input: ApplyPrivacyDecisionInput): Pr
   })
 
   const customer = await prisma.customer.findFirst({
-    where: { id: notice.customerId, tenantId: input.tenantId },
+    where: { id: notice.customerId, tenantId },
     select: { id: true, phone: true },
   })
   const integration = await prisma.chatbotIntegration.findFirst({
-    where: { tenantId: input.tenantId, enabled: true },
+    where: { tenantId, enabled: true },
     select: { evolutionInstanceName: true, activationVersion: true },
   })
 
@@ -387,9 +412,9 @@ export async function applyPrivacyDecision(input: ApplyPrivacyDecisionInput): Pr
     try {
       const phone = String(customer.phone || '').replace(/[^0-9]/g, '')
       const instanceName = integration.evolutionInstanceName
-      const conversationKey = buildConversationKey(input.tenantId, instanceName, phone)
+      const conversationKey = buildConversationKey(tenantId, instanceName, phone)
       const remoteJid = `${phone}@s.whatsapp.net`
-      const conversationScope = { tenantId: input.tenantId, instanceName, conversationKey }
+      const conversationScope = { tenantId, instanceName, conversationKey }
       const conversationWhere = {
         tenantId_instanceName_conversationKey: conversationScope,
       }
@@ -445,13 +470,13 @@ export async function applyPrivacyDecision(input: ApplyPrivacyDecisionInput): Pr
           })
         }
         await deliverOutboxTextOnce({
-          tenantId: input.tenantId,
+          tenantId,
           instanceName,
           conversationKey,
           remoteJid,
           phone,
           text: PRIVACY_ACCEPTED_REPLY,
-          idempotencySeed: `chatbot-privacy-accepted:${input.tenantId}:${notice.id}`,
+          idempotencySeed: `chatbot-privacy-accepted:${tenantId}:${notice.id}`,
           send: input.send,
           env: input.env,
         })
@@ -476,13 +501,13 @@ export async function applyPrivacyDecision(input: ApplyPrivacyDecisionInput): Pr
         })
         await db.chatbotBatch.deleteMany({ where: conversationScope })
         await deliverOutboxTextOnce({
-          tenantId: input.tenantId,
+          tenantId,
           instanceName,
           conversationKey,
           remoteJid,
           phone,
           text: PRIVACY_DECLINED_REPLY,
-          idempotencySeed: `chatbot-privacy-declined:${input.tenantId}:${notice.id}`,
+          idempotencySeed: `chatbot-privacy-declined:${tenantId}:${notice.id}`,
           send: input.send,
           env: input.env,
         })

@@ -16,7 +16,8 @@ const DECISIONS = new Set<PrivacyDecision>(['ACCEPTED', 'DECLINED'])
 
 export async function GET(req: Request) {
   try {
-    const { tenant } = await authenticateChatbotRequest(req)
+    // Solo valida que la credencial del servidor (landing) sea de una integración activa.
+    await authenticateChatbotRequest(req)
     const token = new URL(req.url).searchParams.get('t')?.trim() || ''
     if (!TOKEN_PATTERN.test(token)) {
       throw new ChatbotHttpError(400, 'Enlace de privacidad inválido')
@@ -27,12 +28,22 @@ export async function GET(req: Request) {
       where: { tokenHash: hashPrivacyToken(token) },
       select: { tenantId: true, customerId: true, sentAt: true },
     })
-    if (!record || record.tenantId !== tenant.id) {
+    if (!record) {
+      throw new ChatbotHttpError(404, 'Enlace de privacidad inválido o no disponible')
+    }
+
+    // El aviso pertenece a la empresa que lo emitió (p. ej. Titanus/gym_bot) aunque la
+    // credencial compartida de la landing sea de otra integración (p. ej. FitZone Demo).
+    const recordTenant = await prisma.tenant.findFirst({
+      where: { id: record.tenantId, isActive: true },
+      select: { id: true, name: true },
+    })
+    if (!recordTenant) {
       throw new ChatbotHttpError(404, 'Enlace de privacidad inválido o no disponible')
     }
 
     const customer = await prisma.customer.findFirst({
-      where: { id: record.customerId, tenantId: tenant.id },
+      where: { id: record.customerId, tenantId: recordTenant.id },
       select: { id: true, name: true, phone: true },
     })
     if (!customer) {
@@ -41,7 +52,7 @@ export async function GET(req: Request) {
 
     return chatbotJson({
       success: true,
-      tenant: { id: tenant.id, name: tenant.name },
+      tenant: { id: recordTenant.id, name: recordTenant.name },
       customer: { id: customer.id, name: customer.name, phone: customer.phone },
       noticeSentAt: record.sentAt,
     })
