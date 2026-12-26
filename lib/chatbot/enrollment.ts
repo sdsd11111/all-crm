@@ -1,0 +1,654 @@
+import type { OfficialBranchCatalog, OfficialCatalog, OfficialPlan } from './catalog'
+import { isValidEcuadorianCedula, normalizeCedula } from '../cedula'
+import type { getChatbotDb } from './db'
+
+type ChatbotDb = ReturnType<typeof getChatbotDb>
+
+export type EnrollmentStep = 'SEDE' | 'PLAN' | 'NOMBRES' | 'APELLIDOS' | 'CEDULA' | 'PAGO'
+export type EnrollmentPaymentMethod = 'CASH' | 'TRANSFER'
+
+export type EnrollmentDraftState = {
+  step: string
+  branchId: string | null
+  branchName: string | null
+  planId: string | null
+  planName: string | null
+  planPrice: string | null
+  planDurationDays: number | null
+  nombres: string | null
+  apellidos: string | null
+  cedula: string | null
+  paymentMethod: string | null
+}
+
+export type EnrollmentStartInfo = {
+  step: EnrollmentStep
+  branchId: string | null
+  branchName: string | null
+  planId: string | null
+  planName: string | null
+  planPrice: string | null
+  planDurationDays: number | null
+  nombres: string | null
+  apellidos: string | null
+}
+
+export type EnrollmentStartResult =
+  | { kind: 'start'; reply: string; start: EnrollmentStartInfo }
+  | { kind: 'blocked'; reply: string; handoffReason: string; handoffSummary: string }
+  | { kind: 'no_plans'; reply: string }
+
+export type ProcessEnrollmentResult =
+  | { kind: 'continue'; reply: string; historyLabel: string }
+  | {
+      kind: 'help'
+      step: EnrollmentStep
+      prompt: string
+      historyLabel: string
+    }
+  | {
+      kind: 'handoff'
+      reply: string
+      historyLabel: string
+      handoffReason: string
+      handoffSummary: string
+      incidentReason: 'preinscripcion_registrada' | 'preinscripcion_plan_caja'
+    }
+
+export const ENROLLMENT_HISTORY_LABEL = '[pre-inscripción]'
+
+const ORDINALS: Record<string, number> = {
+  primero: 1,
+  primera: 1,
+  segundo: 2,
+  segunda: 2,
+  tercero: 3,
+  tercera: 3,
+  cuarto: 4,
+  cuarta: 4,
+  quinto: 5,
+  quinta: 5,
+  sexto: 6,
+  septimo: 7,
+  octavo: 8,
+  noveno: 9,
+  decimo: 10,
+}
+
+export function normalizeEnrollmentText(value: string): string {
+  return String(value ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/** Los planes UNL y UTPL solo se inscriben en caja con verificación de estudiante. */
+export function isInPersonOnlyPlan(planName: string): boolean {
+  return /\b(unl|utpl)\b/.test(normalizeEnrollmentText(planName))
+}
+
+export function enrollmentPaymentLabel(method: string | null | undefined): string {
+  return method === 'TRANSFER' ? 'Transferencia (con captura o comprobante)' : 'Efectivo en caja'
+}
+
+export function buildEnrollmentSedePrompt(catalog: OfficialCatalog): string {
+  const list = catalog.branches.map((branch, index) => `${index + 1}. ${branch.name}`).join('\n')
+  return `¡Genial! Te ayudo con tu pre-inscripción. ¿En qué sede quieres inscribirte?\n${list}\nResponde con el nombre de la sede.`.trim()
+}
+
+export function buildEnrollmentPlanPrompt(branch: OfficialBranchCatalog): string {
+  if (branch.plans.length === 0) {
+    return `No hay planes activos cargados para ${branch.name}. Consulta en recepción.`
+  }
+  const lines = branch.plans
+    .map((plan, index) => `${index + 1}. ${plan.name} — USD ${plan.price} (${plan.durationDays} días)`)
+    .join('\n')
+  return `Estos son los planes disponibles en ${branch.name}:\n${lines}\nEscribe el número o el nombre del plan que quieres.`
+}
+
+export function buildEnrollmentNamesPrompt(): string {
+  return 'Escribe tus nombres completos (2 nombres). Por ejemplo: Juan Carlos.'
+}
+
+export function buildEnrollmentSurnamesPrompt(): string {
+  return 'Ahora escribe tus apellidos completos (2 apellidos). Por ejemplo: Pérez Gómez.'
+}
+
+export function buildEnrollmentCedulaPrompt(): string {
+  return 'Escribe tu cédula ecuatoriana (10 dígitos, solo números).'
+}
+
+export function buildEnrollmentPaymentPrompt(): string {
+  return [
+    '¿Cómo prefieres pagar?',
+    '1. Efectivo en caja',
+    '2. Transferencia (con captura o comprobante)',
+    'Responde 1 o 2.',
+  ].join('\n')
+}
+
+function firstPendingEnrollmentStep(draft: {
+  branchId: string | null
+  branchName: string | null
+  planId: string | null
+  planName: string | null
+  planPrice: string | null
+  planDurationDays: number | null
+  nombres: string | null
+  apellidos: string | null
+}): EnrollmentStep {
+  if (!draft.branchId || !draft.branchName) return 'SEDE'
+  if (!draft.planId || !draft.planName || !draft.planPrice || !draft.planDurationDays) return 'PLAN'
+  if (!draft.nombres) return 'NOMBRES'
+  if (!draft.apellidos) return 'APELLIDOS'
+  return 'CEDULA'
+}
+
+function promptForEnrollmentStep(
+  step: EnrollmentStep,
+  catalog: OfficialCatalog,
+  branch: OfficialBranchCatalog | null
+): string {
+  if (step === 'SEDE') return buildEnrollmentSedePrompt(catalog)
+  if (step === 'PLAN') return branch ? buildEnrollmentPlanPrompt(branch) : buildEnrollmentSedePrompt(catalog)
+  if (step === 'NOMBRES') return buildEnrollmentNamesPrompt()
+  if (step === 'APELLIDOS') return buildEnrollmentSurnamesPrompt()
+  if (step === 'CEDULA') return buildEnrollmentCedulaPrompt()
+  return buildEnrollmentPaymentPrompt()
+}
+
+/**
+ * Arranca la pre-inscripción con los datos que el cliente ya haya dicho en el historial
+ * (la IA los pasa como argumentos). Nunca recibe cédula: esa solo se captura en servidor.
+ */
+export function buildEnrollmentStart(input: {
+  catalog: OfficialCatalog
+  sede?: string | null
+  plan?: string | null
+  nombres?: string | null
+  apellidos?: string | null
+}): EnrollmentStartResult {
+  const { catalog } = input
+  const branch = input.sede ? resolveEnrollmentBranch(catalog, input.sede) : null
+  const nombres = input.nombres ? normalizeEnrollmentPersonName(input.nombres) : null
+  const apellidos = input.apellidos ? normalizeEnrollmentPersonName(input.apellidos) : null
+  const plan = branch && input.plan ? matchEnrollmentPlan(branch, input.plan) : null
+
+  if (branch && plan && isInPersonOnlyPlan(plan.name)) {
+    return {
+      kind: 'blocked',
+      reply: buildInPersonOnlyPlanReply(plan, branch.name),
+      handoffReason: `inscripción solo en caja: ${plan.name}`,
+      handoffSummary: buildInPersonOnlyPlanSummary(plan, branch.name),
+    }
+  }
+  if (branch && branch.plans.length === 0) {
+    return {
+      kind: 'no_plans',
+      reply: `No hay planes activos cargados para ${branch.name}. Consulta en recepción.`,
+    }
+  }
+
+  const start: EnrollmentStartInfo = {
+    step: 'SEDE',
+    branchId: branch?.id ?? null,
+    branchName: branch?.name ?? null,
+    planId: plan?.id ?? null,
+    planName: plan?.name ?? null,
+    planPrice: plan?.price ?? null,
+    planDurationDays: plan?.durationDays ?? null,
+    nombres,
+    apellidos,
+  }
+  start.step = firstPendingEnrollmentStep(start)
+  const invalidSede = Boolean(input.sede) && !branch
+  const baseReply = promptForEnrollmentStep(start.step, catalog, branch)
+  const reply =
+    start.step === 'SEDE' && invalidSede ? `No encontré esa sede.\n${baseReply}` : baseReply
+  return { kind: 'start', reply, start }
+}
+
+/** Resumen del borrador para la IA (sin dígitos de cédula) y evitar re-preguntar datos ya capturados. */
+export function describeEnrollmentDraft(draft: EnrollmentDraftState): string {
+  return [
+    `sede: ${draft.branchName ?? 'pendiente'}`,
+    `plan: ${draft.planName ?? 'pendiente'}`,
+    `nombres: ${draft.nombres ?? 'pendiente'}`,
+    `apellidos: ${draft.apellidos ?? 'pendiente'}`,
+    `cédula: ${draft.cedula ? 'recibida' : 'pendiente'}`,
+    ...(draft.paymentMethod ? [`pago: ${enrollmentPaymentLabel(draft.paymentMethod)}`] : []),
+  ].join('; ')
+}
+
+export function resolveEnrollmentBranch(catalog: OfficialCatalog, raw: string): OfficialBranchCatalog | null {
+  const normalized = normalizeEnrollmentText(raw)
+  if (!normalized) return null
+  if (/^\d{1,2}$/.test(normalized)) {
+    const index = Number(normalized)
+    return catalog.branches[index - 1] ?? null
+  }
+  const padded = ` ${normalized} `
+  const matches = catalog.branches.filter((branch) => {
+    const name = normalizeEnrollmentText(branch.name)
+    const code = normalizeEnrollmentText(branch.code)
+    return (
+      normalized === name ||
+      normalized === code ||
+      (!!name && padded.includes(` ${name} `)) ||
+      (!!code && padded.includes(` ${code} `))
+    )
+  })
+  if (matches.length === 1) return matches[0]
+  if (matches.length > 1) return null
+  if (normalized.includes('jaguares')) {
+    const utpl = catalog.branches.find(
+      (branch) =>
+        normalizeEnrollmentText(branch.name) === 'utpl' || normalizeEnrollmentText(branch.code) === 'utpl'
+    )
+    if (utpl) return utpl
+  }
+  return null
+}
+
+export function matchEnrollmentPlan(branch: OfficialBranchCatalog, raw: string): OfficialPlan | null {
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  const numberMatch = trimmed.match(/^(?:opcion\s*|el\s*|la\s*)?(\d{1,2})(?:\s*[.)-]?)?$/i)
+  if (numberMatch) {
+    return branch.plans[Number(numberMatch[1]) - 1] ?? null
+  }
+  const normalized = normalizeEnrollmentText(trimmed)
+  if (!normalized) return null
+  for (const [word, position] of Object.entries(ORDINALS)) {
+    if (normalized === word || normalized === `el ${word}` || normalized === `la ${word}` || normalized === `el plan ${word}`) {
+      return branch.plans[position - 1] ?? null
+    }
+  }
+  const nameMatches = branch.plans.filter((plan) => {
+    const planName = normalizeEnrollmentText(plan.name)
+    return planName === normalized || planName.includes(normalized) || normalized.includes(planName)
+  })
+  if (nameMatches.length === 1) return nameMatches[0]
+  if (nameMatches.length > 1) return null
+  const amountMatch = normalized.match(/^(?:de\s+|el de\s+)?(\d+(?:[.,]\d{1,2})?)\s*(?:dolares|usd)?$/)
+  if (amountMatch) {
+    const amount = Number(amountMatch[1].replace(',', '.')).toFixed(2)
+    const priceMatches = branch.plans.filter((plan) => plan.price === amount)
+    if (priceMatches.length === 1) return priceMatches[0]
+  }
+  return null
+}
+
+/** Nombres o apellidos: entre 2 y 4 palabras, solo letras y espacios. */
+export function normalizeEnrollmentPersonName(raw: string): string | null {
+  const collapsed = String(raw ?? '').replace(/\s+/g, ' ').trim()
+  if (!collapsed || collapsed.length > 120) return null
+  if (!/^[A-Za-zÁÉÍÓÚÜÑáéíóúüñ' .-]+$/.test(collapsed)) return null
+  const words = collapsed.split(' ').filter(Boolean)
+  if (words.length < 2 || words.length > 4) return null
+  return collapsed
+}
+
+export function parseEnrollmentPayment(raw: string): EnrollmentPaymentMethod | null {
+  const normalized = normalizeEnrollmentText(raw)
+  if (!normalized) return null
+  if (normalized === '1' || normalized.includes('efectivo') || normalized.includes('caja')) return 'CASH'
+  if (
+    normalized === '2' ||
+    normalized.includes('transfer') ||
+    normalized.includes('deposito') ||
+    normalized.includes('comprobante') ||
+    normalized.includes('captura') ||
+    normalized.includes('online')
+  ) {
+    return 'TRANSFER'
+  }
+  return null
+}
+
+function looksLikeHelpOrQuestion(raw: string): boolean {
+  const trimmed = String(raw ?? '').trim()
+  if (/[?¿]/.test(trimmed)) return true
+  const normalized = normalizeEnrollmentText(trimmed)
+  if (!normalized) return false
+  const padded = ` ${normalized} `
+  const phrases = [
+    'no entiendo',
+    'no entendi',
+    'no comprendo',
+    'no se',
+    'que es',
+    'que significa',
+    'como',
+    'cuando',
+    'donde',
+    'cuanto',
+    'cuanta',
+    'cuantos',
+    'cual',
+    'por que',
+    'ayuda',
+    'explicame',
+    'me explicas',
+    'puedes explicar',
+    'como funciona',
+    'que pasa si',
+    'tengo una duda',
+    'duda',
+    'espera',
+    'un momento',
+    'ahora no',
+  ]
+  return phrases.some((phrase) => padded.includes(` ${phrase} `))
+}
+
+function looksLikeNameAttempt(raw: string): boolean {
+  const trimmed = String(raw ?? '').trim()
+  if (!trimmed || !/^[A-Za-zÁÉÍÓÚÜÑáéíóúüñ' .-]+$/.test(trimmed)) return false
+  const words = trimmed.split(/\s+/).filter(Boolean)
+  return words.length >= 1 && words.length <= 6
+}
+
+export function isEnrollmentCancel(raw: string): boolean {
+  const normalized = normalizeEnrollmentText(raw)
+  return [
+    'cancelar',
+    'cancela',
+    'cancelar inscripcion',
+    'cancelar la inscripcion',
+    'cancela la inscripcion',
+    'salir',
+    'ya no quiero',
+    'ya no quiero inscribirme',
+    'mejor no',
+    'detener',
+    'olvidalo',
+  ].includes(normalized)
+}
+
+function buildInPersonOnlyPlanReply(plan: OfficialPlan, branchName: string): string {
+  return `El ${plan.name} solo se inscribe en caja en ${branchName}, presentando los documentos que acrediten que eres estudiante (verificación en recepción). Te derivamos con recepción para ayudarte.`
+}
+
+function buildInPersonOnlyPlanSummary(plan: OfficialPlan, branchName: string): string {
+  return `El cliente intentó pre-inscribirse con ${plan.name} en ${branchName}; ese plan solo se inscribe en caja con verificación de estudiante. Derivado a recepción.`
+}
+
+export function buildEnrollmentFinalReply(input: {
+  branchName: string
+  planName: string
+  planPrice: string
+  nombres: string
+  apellidos: string
+  paymentMethod: EnrollmentPaymentMethod
+}): string {
+  const paymentInstruction =
+    input.paymentMethod === 'TRANSFER'
+      ? 'Recepción te indicará los datos para la transferencia y validará tu comprobante.'
+      : 'El pago en efectivo lo realizas en caja al llegar.'
+  return [
+    '¡Listo! Registramos tu solicitud de pre-inscripción:',
+    `• Sede: ${input.branchName}`,
+    `• Plan: ${input.planName} — USD ${input.planPrice}`,
+    `• Nombre: ${input.nombres} ${input.apellidos}`,
+    `• Pago: ${enrollmentPaymentLabel(input.paymentMethod)}`,
+    '',
+    paymentInstruction,
+    'Recepción te contactará por este WhatsApp para confirmar el pago y activar tu plan.',
+    'Si es tu primera vez en el gimnasio, al ingresar te tomarán tus datos en la entrada y registrarán tu rostro para el control de acceso (reconocimiento facial).',
+  ].join('\n')
+}
+
+export function buildEnrollmentHandoffSummary(input: {
+  branchName: string
+  planName: string
+  planPrice: string
+  nombres: string
+  apellidos: string
+  paymentMethod: EnrollmentPaymentMethod
+}): string {
+  return [
+    'Pre-inscripción registrada desde el bot:',
+    `• ${input.nombres} ${input.apellidos}`,
+    `• Sede: ${input.branchName}`,
+    `• Plan: ${input.planName} (USD ${input.planPrice})`,
+    `• Pago: ${enrollmentPaymentLabel(input.paymentMethod)}`,
+    '• Cédula guardada en la solicitud (ver panel /club/inscripciones).',
+  ].join('\n')
+}
+
+export async function processEnrollmentMessage(input: {
+  db: Pick<ChatbotDb, 'chatbotEnrollmentDraft' | 'chatbotEnrollmentRequest'>
+  tenantId: string
+  instanceName: string
+  conversationKey: string
+  phone: string
+  draft: EnrollmentDraftState
+  message: string
+  catalog: OfficialCatalog
+}): Promise<ProcessEnrollmentResult> {
+  const { db, tenantId, instanceName, conversationKey, phone, draft, message, catalog } = input
+  const historyLabel = ENROLLMENT_HISTORY_LABEL
+  const draftWhere = { tenantId_conversationKey: { tenantId, conversationKey } }
+  const saveDraft = (data: Record<string, unknown>) =>
+    db.chatbotEnrollmentDraft.update({ where: draftWhere, data })
+  const deleteDraft = () =>
+    db.chatbotEnrollmentDraft.deleteMany({ where: { tenantId, conversationKey } })
+
+  if (draft.step === 'SEDE') {
+    const branch = resolveEnrollmentBranch(catalog, message)
+    if (!branch) {
+      return {
+        kind: 'help',
+        step: 'SEDE',
+        prompt: buildEnrollmentSedePrompt(catalog),
+        historyLabel,
+      }
+    }
+    await saveDraft({
+      step: 'PLAN' satisfies EnrollmentStep,
+      branchId: branch.id,
+      branchName: branch.name,
+      planId: null,
+      planName: null,
+      planPrice: null,
+      planDurationDays: null,
+    })
+    return { kind: 'continue', reply: buildEnrollmentPlanPrompt(branch), historyLabel }
+  }
+
+  if (draft.step === 'PLAN') {
+    const branch = catalog.branches.find((item) => item.id === draft.branchId)
+    if (!branch) {
+      await saveDraft({ step: 'SEDE' satisfies EnrollmentStep, branchId: null, branchName: null })
+      return { kind: 'continue', reply: buildEnrollmentSedePrompt(catalog), historyLabel }
+    }
+    const plan = matchEnrollmentPlan(branch, message)
+    if (!plan) {
+      return {
+        kind: 'help',
+        step: 'PLAN',
+        prompt: buildEnrollmentPlanPrompt(branch),
+        historyLabel,
+      }
+    }
+    if (isInPersonOnlyPlan(plan.name)) {
+      await deleteDraft()
+      return {
+        kind: 'handoff',
+        reply: buildInPersonOnlyPlanReply(plan, branch.name),
+        historyLabel,
+        handoffReason: `inscripción solo en caja: ${plan.name}`,
+        handoffSummary: buildInPersonOnlyPlanSummary(plan, branch.name),
+        incidentReason: 'preinscripcion_plan_caja',
+      }
+    }
+    const nextStep: EnrollmentStep = draft.nombres
+      ? draft.apellidos
+        ? 'CEDULA'
+        : 'APELLIDOS'
+      : 'NOMBRES'
+    await saveDraft({
+      step: nextStep,
+      planId: plan.id,
+      planName: plan.name,
+      planPrice: plan.price,
+      planDurationDays: plan.durationDays,
+    })
+    return { kind: 'continue', reply: promptForEnrollmentStep(nextStep, catalog, branch), historyLabel }
+  }
+
+  if (draft.step === 'NOMBRES') {
+    if (looksLikeHelpOrQuestion(message)) {
+      return {
+        kind: 'help',
+        step: 'NOMBRES',
+        prompt: buildEnrollmentNamesPrompt(),
+        historyLabel,
+      }
+    }
+    const nombres = normalizeEnrollmentPersonName(message)
+    if (!nombres) {
+      if (!looksLikeNameAttempt(message)) {
+        return {
+          kind: 'help',
+          step: 'NOMBRES',
+          prompt: buildEnrollmentNamesPrompt(),
+          historyLabel,
+        }
+      }
+      return {
+        kind: 'continue',
+        reply: 'Necesito tus 2 nombres completos (solo letras). Por ejemplo: Juan Carlos.',
+        historyLabel,
+      }
+    }
+    const nextStep: EnrollmentStep = draft.apellidos ? 'CEDULA' : 'APELLIDOS'
+    await saveDraft({ step: nextStep, nombres })
+    return {
+      kind: 'continue',
+      reply: nextStep === 'CEDULA' ? buildEnrollmentCedulaPrompt() : buildEnrollmentSurnamesPrompt(),
+      historyLabel,
+    }
+  }
+
+  if (draft.step === 'APELLIDOS') {
+    if (looksLikeHelpOrQuestion(message)) {
+      return {
+        kind: 'help',
+        step: 'APELLIDOS',
+        prompt: buildEnrollmentSurnamesPrompt(),
+        historyLabel,
+      }
+    }
+    const apellidos = normalizeEnrollmentPersonName(message)
+    if (!apellidos) {
+      if (!looksLikeNameAttempt(message)) {
+        return {
+          kind: 'help',
+          step: 'APELLIDOS',
+          prompt: buildEnrollmentSurnamesPrompt(),
+          historyLabel,
+        }
+      }
+      return {
+        kind: 'continue',
+        reply: 'Necesito tus 2 apellidos completos (solo letras). Por ejemplo: Pérez Gómez.',
+        historyLabel,
+      }
+    }
+    await saveDraft({ step: 'CEDULA' satisfies EnrollmentStep, apellidos })
+    return { kind: 'continue', reply: buildEnrollmentCedulaPrompt(), historyLabel }
+  }
+
+
+  if (draft.step === 'CEDULA') {
+    const cedula = normalizeCedula(message)
+    // Si el mensaje trae un número de 5+ dígitos se trata como intento de cédula
+    // y NUNCA se envía a la IA (aunque el formato sea inválido).
+    if (cedula.length >= 5) {
+      if (!isValidEcuadorianCedula(cedula)) {
+        return {
+          kind: 'continue',
+          reply: 'La cédula no es válida. Escribe los 10 dígitos de tu cédula ecuatoriana (solo números).',
+          historyLabel,
+        }
+      }
+      await saveDraft({ step: 'PAGO' satisfies EnrollmentStep, cedula })
+      return { kind: 'continue', reply: buildEnrollmentPaymentPrompt(), historyLabel }
+    }
+    // Duda o comentario que no es un intento de cédula: la IA responde y re-afirma el paso.
+    return {
+      kind: 'help',
+      step: 'CEDULA',
+      prompt: buildEnrollmentCedulaPrompt(),
+      historyLabel,
+    }
+  }
+
+  if (draft.step === 'PAGO') {
+    const paymentMethod = parseEnrollmentPayment(message)
+    if (!paymentMethod) {
+      return {
+        kind: 'help',
+        step: 'PAGO',
+        prompt: buildEnrollmentPaymentPrompt(),
+        historyLabel,
+      }
+    }
+    if (
+      !draft.branchId ||
+      !draft.branchName ||
+      !draft.planId ||
+      !draft.planName ||
+      !draft.planPrice ||
+      !draft.planDurationDays ||
+      !draft.nombres ||
+      !draft.apellidos ||
+      !draft.cedula
+    ) {
+      await deleteDraft()
+      return {
+        kind: 'continue',
+        reply: 'Ocurrió un problema con tu solicitud. Escribe "quiero inscribirme" para empezar de nuevo.',
+        historyLabel,
+      }
+    }
+    const request = {
+      tenantId,
+      instanceName,
+      conversationKey,
+      phone,
+      branchId: draft.branchId,
+      branchName: draft.branchName,
+      planId: draft.planId,
+      planName: draft.planName,
+      planPrice: draft.planPrice,
+      planDurationDays: draft.planDurationDays,
+      nombres: draft.nombres,
+      apellidos: draft.apellidos,
+      cedula: draft.cedula,
+      paymentMethod,
+    }
+    await db.chatbotEnrollmentRequest.create({ data: request, select: { id: true } })
+    await deleteDraft()
+    return {
+      kind: 'handoff',
+      reply: buildEnrollmentFinalReply(request),
+      historyLabel,
+      handoffReason: 'pre-inscripción registrada; recepción confirma pago y activación',
+      handoffSummary: buildEnrollmentHandoffSummary(request),
+      incidentReason: 'preinscripcion_registrada',
+    }
+  }
+
+  await deleteDraft()
+  return {
+    kind: 'continue',
+    reply: 'No pude continuar con la pre-inscripción. Escribe "quiero inscribirme" para empezar de nuevo.',
+    historyLabel,
+  }
+}

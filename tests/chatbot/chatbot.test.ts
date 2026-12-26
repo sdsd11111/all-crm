@@ -33,6 +33,17 @@ import {
   validateAdminPhones,
 } from '../../lib/chatbot/admin-commands'
 import {
+  buildEnrollmentStart,
+  describeEnrollmentDraft,
+  isInPersonOnlyPlan,
+  matchEnrollmentPlan,
+  normalizeEnrollmentPersonName,
+  parseEnrollmentPayment,
+  processEnrollmentMessage,
+  resolveEnrollmentBranch,
+} from '../../lib/chatbot/enrollment'
+import { isValidEcuadorianCedula } from '../../lib/cedula'
+import {
   AUDIO_DISABLED_REPLY,
   AUDIO_PENDING_CLUB_REPLY,
   MEDIA_NOTICE_REPLY,
@@ -438,6 +449,266 @@ test('número autorizado: whitelist, comandos /corregir /correcciones /borrar y 
     now: new Date(),
   })
   assert.equal(tooLong.status, 'admin_rejected')
+})
+
+test('pre-inscripción: flujo guiado, cédula ecuatoriana y planes UNL/UTPL solo en caja', async () => {
+  assert.equal(isValidEcuadorianCedula('1102030408'), true)
+  assert.equal(isValidEcuadorianCedula('1102030409'), false)
+  assert.equal(isValidEcuadorianCedula('0012345678'), false)
+  assert.equal(isValidEcuadorianCedula('110203040'), false)
+
+  assert.equal(isInPersonOnlyPlan('Plan UNL'), true)
+  assert.equal(isInPersonOnlyPlan('Plan UTPL'), true)
+  assert.equal(isInPersonOnlyPlan('Plan Estudiante 3 sedes'), false)
+  assert.equal(isInPersonOnlyPlan('Mensualidad Estándar'), false)
+
+  const centro = baseCatalog.branches.find((branch) => branch.name === 'Centro')!
+  assert.equal(resolveEnrollmentBranch(baseCatalog, 'Centro')?.name, 'Centro')
+  assert.equal(resolveEnrollmentBranch(baseCatalog, '1')?.name, 'Centro')
+  assert.equal(resolveEnrollmentBranch(baseCatalog, 'sede inexistente'), null)
+  assert.equal(matchEnrollmentPlan(centro, '1')?.id, centro.plans[0].id)
+  assert.equal(matchEnrollmentPlan(centro, 'mensual')?.id, 'p-centro-mensual')
+  assert.equal(normalizeEnrollmentPersonName('Juan Carlos'), 'Juan Carlos')
+  assert.equal(normalizeEnrollmentPersonName('Juan'), null)
+  assert.equal(normalizeEnrollmentPersonName('Juan 123'), null)
+  assert.equal(parseEnrollmentPayment('1'), 'CASH')
+  assert.equal(parseEnrollmentPayment('efectivo en caja'), 'CASH')
+  assert.equal(parseEnrollmentPayment('2'), 'TRANSFER')
+  assert.equal(parseEnrollmentPayment('transferencia con captura'), 'TRANSFER')
+
+  const startWithSede = executeBotTool('iniciar_inscripcion', { sede: 'Centro' }, toolContext)
+  assert.equal(startWithSede.ok, true)
+  assert.equal(startWithSede.enrollmentStart?.branchName, 'Centro')
+  assert.match(startWithSede.directReply ?? '', /planes disponibles en Centro/)
+  const startWithoutSede = executeBotTool('iniciar_inscripcion', {}, toolContext)
+  assert.equal(startWithoutSede.enrollmentStart?.branchId, null)
+  assert.match(startWithoutSede.directReply ?? '', /En qué sede quieres inscribirte/)
+
+  const drafts: Array<Record<string, any>> = []
+  const requests: Array<Record<string, any>> = []
+  const fakeDb = {
+    chatbotEnrollmentDraft: {
+      update: async ({ where, data }: any) => {
+        const key = where.tenantId_conversationKey
+        const index = drafts.findIndex(
+          (item) => item.tenantId === key.tenantId && item.conversationKey === key.conversationKey
+        )
+        if (index >= 0) drafts[index] = { ...drafts[index], ...data }
+        return drafts[index]
+      },
+      deleteMany: async ({ where }: any) => {
+        for (let index = drafts.length - 1; index >= 0; index -= 1) {
+          if (drafts[index].tenantId === where.tenantId && drafts[index].conversationKey === where.conversationKey) {
+            drafts.splice(index, 1)
+          }
+        }
+        return { count: 1 }
+      },
+    },
+    chatbotEnrollmentRequest: {
+      create: async ({ data }: any) => {
+        const id = `req-${requests.length + 1}`
+        requests.push({ ...data, id })
+        return { id }
+      },
+    },
+  } as unknown as Parameters<typeof processEnrollmentMessage>[0]['db']
+
+  const baseDraft = {
+    tenantId: 'tenant-demo',
+    instanceName: 'inst-demo',
+    conversationKey: 'ck-demo',
+    step: 'SEDE',
+    branchId: null,
+    branchName: null,
+    planId: null,
+    planName: null,
+    planPrice: null,
+    planDurationDays: null,
+    nombres: null,
+    apellidos: null,
+    cedula: null,
+    paymentMethod: null,
+  }
+  const prefilledStart = buildEnrollmentStart({
+    catalog: baseCatalog,
+    sede: 'Centro',
+    plan: 'mensual',
+    nombres: 'Juan Carlos',
+    apellidos: 'Pérez Gómez',
+  })
+  assert.equal(prefilledStart.kind, 'start')
+  if (prefilledStart.kind === 'start') {
+    assert.equal(prefilledStart.start.step, 'CEDULA')
+    assert.equal(prefilledStart.start.planId, 'p-centro-mensual')
+    assert.equal(prefilledStart.start.nombres, 'Juan Carlos')
+    assert.equal(prefilledStart.start.apellidos, 'Pérez Gómez')
+    assert.match(prefilledStart.reply, /cédula ecuatoriana/)
+  }
+  const planOnlyStart = buildEnrollmentStart({ catalog: baseCatalog, sede: 'Centro', plan: 'mensual' })
+  assert.equal(planOnlyStart.kind, 'start')
+  if (planOnlyStart.kind === 'start') {
+    assert.equal(planOnlyStart.start.step, 'NOMBRES')
+  }
+  const described = describeEnrollmentDraft({
+    step: 'CEDULA',
+    branchId: 'b-centro',
+    branchName: 'Centro',
+    planId: 'p-centro-mensual',
+    planName: 'Mensual',
+    planPrice: '30.00',
+    planDurationDays: 30,
+    nombres: 'Juan Carlos',
+    apellidos: 'Pérez Gómez',
+    cedula: '1102030408',
+    paymentMethod: null,
+  })
+  assert.equal(described.includes('1102030408'), false)
+  assert.match(described, /cédula: recibida/)
+  assert.match(described, /sede: Centro/)
+
+  drafts.push({ ...baseDraft })
+  const run = (message: string, catalog = baseCatalog) => {
+    const draft = drafts.find((item) => item.conversationKey === 'ck-demo')
+    return processEnrollmentMessage({
+      db: fakeDb,
+      tenantId: 'tenant-demo',
+      instanceName: 'inst-demo',
+      conversationKey: 'ck-demo',
+      phone: '593900000000',
+      draft: draft as any,
+      message,
+      catalog,
+    })
+  }
+
+  // Duda fuera del paso: no captura nada y devuelve control a la IA con el paso pendiente.
+  const offTopicSede = await run('¿Cuánto cuesta el plan?')
+  assert.equal(offTopicSede.kind, 'help')
+  if (offTopicSede.kind === 'help') {
+    assert.equal(offTopicSede.step, 'SEDE')
+    assert.match(offTopicSede.prompt, /En qué sede quieres inscribirte/)
+  }
+  assert.equal(drafts[0].step, 'SEDE')
+
+  const stepSede = await run('Centro')
+  assert.equal(stepSede.kind, 'continue')
+  assert.match(stepSede.reply, /planes disponibles en Centro/)
+  assert.equal(drafts[0].step, 'PLAN')
+
+  const stepPlan = await run('mensual')
+  assert.equal(stepPlan.kind, 'continue')
+  assert.match(stepPlan.reply, /2 nombres/)
+  assert.equal(drafts[0].step, 'NOMBRES')
+  assert.equal(drafts[0].planName, 'Mensual')
+
+  const confusedNames = await run('no entendí')
+  assert.equal(confusedNames.kind, 'help')
+  if (confusedNames.kind === 'help') {
+    assert.equal(confusedNames.step, 'NOMBRES')
+    assert.match(confusedNames.prompt, /2 nombres/)
+  }
+  assert.equal(drafts[0].step, 'NOMBRES')
+  assert.equal(drafts[0].nombres, null)
+
+  await run('Juan Carlos')
+  assert.equal(drafts[0].step, 'APELLIDOS')
+  await run('Pérez Gómez')
+  assert.equal(drafts[0].step, 'CEDULA')
+
+  const invalidCedula = await run('12345')
+  assert.equal(invalidCedula.kind, 'continue')
+  assert.match(invalidCedula.reply, /no es válida/)
+  assert.equal(drafts[0].step, 'CEDULA')
+  assert.equal(drafts[0].cedula, null)
+
+  // Duda en paso de cédula: no lleva dígitos, la IA puede responder sin recibir la cédula.
+  const confusedCedula = await run('no entendí')
+  assert.equal(confusedCedula.kind, 'help')
+  if (confusedCedula.kind === 'help') {
+    assert.equal(confusedCedula.step, 'CEDULA')
+    assert.match(confusedCedula.prompt, /cédula ecuatoriana/)
+  }
+  assert.equal(drafts[0].step, 'CEDULA')
+  assert.equal(drafts[0].cedula, null)
+
+  const validCedula = await run('1102030408')
+  assert.equal(validCedula.kind, 'continue')
+  assert.match(validCedula.reply, /Transferencia/)
+  assert.equal(drafts[0].step, 'PAGO')
+  assert.equal(drafts[0].cedula, '1102030408')
+
+  const finished = await run('2')
+  assert.equal(finished.kind, 'handoff')
+  if (finished.kind === 'handoff') {
+    assert.match(finished.reply, /reconocimiento facial/)
+    assert.match(finished.reply, /Registramos tu solicitud de pre-inscripción/)
+    assert.equal(finished.handoffSummary.includes('1102030408'), false)
+  }
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].cedula, '1102030408')
+  assert.equal(requests[0].paymentMethod, 'TRANSFER')
+  assert.equal(requests[0].planId, 'p-centro-mensual')
+  assert.equal(drafts.length, 0)
+
+  const unlCatalog = buildOfficialCatalog(
+    [
+      ...plans,
+      { id: 'p-unl', name: 'Plan UNL', price: '25', durationDays: 30, isActive: true, branchId: 'b-centro', cashbackAmount: '0' },
+      { id: 'p-utpl', name: 'Plan UTPL', price: '27', durationDays: 30, isActive: true, branchId: 'b-centro', cashbackAmount: '0' },
+      { id: 'p-est', name: 'Plan Estudiante 3 sedes', price: '35', durationDays: 30, isActive: true, branchId: null, cashbackAmount: '0' },
+    ],
+    branches,
+    'USD'
+  )
+  drafts.push({ ...baseDraft, step: 'PLAN', branchId: 'b-centro', branchName: 'Centro' })
+  const blocked = await run('Plan UNL', unlCatalog)
+  assert.equal(blocked.kind, 'handoff')
+  if (blocked.kind === 'handoff') {
+    assert.match(blocked.reply, /solo se inscribe en caja/)
+    assert.equal(blocked.incidentReason, 'preinscripcion_plan_caja')
+  }
+  assert.equal(requests.length, 1)
+  assert.equal(drafts.length, 0)
+
+  // Si el cliente ya dio nombres y apellidos antes (historial), al elegir plan no se vuelven a pedir.
+  drafts.push({
+    ...baseDraft,
+    step: 'PLAN',
+    branchId: 'b-centro',
+    branchName: 'Centro',
+    nombres: 'Juan Carlos',
+    apellidos: 'Pérez Gómez',
+  })
+  const skipNames = await run('mensual')
+  assert.equal(skipNames.kind, 'continue')
+  assert.match(skipNames.reply, /cédula ecuatoriana/)
+  assert.equal(drafts[0].step, 'CEDULA')
+  drafts.length = 0
+
+  const blockedFromStart = buildEnrollmentStart({ catalog: unlCatalog, sede: 'Centro', plan: 'Plan UNL' })
+  assert.equal(blockedFromStart.kind, 'blocked')
+  if (blockedFromStart.kind === 'blocked') {
+    assert.match(blockedFromStart.reply, /solo se inscribe en caja/)
+    assert.equal(blockedFromStart.handoffSummary.includes('1102030408'), false)
+  }
+  const blockedTool = executeBotTool(
+    'iniciar_inscripcion',
+    { sede: 'Centro', plan: 'Plan UNL' },
+    { ...toolContext, catalog: unlCatalog }
+  )
+  assert.equal(blockedTool.handoff, true)
+  assert.equal(blockedTool.controlMode, 'HUMAN')
+  assert.match(blockedTool.handoffSummary ?? '', /solo se inscribe en caja/)
+  const prefilledTool = executeBotTool(
+    'iniciar_inscripcion',
+    { sede: 'Centro', plan: 'mensual', nombres: 'Juan Carlos', apellidos: 'Pérez Gómez' },
+    toolContext
+  )
+  assert.equal(prefilledTool.enrollmentStart?.step, 'CEDULA')
+  assert.equal(prefilledTool.enrollmentStart?.planId, 'p-centro-mensual')
+  assert.equal(prefilledTool.enrollmentStart?.nombres, 'Juan Carlos')
+  assert.match(prefilledTool.directReply ?? '', /cédula ecuatoriana/)
 })
 
 test('aviso a humanos: mensaje de notificación para números internos', () => {
@@ -1031,8 +1302,9 @@ test('herramientas registradas: catálogo de tools sin datos de tenant en argume
     'derivar_privacidad',
     'derivar_humano',
     'solicitar_baja_privacidad',
+    'iniciar_inscripcion',
   ])
-  assert.equal(BOT_TOOL_DEFINITIONS.length, 12)
+  assert.equal(BOT_TOOL_DEFINITIONS.length, 13)
   assert.equal(BOT_TOOL_NAMES.includes('reiniciar_conversacion'), false)
   for (const definition of BOT_TOOL_DEFINITIONS) {
     assert.equal(definition.type, 'function')
@@ -1465,6 +1737,7 @@ test('IA con herramientas: prompt sin catálogo ni datos de socio y parseo compa
   assert.match(prompt, /Plan de pareja y su precio oficial total/)
   assert.match(prompt, /No dividas ni calcules el precio por persona/)
   assert.match(prompt, /derivar_humano indicando en motivo/)
+  assert.match(prompt, /iniciar_inscripcion/)
   assert.match(prompt, /calcular_distancia_sedes/)
   assert.match(prompt, /No inventes distancias ni tiempos/)
   assert.match(prompt, /No muestres coordenadas, latitud\/longitud/)
@@ -1496,6 +1769,26 @@ test('IA con herramientas: prompt sin catálogo ni datos de socio y parseo compa
   assert.match(promptWithCorrections, /Correcciones aprobadas por el administrador/)
   assert.match(promptWithCorrections, /Si preguntan por sauna, responde que no contamos con sauna\./)
   assert.match(promptWithCorrections, /nunca cambies precios oficiales de planes/)
+  const promptWithEnrollmentHelp = buildSystemPrompt(
+    makeAiContext({
+      enrollmentHelp: { step: 'CEDULA', prompt: 'Escribe tu cédula ecuatoriana (10 dígitos, solo números).' },
+    })
+  )
+  assert.match(promptWithEnrollmentHelp, /pre-inscripción guiada/)
+  assert.match(promptWithEnrollmentHelp, /Paso pendiente \(CEDULA\)/)
+  assert.match(promptWithEnrollmentHelp, /no llames a iniciar_inscripcion/)
+  assert.match(prompt, /no vuelvas a pedir sede, plan, nombre u otro dato/)
+  const promptWithCollected = buildSystemPrompt(
+    makeAiContext({
+      enrollmentHelp: {
+        step: 'CEDULA',
+        prompt: 'Escribe tu cédula ecuatoriana (10 dígitos, solo números).',
+        collected: 'sede: Centro; plan: Mensual; nombres: Juan Carlos; cédula: pendiente',
+      },
+    })
+  )
+  assert.match(promptWithCollected, /Datos ya capturados en el borrador: sede: Centro/)
+  assert.match(promptWithCollected, /No vuelvas a pedir esos datos/)
   assert.doesNotMatch(prompt, /"price":"30\.00"/)
   assert.doesNotMatch(prompt, /\bCentro\b/)
   assert.doesNotMatch(prompt, /42\.50/)
@@ -1585,7 +1878,7 @@ test('IA con herramientas: loop de tool calling, respuesta sensible directa y pr
     assert.equal(result.handoff, false)
     assert.equal(requests.length, 2)
     assert.match(requests[0].url, /^https:\/\/api\.groq\.com\/openai\/v1\/chat\/completions$/)
-    assert.equal((requests[0].body.tools as unknown[]).length, 12)
+    assert.equal((requests[0].body.tools as unknown[]).length, 13)
     assert.equal(requests[0].body.response_format, undefined)
 
     const firstPayload = JSON.stringify(requests[0].body)
@@ -1791,7 +2084,7 @@ test('IA con herramientas: loop de tool calling, respuesta sensible directa y pr
     const result = await generateBotReply(makeAiContext({ message: 'hola' }), fakeFetch)
     assert.match(requestedUrl, /^https:\/\/api\.deepseek\.com\/chat\/completions$/)
     assert.equal(requestBody.model, 'deepseek-chat')
-    assert.equal((requestBody.tools as unknown[]).length, 12)
+    assert.equal((requestBody.tools as unknown[]).length, 13)
     assert.equal(result.reply, 'Hola desde DeepSeek')
     assert.equal(result.handoff, false)
   } finally {

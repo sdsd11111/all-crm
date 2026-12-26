@@ -19,6 +19,12 @@ import { hasActiveClubStateReadOnly, lookupCustomerReadOnly } from './club-bridg
 import { buildActivePromotionsOffer, type BotToolContext } from './tools'
 import { notifyHumanHandoff } from './human-notify'
 import { MAX_CORRECTIONS_PER_TENANT } from './admin-commands'
+import {
+  ENROLLMENT_HISTORY_LABEL,
+  describeEnrollmentDraft,
+  isEnrollmentCancel,
+  processEnrollmentMessage,
+} from './enrollment'
 import { logChatbotIncident, type ChatbotIncidentKind } from './incidents'
 import {
   decodeAudioMarker,
@@ -194,7 +200,8 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
     return drop('cancelled_club_state')
   }
 
-  const [branches, plans, settingsRow, customer, correctionRows, adminPhoneRow] = await Promise.all([
+  const [branches, plans, settingsRow, customer, correctionRows, adminPhoneRow, enrollmentDraftRow] =
+    await Promise.all([
     prisma.branch.findMany({
       where: { tenantId: batch.tenantId, isActive: true },
       orderBy: [{ isMain: 'desc' }, { createdAt: 'asc' }],
@@ -229,6 +236,16 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
       .findUnique({
         where: { tenantId_phone: { tenantId: batch.tenantId, phone } },
         select: { id: true },
+      })
+      .catch(() => null),
+    db.chatbotEnrollmentDraft
+      .findUnique({
+        where: {
+          tenantId_conversationKey: {
+            tenantId: batch.tenantId,
+            conversationKey: batch.conversationKey,
+          },
+        },
       })
       .catch(() => null),
   ])
@@ -297,6 +314,7 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
   }
   const message = resolvedParts.join('\n').trim().slice(0, CHATBOT_POLICY.maxIncomingTextLength * 4)
   if (!message && !audioFailed) return drop('cancelled_empty_message')
+  const resetRequested = isResetCommand(message)
 
   // Privacidad: solo los clientes existentes con cédula requieren aceptación previa.
   // Los leads (nombre + teléfono, sin cédula) se atienden normal.
@@ -430,14 +448,74 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
     acceptedResetToBot = true
   }
 
+  // Pre-inscripción guiada (híbrida): los datos válidos los captura el servidor sin IA
+  // y la cédula nunca se envía al modelo; si el mensaje es una duda o comentario que no
+  // corresponde al paso, la IA responde y recuerda el paso pendiente sin perder el borrador.
+  let enrollmentHistoryLabel: string | null = null
+  let enrollmentHelp: { step: string; prompt: string; collected?: string } | null = null
+  if (enrollmentDraftRow && message && !resetRequested && !manualResult) {
+    if (isEnrollmentCancel(message)) {
+      await db.chatbotEnrollmentDraft
+        .deleteMany({ where: { tenantId: batch.tenantId, conversationKey: batch.conversationKey } })
+        .catch(() => null)
+      manualResult = {
+        reply: 'Cancelamos la pre-inscripción. ¿En qué más puedo ayudarte?',
+        handoff: false,
+        serverAuthored: true,
+      }
+      enrollmentHistoryLabel = ENROLLMENT_HISTORY_LABEL
+    } else {
+      try {
+        const processed = await processEnrollmentMessage({
+          db,
+          tenantId: batch.tenantId,
+          instanceName: batch.instanceName,
+          conversationKey: batch.conversationKey,
+          phone,
+          draft: enrollmentDraftRow,
+          message,
+          catalog,
+        })
+        enrollmentHistoryLabel = processed.historyLabel
+        if (processed.kind === 'continue') {
+          manualResult = { reply: processed.reply, handoff: false, serverAuthored: true }
+        } else if (processed.kind === 'help') {
+          enrollmentHelp = {
+            step: processed.step,
+            prompt: processed.prompt,
+            collected: describeEnrollmentDraft(enrollmentDraftRow),
+          }
+        } else {
+          manualResult = {
+            reply: processed.reply,
+            handoff: true,
+            controlMode: 'HUMAN',
+            serverAuthored: true,
+            handoffReason: processed.handoffReason,
+            handoffSummary: processed.handoffSummary,
+          }
+          manualIncidentReason = processed.incidentReason
+        }
+      } catch (error) {
+        console.error('No se pudo procesar la pre-inscripción:', (error as Error).message)
+        manualResult = {
+          reply:
+            'No pude continuar con tu pre-inscripción en este momento. Escríbenos en unos minutos o consulta en recepción.',
+          handoff: false,
+          serverAuthored: true,
+        }
+        enrollmentHistoryLabel = ENROLLMENT_HISTORY_LABEL
+      }
+    }
+  }
+
   const history = Array.isArray(conversation.history) ? (conversation.history as unknown as AiTurn[]) : []
-  const resetRequested = isResetCommand(message)
   const cleanHistory = resetRequested
     ? []
     : history.filter(
         (turn) => turn && (turn.role === 'user' || turn.role === 'assistant') && typeof turn.content === 'string'
       )
-  const userHistoryContent = message || '[audio]'
+  const userHistoryContent = enrollmentHistoryLabel ?? (message || '[audio]')
   const ai = options.ai ?? generateBotReply
   // Solo se pasa al modelo contexto reciente y datos públicos a través de tools.
   // Nombre, teléfono, saldo y membresía se quedan en toolContext server-side.
@@ -464,6 +542,7 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
     history: cleanHistory,
     summary: resetRequested ? null : storedSummary,
     corrections,
+    ...(enrollmentHelp ? { enrollmentHelp } : {}),
     message,
   }
 
@@ -548,6 +627,43 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
         },
       }
       result = rawAiResult
+    }
+  }
+
+  // Si la IA inició la pre-inscripción, crear el borrador guiado para los siguientes mensajes.
+  if (!manualResult && !result.handoff && result.enrollmentStart && !resetRequested && !enrollmentDraftRow) {
+    const start = result.enrollmentStart
+    const draftData = {
+      step: start.step,
+      branchId: start.branchId,
+      branchName: start.branchName,
+      planId: start.planId,
+      planName: start.planName,
+      planPrice: start.planPrice,
+      planDurationDays: start.planDurationDays,
+      nombres: start.nombres,
+      apellidos: start.apellidos,
+      cedula: null,
+      paymentMethod: null,
+    }
+    try {
+      await db.chatbotEnrollmentDraft.upsert({
+        where: {
+          tenantId_conversationKey: {
+            tenantId: batch.tenantId,
+            conversationKey: batch.conversationKey,
+          },
+        },
+        create: {
+          tenantId: batch.tenantId,
+          instanceName: batch.instanceName,
+          conversationKey: batch.conversationKey,
+          ...draftData,
+        },
+        update: draftData,
+      })
+    } catch (error) {
+      console.error('No se pudo iniciar el borrador de pre-inscripción:', (error as Error).message)
     }
   }
 
@@ -718,7 +834,11 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
           ? 'No se pudo enviar el enlace de privacidad; se deriva a recepción.'
           : incidentReason === 'baja_privacidad_confirmada'
             ? 'El cliente confirmó la baja de privacidad.'
-            : 'Derivación por flujo de privacidad.'
+            : incidentReason === 'preinscripcion_registrada'
+              ? 'Solicitud de pre-inscripción registrada; derivada a recepción para confirmar pago y activación.'
+              : incidentReason === 'preinscripcion_plan_caja'
+                ? 'El cliente intentó pre-inscribirse en un plan UNL/UTPL; solo se inscribe en caja con verificación de estudiante.'
+                : 'Derivación por flujo de privacidad.'
     } else if (result.handoffSource === 'ai_tool') {
       incidentReason = handoffMode === 'PRIVACY_HOLD' ? 'ia_solicito_privacidad' : 'ia_solicito_humano'
       incidentSummary = result.handoffReason ?? 'La IA solicitó derivar la conversación.'
@@ -764,8 +884,8 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
       ]
       const lastAssistantReply =
         [...cleanHistory].reverse().find((turn) => turn.role === 'assistant')?.content ?? null
-      let handoffSummary: string | null = null
-      if (handoffMode === 'HUMAN') {
+      let handoffSummary: string | null = result.handoffSummary ?? null
+      if (handoffMode === 'HUMAN' && !handoffSummary) {
         const summaryInput: HandoffSummaryInput = {
           tenantName: tenant.name,
           messages: recentUserMessages,
@@ -816,7 +936,7 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
   } = {}
   if (privacyLocked) {
     summaryUpdate = { summary: ChatbotPrisma.JsonNull, summaryUpdatedAt: null }
-  } else if (!resetApplied && !handoffMode && !manualResult) {
+  } else if (!resetApplied && !handoffMode && !manualResult && !enrollmentHelp) {
     const summarize = options.summarize ?? generateConversationSummary
     try {
       const updatedSummary: ConversationSummary | null = await summarize({
@@ -881,6 +1001,7 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
         },
       }),
       db.chatbotBatch.deleteMany({ where: conversationScope }),
+      db.chatbotEnrollmentDraft.deleteMany({ where: conversationScope }),
     ])
   } else {
     await db.$transaction([

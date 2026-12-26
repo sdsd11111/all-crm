@@ -72,9 +72,10 @@ upsert_env() {
 }
 upsert_env "CHATBOT_PRIVACY_PORTAL_URL" "__PORTAL_URL__"
 upsert_env "CHATBOT_PRIVACY_ERASE_SECRET" "__ERASE_SECRET__"
-echo "Variables de privacidad verificadas en .env.local del VPS."
+upsert_env "CHATBOT_INGRESS_TENANT_SLUGS" "__TENANT_SLUGS__"
+echo "Variables de privacidad y allowlist del chatbot verificadas en .env.local del VPS."
 '@
-$remoteEnvScript = $remoteEnvScript.Replace('__PORTAL_URL__', $portalUrl).Replace('__ERASE_SECRET__', $eraseSecret)
+$remoteEnvScript = $remoteEnvScript.Replace('__PORTAL_URL__', $portalUrl).Replace('__ERASE_SECRET__', $eraseSecret).Replace('__TENANT_SLUGS__', 'titanus-gym,fitzone-demo')
 ($remoteEnvScript -replace "`r", "") | & ssh -i $keyDst -o StrictHostKeyChecking=no $vpsHost "bash -s"
 if ($LASTEXITCODE -ne 0) { throw "Fallo actualizando .env.local en el VPS." }
 

@@ -182,7 +182,9 @@ export function validateBotReplyDetailed(result: BotAiResult, context: BotAiCont
     ...(result.promotionsShown ? { promotionsShown: true } : {}),
     ...(result.serverAuthored ? { serverAuthored: true } : {}),
     ...(result.handoffReason ? { handoffReason: result.handoffReason } : {}),
+    ...(result.handoffSummary ? { handoffSummary: result.handoffSummary } : {}),
     ...(result.handoffSource ? { handoffSource: result.handoffSource } : {}),
+    ...(result.enrollmentStart ? { enrollmentStart: result.enrollmentStart } : {}),
     ...(result.diagnostic ? { diagnostic: result.diagnostic } : {}),
   }
 

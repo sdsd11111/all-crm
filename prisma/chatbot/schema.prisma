@@ -146,6 +146,56 @@ model ChatbotCorrection {
   @@index([tenantId, createdAt])
 }
 
+// Borrador del flujo guiado de pre-inscripcion por WhatsApp (un borrador por conversacion).
+model ChatbotEnrollmentDraft {
+  id               String   @id @default(uuid())
+  tenantId         String   @db.VarChar(191)
+  instanceName     String   @db.VarChar(100)
+  conversationKey  String   @db.VarChar(64)
+  step             String   @db.VarChar(20)
+  branchId         String?  @db.VarChar(191)
+  branchName       String?  @db.VarChar(191)
+  planId           String?  @db.VarChar(191)
+  planName         String?  @db.VarChar(191)
+  planPrice        String?  @db.VarChar(20)
+  planDurationDays Int?
+  nombres          String?  @db.VarChar(191)
+  apellidos        String?  @db.VarChar(191)
+  cedula           String?  @db.VarChar(20)
+  paymentMethod    String?  @db.VarChar(20)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@unique([tenantId, conversationKey])
+  @@index([tenantId])
+}
+
+// Solicitud de pre-inscripcion registrada por el bot para revision de recepcion.
+// No crea socio, pago ni membresia; recepcion confirma el pago y la activacion.
+model ChatbotEnrollmentRequest {
+  id               String   @id @default(uuid())
+  tenantId         String   @db.VarChar(191)
+  instanceName     String   @db.VarChar(100)
+  conversationKey  String   @db.VarChar(64)
+  phone            String   @db.VarChar(20)
+  branchId         String   @db.VarChar(191)
+  branchName       String   @db.VarChar(191)
+  planId           String   @db.VarChar(191)
+  planName         String   @db.VarChar(191)
+  planPrice        String   @db.VarChar(20)
+  planDurationDays Int
+  nombres          String   @db.VarChar(191)
+  apellidos        String   @db.VarChar(191)
+  cedula           String   @db.VarChar(20)
+  paymentMethod    String   @db.VarChar(20)
+  status           String   @default("PENDING") @db.VarChar(20)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@index([tenantId, createdAt])
+  @@index([tenantId, cedula])
+}
+
 // Registro de incidencias del bot para diagnostico: derivaciones, guardrails y fallos de IA.
 // Incluye el mensaje del cliente y la respuesta original de la IA; se limpia con la baja de privacidad
 // y se purga junto con la retencion de memoria (720 h).

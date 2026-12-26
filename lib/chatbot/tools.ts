@@ -2,6 +2,7 @@ import type { OfficialBranchCatalog, OfficialCatalog } from './catalog'
 import { formatGeneralInfo, type GeneralInfo } from './general-info'
 import { defaultBranchSettings, WEEK_DAYS, type BranchSettings, type ChatbotSettings } from './settings'
 import { calculateDistancesToBranches, type DistanceOptions } from './distance'
+import { buildEnrollmentStart, type EnrollmentStartInfo } from './enrollment'
 
 export type ToolWalletAccount = {
   balance: number
@@ -42,9 +43,13 @@ export type ToolExecutionResult = {
   controlMode?: BotToolControlMode
   /** Motivo legible de la derivación (para logs de incidencias). */
   handoffReason?: string
+  /** Resumen fijo para el aviso a recepción cuando la derivación viene de una herramienta. */
+  handoffSummary?: string
   reset?: boolean
   /** La herramienta mostró promociones vigentes al usuario. */
   promotionsShown?: boolean
+  /** La herramienta inició el flujo guiado de pre-inscripción (con datos ya conocidos si los hubo). */
+  enrollmentStart?: EnrollmentStartInfo
 }
 
 export type BotToolDefinition = {
@@ -200,6 +205,36 @@ export const BOT_TOOL_DEFINITIONS: BotToolDefinition[] = [
       description:
         'Inicia la baja o eliminación de datos del cliente actual cuando dice "ya no quiero que usen mis datos", "borren todo", "eliminen mis datos" o similar. El servidor pedirá confirmación antes de borrar. Solo aplica a clientes que ya aceptaron el aviso de privacidad.',
       parameters: { type: 'object', properties: {}, additionalProperties: false },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'iniciar_inscripcion',
+      description:
+        'Inicia la pre-inscripción guiada de un nuevo socio por WhatsApp. Úsala cuando el cliente diga que quiere inscribirse, pre-inscribirse, registrarse o unirse al gimnasio. Antes de llamarla revisa el historial y pasa en sus argumentos los datos que el cliente ya mencionó (sede, plan, nombres, apellidos) para no volver a preguntarlos; nunca pases cédula. El servidor guiará el flujo paso a paso.',
+      parameters: {
+        type: 'object',
+        properties: {
+          sede: {
+            type: ['string', 'null'],
+            description: 'Sede que mencionó el cliente (Centro, Sur, UTPL), si la dijo.',
+          },
+          plan: {
+            type: ['string', 'null'],
+            description: 'Nombre o número del plan que el cliente ya mencionó o quiere, si lo dijo.',
+          },
+          nombres: {
+            type: ['string', 'null'],
+            description: 'Nombres del cliente (2 nombres) si ya los dio en la conversación.',
+          },
+          apellidos: {
+            type: ['string', 'null'],
+            description: 'Apellidos del cliente (2 apellidos) si ya los dio en la conversación.',
+          },
+        },
+        additionalProperties: false,
+      },
     },
   },
 ]
@@ -895,6 +930,39 @@ export function executeBotTool(
           handoff: true,
           controlMode: 'HUMAN',
           handoffReason: motivo ? `ia: ${motivo}` : 'ia: solicitó atención humana',
+        }
+      }
+      case 'iniciar_inscripcion': {
+        const result = buildEnrollmentStart({
+          catalog: context.catalog,
+          sede: readOptionalString(args, 'sede'),
+          plan: readOptionalString(args, 'plan'),
+          nombres: readOptionalString(args, 'nombres'),
+          apellidos: readOptionalString(args, 'apellidos'),
+        })
+        if (result.kind === 'blocked') {
+          return {
+            ok: true,
+            directReply: result.reply,
+            handoff: true,
+            controlMode: 'HUMAN',
+            handoffReason: result.handoffReason,
+            handoffSummary: result.handoffSummary,
+          }
+        }
+        if (result.kind === 'no_plans') {
+          return {
+            ok: true,
+            directReply: result.reply,
+            handoff: true,
+            controlMode: 'HUMAN',
+            handoffReason: result.reply,
+          }
+        }
+        return {
+          ok: true,
+          directReply: result.reply,
+          enrollmentStart: result.start,
         }
       }
       case 'solicitar_baja_privacidad':

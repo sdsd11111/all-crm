@@ -7,6 +7,7 @@ import {
   type BotToolContext,
   type ToolExecutionResult,
 } from './tools'
+import type { EnrollmentStartInfo } from './enrollment'
 
 export type AiTurn = { role: 'user' | 'assistant'; content: string }
 
@@ -20,6 +21,8 @@ export type BotAiContext = {
   summary?: ConversationSummary | null
   /** Correcciones guardadas por el número autorizado del gimnasio. */
   corrections?: string[]
+  /** El cliente está en un paso del flujo de pre-inscripción y necesita una respuesta a su duda. */
+  enrollmentHelp?: { step: string; prompt: string; collected?: string }
   message: string
   /** Nota de corrección para un reintento tras un bloqueo de guardrail. */
   correctionNote?: string | null
@@ -44,6 +47,10 @@ export type BotAiResult = {
   promotionsShown?: boolean
   /** Motivo de la derivación para el registro de incidencias. */
   handoffReason?: string
+  /** Resumen fijo para el aviso a recepción (p. ej. pre-inscripción); evita pasar datos sensibles a la IA. */
+  handoffSummary?: string
+  /** La IA inició el flujo guiado de pre-inscripción; el worker crea el borrador. */
+  enrollmentStart?: EnrollmentStartInfo
   handoffSource?: 'ai_tool' | 'provider_error' | 'no_ai_config' | 'tool_rounds' | 'invalid_response'
   /** Fallo técnico de la IA que provocó la derivación. */
   diagnostic?: BotAiDiagnostic
@@ -67,6 +74,17 @@ export function buildSystemPrompt(context: BotAiContext): string {
           ...context.corrections.map((text, index) => `${index + 1}. ${text}`),
         ]
       : []),
+    ...(context.enrollmentHelp
+      ? [
+          'El cliente está en medio de una pre-inscripción guiada por WhatsApp.',
+          `Paso pendiente (${context.enrollmentHelp.step}): ${context.enrollmentHelp.prompt}`,
+          ...(context.enrollmentHelp.collected
+            ? [`Datos ya capturados en el borrador: ${context.enrollmentHelp.collected}. No vuelvas a pedir esos datos.`]
+            : []),
+          'Responde breve y claramente la duda o comentario del cliente (puedes usar herramientas comerciales oficiales si hace falta) y al final recuérdale amablemente que complete ese paso para continuar. No cambies de paso, no pidas ni registres cédula por tu cuenta y no llames a iniciar_inscripcion.',
+        ]
+      : []),
+    'Antes de preguntar por un dato, revisa el historial y el resumen: no vuelvas a pedir sede, plan, nombre u otro dato que el cliente ya haya dado en la conversación.',
     'Responde en español, claro y breve, con respuestas cortas enfocadas en una idea. Puedes usar 1 o 2 emojis por respuesta cuando suene natural, sin exagerar.',
     `- En el primer mensaje de la conversación preséntate siempre como el asistente de ${context.tenantName} (por ejemplo: "¡Hola! Soy el asistente de ${context.tenantName}"). Si ya hay historial previo, no repitas la presentación.`,
     'Formato WhatsApp: responde en texto plano profesional; no uses asteriscos (*), ni **, ni ###, ni tablas ni Markdown. Para separar secciones usa mayúsculas o emojis y viñetas con • o -.',
@@ -85,6 +103,7 @@ export function buildSystemPrompt(context: BotAiContext): string {
     '- Pregunta la sede solo si el resultado cambia entre sedes. Si la persona menciona una sede, respétala.',
     '- Distingue entre plan mencionado, plan mostrado y plan elegido. Si hay ambigüedad, pregunta antes de afirmar una elección.',
     '- Las referencias como "el segundo" solo se resuelven si el historial muestra claramente las opciones en orden; si no, pregunta.',
+    '- Si la persona dice que quiere inscribirse, pre-inscribirse, registrarse o unirse al gimnasio, usa iniciar_inscripcion pasándole los datos que ya haya mencionado en el historial (sede, plan, nombres, apellidos) para no volver a preguntarlos. Nunca pases cédula. No preguntes tú los datos: el servidor guiará el flujo paso a paso. Si elige un plan UNL o UTPL, el servidor lo derivará a caja.',
     '- Si la persona pide hablar con alguien, un asesor o presenta un reclamo, usa derivar_humano indicando en motivo la razón breve.',
     '- Si hay una solicitud explícita de privacidad, retiro de fotos, oposición o baja de mensajes publicitarios, usa derivar_privacidad. Nunca consultes fichas ni prometas acciones.',
     '- Si un cliente que ya aceptó el aviso pide eliminar o borrar sus datos, o dice que ya no quiere que se usen sus datos, DEBES usar solicitar_baja_privacidad (NO derivar_privacidad). Frases como "ya no quiero que usen mis datos", "borren todo" o "eliminen mis datos" van a solicitar_baja_privacidad. No ejecutes ni prometas el borrado por tu cuenta: el servidor pedirá confirmación.',
@@ -300,6 +319,9 @@ export async function generateBotReply(
   })
 
   const MAX_TOOL_ROUNDS = 4
+  const toolDefinitions = context.enrollmentHelp
+    ? BOT_TOOL_DEFINITIONS.filter((tool) => tool.function.name !== 'iniciar_inscripcion')
+    : BOT_TOOL_DEFINITIONS
   // Respuestas comerciales de rondas previas: se conservan si luego llega una derivación en un mensaje mixto.
   const priorPublicSummaries: string[] = []
   let promotionsShown = false
@@ -315,7 +337,7 @@ export async function generateBotReply(
           model: config.model,
           temperature: 0.2,
           messages,
-          tools: BOT_TOOL_DEFINITIONS,
+          tools: toolDefinitions,
           tool_choice: 'auto',
         }),
       })
@@ -403,12 +425,16 @@ export async function generateBotReply(
         const firstReason = handoffExecuted
           .map(({ result }) => result.handoffReason)
           .find((value): value is string => typeof value === 'string' && value.trim().length > 0)
+        const handoffSummary = executed
+          .map(({ result }) => result.handoffSummary)
+          .find((value): value is string => typeof value === 'string' && value.trim().length > 0)
         return {
           reply: reply || 'No pude completar la consulta. Te derivamos con recepción para ayudarte.',
           handoff: true,
           controlMode,
           ...(reset ? { reset: true } : {}),
           ...(promotionsShown ? { promotionsShown: true } : {}),
+          ...(handoffSummary ? { handoffSummary } : {}),
           serverAuthored: true,
           handoffReason:
             firstReason ??
@@ -428,12 +454,16 @@ export async function generateBotReply(
           else if (result.publicSummary) directParts.push(result.publicSummary)
         }
         const reset = executed.some(({ result }) => result.reset === true)
+        const enrollmentStart = executed
+          .map(({ result }) => result.enrollmentStart)
+          .find((value): value is EnrollmentStartInfo => Boolean(value))
         const reply = joinDirectReplies(directParts)
         return {
           reply: reply || 'No pude completar la consulta. Te derivamos con recepción para ayudarte.',
           handoff: false,
           ...(reset ? { reset: true } : {}),
           ...(promotionsShown ? { promotionsShown: true } : {}),
+          ...(enrollmentStart ? { enrollmentStart } : {}),
           serverAuthored: true,
         }
       }

@@ -64,6 +64,12 @@ frente separado y no se incluyen en este alcance.
 
 - Disciplinas anunciadas por la web general: Gimnasio/musculación (fuerza, máquinas,
   pesos libres), Bailoterapia, Calistenia y MMA.
+- **Spa (confirmado por administración el 2026-12-26, solo sede Centro):** horario
+  lunes a viernes 09:30–13:00 y 15:30–19:00; servicios: tratamiento facial,
+  tratamientos corporales y masajes corporales. No está disponible en Sur ni UTPL.
+  Cargado en `ChatbotSettings.branches` de Centro (`classes`: disciplina `Spa` con nota
+  de servicios) y en `generalInfo.servicios`/`generalInfo.notas`; el seed
+  `scripts/apply-chatbot-sql.ts` también quedó actualizado.
 - Instalaciones mencionadas: dos pisos, equipamiento de fuerza/cardio, pesos libres,
   entrenamiento funcional mencionado en reseñas, botones de asistencia para llamar
   entrenadores, acompañamiento de entrenadores.
