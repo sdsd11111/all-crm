@@ -568,7 +568,8 @@ test('pre-inscripción: flujo guiado, cédula ecuatoriana y planes UNL/UTPL solo
   assert.match(described, /sede: Centro/)
 
   drafts.push({ ...baseDraft })
-  const run = (message: string, catalog = baseCatalog) => {
+  const syncCalls: Array<Record<string, any>> = []
+  const run = (message: string, catalog = baseCatalog, extra: Record<string, unknown> = {}) => {
     const draft = drafts.find((item) => item.conversationKey === 'ck-demo')
     return processEnrollmentMessage({
       db: fakeDb,
@@ -579,6 +580,7 @@ test('pre-inscripción: flujo guiado, cédula ecuatoriana y planes UNL/UTPL solo
       draft: draft as any,
       message,
       catalog,
+      ...extra,
     })
   }
 
@@ -638,7 +640,12 @@ test('pre-inscripción: flujo guiado, cédula ecuatoriana y planes UNL/UTPL solo
   assert.equal(drafts[0].step, 'PAGO')
   assert.equal(drafts[0].cedula, '1102030408')
 
-  const finished = await run('2')
+  const finished = await run('2', baseCatalog, {
+    syncCustomer: async (data: Record<string, any>) => {
+      syncCalls.push(data)
+      return { ok: true }
+    },
+  })
   assert.equal(finished.kind, 'handoff')
   if (finished.kind === 'handoff') {
     assert.match(finished.reply, /reconocimiento facial/)
@@ -650,6 +657,11 @@ test('pre-inscripción: flujo guiado, cédula ecuatoriana y planes UNL/UTPL solo
   assert.equal(requests[0].paymentMethod, 'TRANSFER')
   assert.equal(requests[0].planId, 'p-centro-mensual')
   assert.equal(drafts.length, 0)
+  assert.equal(syncCalls.length, 1)
+  assert.equal(syncCalls[0].nombres, 'Juan Carlos')
+  assert.equal(syncCalls[0].apellidos, 'Pérez Gómez')
+  assert.equal(syncCalls[0].cedula, '1102030408')
+  assert.equal(syncCalls[0].phone, '593900000000')
 
   const unlCatalog = buildOfficialCatalog(
     [
@@ -709,6 +721,29 @@ test('pre-inscripción: flujo guiado, cédula ecuatoriana y planes UNL/UTPL solo
   assert.equal(prefilledTool.enrollmentStart?.planId, 'p-centro-mensual')
   assert.equal(prefilledTool.enrollmentStart?.nombres, 'Juan Carlos')
   assert.match(prefilledTool.directReply ?? '', /cédula ecuatoriana/)
+
+  // Cédula que ya pertenece a otro Customer de la empresa: no continúa, deriva a recepción.
+  drafts.push({
+    ...baseDraft,
+    step: 'CEDULA',
+    branchId: 'b-centro',
+    branchName: 'Centro',
+    planId: 'p-centro-mensual',
+    planName: 'Mensual',
+    planPrice: '30.00',
+    planDurationDays: 30,
+    nombres: 'Juan Carlos',
+    apellidos: 'Pérez Gómez',
+  })
+  const duplicate = await run('1102030408', baseCatalog, {
+    isCedulaTakenByOther: async () => true,
+  })
+  assert.equal(duplicate.kind, 'handoff')
+  if (duplicate.kind === 'handoff') {
+    assert.equal(duplicate.incidentReason, 'preinscripcion_cedula_duplicada')
+    assert.match(duplicate.reply, /ya está registrada con otro número/)
+  }
+  assert.equal(drafts.length, 0)
 })
 
 test('aviso a humanos: mensaje de notificación para números internos', () => {

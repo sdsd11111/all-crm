@@ -475,6 +475,63 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
           draft: enrollmentDraftRow,
           message,
           catalog,
+          isCedulaTakenByOther: async (cedula) => {
+            try {
+              const other = await prisma.customer.findFirst({
+                where: { tenantId: batch.tenantId, cedula, NOT: { phone } },
+                select: { id: true },
+              })
+              return Boolean(other)
+            } catch {
+              return false
+            }
+          },
+          syncCustomer: async ({ tenantId, phone: customerPhone, nombres, apellidos, cedula }) => {
+            try {
+              const fullName = `${nombres} ${apellidos}`.replace(/\s+/g, ' ').trim().slice(0, 100)
+              const existing = await prisma.customer.findFirst({
+                where: { tenantId, phone: customerPhone },
+                select: { id: true, cedula: true },
+              })
+              if (existing) {
+                const existingCedula = String(existing.cedula || '').replace(/\D/g, '')
+                if (existingCedula && existingCedula !== cedula) return { ok: false }
+                const duplicate = await prisma.customer.findFirst({
+                  where: { tenantId, cedula, NOT: { id: existing.id } },
+                  select: { id: true },
+                })
+                if (duplicate) return { ok: false }
+                await prisma.customer.update({
+                  where: { id: existing.id },
+                  data: { name: fullName, cedula, isLead: false, leadSource: null },
+                })
+                return { ok: true }
+              }
+              const duplicate = await prisma.customer.findFirst({
+                where: { tenantId, cedula },
+                select: { id: true },
+              })
+              if (duplicate) return { ok: false }
+              await prisma.customer.create({
+                data: {
+                  tenantId,
+                  name: fullName,
+                  phone: customerPhone,
+                  cedula,
+                  isLead: false,
+                  leadSource: null,
+                  wallets: { create: { tenantId, balance: 0 } },
+                },
+              })
+              return { ok: true }
+            } catch (error) {
+              console.error(
+                'No se pudo sincronizar el cliente de la pre-inscripción:',
+                (error as Error).message
+              )
+              return { ok: false }
+            }
+          },
         })
         enrollmentHistoryLabel = processed.historyLabel
         if (processed.kind === 'continue') {
@@ -838,7 +895,11 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
               ? 'Solicitud de pre-inscripción registrada; derivada a recepción para confirmar pago y activación.'
               : incidentReason === 'preinscripcion_plan_caja'
                 ? 'El cliente intentó pre-inscribirse en un plan UNL/UTPL; solo se inscribe en caja con verificación de estudiante.'
-                : 'Derivación por flujo de privacidad.'
+                : incidentReason === 'preinscripcion_cedula_duplicada'
+                  ? 'El cliente intentó pre-inscribirse con una cédula ya registrada con otro número; derivado a recepción.'
+                  : incidentReason === 'preinscripcion_sync_cliente_fallida'
+                    ? 'No se pudo sincronizar el cliente con recepción desde la pre-inscripción; derivado a recepción.'
+                    : 'Derivación por flujo de privacidad.'
     } else if (result.handoffSource === 'ai_tool') {
       incidentReason = handoffMode === 'PRIVACY_HOLD' ? 'ia_solicito_privacidad' : 'ia_solicito_humano'
       incidentSummary = result.handoffReason ?? 'La IA solicitó derivar la conversación.'

@@ -52,7 +52,11 @@ export type ProcessEnrollmentResult =
       historyLabel: string
       handoffReason: string
       handoffSummary: string
-      incidentReason: 'preinscripcion_registrada' | 'preinscripcion_plan_caja'
+      incidentReason:
+        | 'preinscripcion_registrada'
+        | 'preinscripcion_plan_caja'
+        | 'preinscripcion_cedula_duplicada'
+        | 'preinscripcion_sync_cliente_fallida'
     }
 
 export const ENROLLMENT_HISTORY_LABEL = '[pre-inscripción]'
@@ -420,6 +424,14 @@ export function buildEnrollmentHandoffSummary(input: {
   ].join('\n')
 }
 
+export type EnrollmentCustomerSyncInput = {
+  tenantId: string
+  phone: string
+  nombres: string
+  apellidos: string
+  cedula: string
+}
+
 export async function processEnrollmentMessage(input: {
   db: Pick<ChatbotDb, 'chatbotEnrollmentDraft' | 'chatbotEnrollmentRequest'>
   tenantId: string
@@ -429,6 +441,10 @@ export async function processEnrollmentMessage(input: {
   draft: EnrollmentDraftState
   message: string
   catalog: OfficialCatalog
+  /** Devuelve true si la cédula ya pertenece a otro Customer de la misma empresa. */
+  isCedulaTakenByOther?: (cedula: string) => Promise<boolean>
+  /** Crea/actualiza el Customer compartido con Club para que quede reconocido en ambos sistemas. */
+  syncCustomer?: (data: EnrollmentCustomerSyncInput) => Promise<{ ok: boolean }>
 }): Promise<ProcessEnrollmentResult> {
   const { db, tenantId, instanceName, conversationKey, phone, draft, message, catalog } = input
   const historyLabel = ENROLLMENT_HISTORY_LABEL
@@ -577,6 +593,18 @@ export async function processEnrollmentMessage(input: {
           historyLabel,
         }
       }
+      if (input.isCedulaTakenByOther && (await input.isCedulaTakenByOther(cedula))) {
+        await deleteDraft()
+        return {
+          kind: 'handoff',
+          reply: 'Esa cédula ya está registrada con otro número en el gimnasio. Te derivamos con recepción para ayudarte.',
+          historyLabel,
+          handoffReason: 'cédula ya registrada con otro número',
+          handoffSummary:
+            'El cliente intentó pre-inscribirse con una cédula que ya está registrada con otro número en el gimnasio. Derivado a recepción.',
+          incidentReason: 'preinscripcion_cedula_duplicada',
+        }
+      }
       await saveDraft({ step: 'PAGO' satisfies EnrollmentStep, cedula })
       return { kind: 'continue', reply: buildEnrollmentPaymentPrompt(), historyLabel }
     }
@@ -632,6 +660,33 @@ export async function processEnrollmentMessage(input: {
       apellidos: draft.apellidos,
       cedula: draft.cedula,
       paymentMethod,
+    }
+    if (input.syncCustomer) {
+      let synced = false
+      try {
+        synced = (await input.syncCustomer({
+          tenantId,
+          phone,
+          nombres: draft.nombres,
+          apellidos: draft.apellidos,
+          cedula: draft.cedula,
+        })).ok
+      } catch {
+        synced = false
+      }
+      if (!synced) {
+        await deleteDraft()
+        return {
+          kind: 'handoff',
+          reply:
+            'No pude guardar tus datos en este momento. Te derivamos con recepción para completar tu inscripción.',
+          historyLabel,
+          handoffReason: 'no se pudo sincronizar el cliente con recepción',
+          handoffSummary:
+            'No se pudo crear/actualizar el cliente desde la pre-inscripción del bot. Revisar en recepción.',
+          incidentReason: 'preinscripcion_sync_cliente_fallida',
+        }
+      }
     }
     await db.chatbotEnrollmentRequest.create({ data: request, select: { id: true } })
     await deleteDraft()
