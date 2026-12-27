@@ -996,7 +996,8 @@ export default function ClubConfiguracionBotPage() {
                   />
                   <p className="text-xs text-white/50">
                     Usa el número completo con código de país, solo dígitos. Ese número no se registra como socio ni pasa a
-                    atención humana: siempre conversa con el bot.
+                    atención humana: siempre conversa con el bot. Si el número ya pertenece a un cliente registrado con
+                    cédula, se le aplica el aviso de privacidad como a cualquier cliente.
                   </p>
                   <p className="text-xs text-white/50">Números detectados: {parsedAdminPhones.length}</p>
                   <button

@@ -18,7 +18,7 @@ import {
 import { hasActiveClubStateReadOnly, lookupCustomerReadOnly } from './club-bridge'
 import { buildActivePromotionsOffer, type BotToolContext } from './tools'
 import { notifyHumanHandoff } from './human-notify'
-import { MAX_CORRECTIONS_PER_TENANT } from './admin-commands'
+import { MAX_CORRECTIONS_PER_TENANT, adminPhoneSkipsPrivacyGate } from './admin-commands'
 import {
   ENROLLMENT_HISTORY_LABEL,
   describeEnrollmentDraft,
@@ -317,14 +317,16 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
   const resetRequested = isResetCommand(message)
 
   // Privacidad: solo los clientes existentes con cédula requieren aceptación previa.
-  // Los leads (nombre + teléfono, sin cédula) se atienden normal.
+  // Los leads (nombre + teléfono, sin cédula) se atienden normal. El número autorizado
+  // solo omite la puerta si no es un cliente registrado con cédula.
   const clientWithCedula = isPrivacyClient(customer)
+  const adminSkipsPrivacy = adminPhoneSkipsPrivacyGate(isAdminPhone, customer)
   let consentStatus: string | null = null
   let manualResult: BotAiResult | null = null
   let manualIncidentReason: string | null = null
   let acceptedResetToBot = false
 
-  if (!isAdminPhone && customer && clientWithCedula) {
+  if (!adminSkipsPrivacy && customer && clientWithCedula) {
     const notice = await db.chatbotPrivacyNotice.findUnique({
       where: { tenantId_customerId: { tenantId: batch.tenantId, customerId: customer.id } },
       select: { status: true, noticeVersion: true, respondedAt: true },
@@ -446,7 +448,7 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
         serverAuthored: true,
       }
     }
-  } else if (!isAdminPhone && conversation.controlMode === 'PRIVACY_CONFIRM') {
+  } else if (!adminSkipsPrivacy && conversation.controlMode === 'PRIVACY_CONFIRM') {
     acceptedResetToBot = true
   }
 

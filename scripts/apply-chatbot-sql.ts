@@ -308,24 +308,6 @@ async function ensureTitanusMigration(mainUrl: string, chatbotUrl: string) {
           )
         }
       }
-      // Número interno autorizado del propietario (debe existir en ambos tenants para pruebas).
-      for (const tenantId of [demo.id, titanus.id]) {
-        for (const phone of ['593967491847']) {
-          const [exists] = await chatbot.query(
-            'SELECT id FROM ChatbotAdminPhone WHERE tenantId = ? AND phone = ? LIMIT 1',
-            [tenantId, phone]
-          )
-          if ((exists as unknown[]).length === 0) {
-            await chatbot.query(
-              'INSERT INTO ChatbotAdminPhone (id, tenantId, phone, createdAt, createdBy) VALUES (?, ?, ?, NOW(3), ?)',
-              [randomUUID(), tenantId, phone, 'MIGRACION_ADMIN']
-            )
-            console.log(
-              `[chatbot:migrate] número autorizado ${phone} agregado a ${tenantId === titanus.id ? 'titanus-gym' : 'fitzone-demo'}`
-            )
-          }
-        }
-      }
     } catch (error) {
       console.log('[chatbot:migrate] aviso copiando número autorizado/correcciones:', (error as Error).message)
     }

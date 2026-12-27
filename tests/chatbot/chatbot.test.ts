@@ -28,6 +28,7 @@ import {
 import { logChatbotIncident } from '../../lib/chatbot/incidents'
 import {
   MAX_CORRECTION_LENGTH,
+  adminPhoneSkipsPrivacyGate,
   executeAdminCommand,
   parseAdminCommand,
   validateAdminPhones,
@@ -369,6 +370,13 @@ test('número autorizado: whitelist, comandos /corregir /correcciones /borrar y 
     assert.deepEqual(validPhones.value, ['593963410409', '593999999999'])
   }
   assert.equal(validateAdminPhones(['abc']).ok, false)
+
+  // El número autorizado que ya es cliente con cédula no omite el aviso de privacidad.
+  assert.equal(adminPhoneSkipsPrivacyGate(true, { cedula: '1105106866' }), false)
+  assert.equal(adminPhoneSkipsPrivacyGate(true, { cedula: '1105-106-866' }), false)
+  assert.equal(adminPhoneSkipsPrivacyGate(true, { cedula: null }), true)
+  assert.equal(adminPhoneSkipsPrivacyGate(true, null), true)
+  assert.equal(adminPhoneSkipsPrivacyGate(false, { cedula: '1105106866' }), false)
 
   const rows: Array<{ id: string; tenantId: string; text: string }> = []
   const fakeDb = {

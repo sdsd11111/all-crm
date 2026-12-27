@@ -21,6 +21,7 @@ import { logChatbotIncident } from './incidents'
 import { recordAudit } from '@/lib/audit'
 import {
   executeAdminCommand,
+  adminPhoneSkipsPrivacyGate,
   isAuthorizedAdminPhone,
   parseAdminCommand,
   type AdminCommand,
@@ -190,8 +191,10 @@ export async function routeIncomingMessageToChatbot(
     clubState,
   })
   // El número autorizado se usa como número de pruebas: el texto pasa por el bot (salvo QR de Club).
+  // Si pertenece a un cliente registrado con cédula, se le aplican privacidad/atención humana normalmente.
+  const adminBypass = adminPhoneSkipsPrivacyGate(isAdminPhone, existingCustomer)
   const initialRoute: IngressRoute =
-    isAdminPhone && !input.hasMedia && classifiedRoute !== 'club' ? 'bot' : classifiedRoute
+    adminBypass && !input.hasMedia && classifiedRoute !== 'club' ? 'bot' : classifiedRoute
 
   // Comandos y respuestas esperadas de Club siguen su flujo original sin cambios.
   if (initialRoute === 'club') return { stop: false }
@@ -227,7 +230,7 @@ export async function routeIncomingMessageToChatbot(
   const resetRequested = isResetCommand(input.text)
   const now = new Date()
   let humanModeActive = false
-  if (!isAdminPhone) {
+  if (!adminBypass) {
     try {
       const conversation = await db.chatbotConversation.findUnique({ where: conversationWhere })
       if (conversation && conversation.controlMode === 'HUMAN') {
@@ -268,7 +271,7 @@ export async function routeIncomingMessageToChatbot(
 
   // Los números nuevos que escriben al bot se registran como lead (nombre + teléfono, sin cédula).
   // El número autorizado es interno de pruebas: nunca se registra como socio/lead.
-  if (!isAdminPhone && !existingCustomer && (route === 'bot' || route === 'audio')) {
+  if (!adminBypass && !existingCustomer && (route === 'bot' || route === 'audio')) {
     try {
       await createLeadCustomerIfMissing({
         tenantId: input.tenantId,
@@ -280,7 +283,7 @@ export async function routeIncomingMessageToChatbot(
     }
   }
 
-  return enqueueBotMessage(db, input, integration, conversationKey, conversationWhere, isAdminPhone)
+  return enqueueBotMessage(db, input, integration, conversationKey, conversationWhere, adminBypass)
 }
 
 type ChatbotDb = ReturnType<typeof getChatbotDb>

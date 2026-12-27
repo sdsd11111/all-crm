@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { isValidCedula } from '@/lib/cedula'
 import type { getChatbotDb } from './db'
 
 type ChatbotDb = ReturnType<typeof getChatbotDb>
@@ -96,6 +97,18 @@ export function formatCorrectionsList(corrections: Array<{ id: string; text: str
     `Correcciones guardadas (${corrections.length}):`,
     ...corrections.map((item, index) => `${index + 1}. [#${shortCorrectionId(item.id)}] ${item.text}`),
   ].join('\n')
+}
+
+/**
+ * El número autorizado es un número de pruebas que omite derivaciones y alta de leads,
+ * pero si pertenece a un cliente ya registrado con cédula debe pasar por el aviso de
+ * privacidad como cualquier cliente.
+ */
+export function adminPhoneSkipsPrivacyGate(
+  isAdminPhone: boolean,
+  customer: { cedula?: string | null } | null | undefined
+): boolean {
+  return isAdminPhone && !(customer && isValidCedula(customer.cedula))
 }
 
 export async function isAuthorizedAdminPhone(
