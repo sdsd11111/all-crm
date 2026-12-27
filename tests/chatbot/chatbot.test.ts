@@ -93,7 +93,6 @@ import {
   isPrivacyClient,
   isPrivacyDeletionRequest,
   resolvePrivacyPortalUrl,
-  shouldReusePendingPrivacyLink,
 } from '../../lib/chatbot/privacy-notice'
 
 const branches = [
@@ -2466,11 +2465,6 @@ test('audio: marcador técnico sin audio y transcripción Gemini', async () => {
 
 test('aviso de privacidad: enlace personalizado, hash y mensaje', () => {
   const token = 'abcDEF1234567890_-xyzABCDEFGHIJKLMNOPQRSTUV'
-  const baseNow = new Date('2026-12-26T18:00:00Z')
-  assert.equal(shouldReusePendingPrivacyLink({ status: 'PENDING', sentAt: new Date(baseNow.getTime() - 60_000) }, baseNow), true)
-  assert.equal(shouldReusePendingPrivacyLink({ status: 'PENDING', sentAt: new Date(baseNow.getTime() - 25 * 60 * 60 * 1000) }, baseNow), false)
-  assert.equal(shouldReusePendingPrivacyLink({ status: 'ACCEPTED', sentAt: baseNow }, baseNow), false)
-  assert.equal(shouldReusePendingPrivacyLink(null, baseNow), false)
   const hash = hashPrivacyToken(token)
   assert.equal(hash.length, 64)
   assert.equal(hash, hashPrivacyToken(token))

@@ -54,25 +54,6 @@ export function buildPrivacyNoticeMessage(url: string): string {
   return `Para continuar chateando necesitamos tu autorización para tratar tus datos personales. Revisa y acepta o rechaza nuestro aviso de privacidad aquí: ${url}`
 }
 
-export const PRIVACY_PENDING_LINK_WINDOW_MS = 24 * 60 * 60 * 1000
-export const PRIVACY_PENDING_REMINDER =
-  'Ya te enviamos el enlace del aviso de privacidad en los mensajes anteriores. Ábrelo y elige "Acepto el aviso" o "No acepto" para continuar. Si no quieres aceptar, en el enlace puedes elegir "No acepto".'
-
-/**
- * Si el enlace pendiente se envió hace menos de 24 h se reutiliza (no se rota el token)
- * y solo se recuerda al cliente que abra el enlace ya enviado.
- */
-export function shouldReusePendingPrivacyLink(
-  existing: { status?: string | null; sentAt?: Date | string | null } | null | undefined,
-  now: Date
-): boolean {
-  if (!existing || existing.status !== 'PENDING' || !existing.sentAt) return false
-  const sentAt = existing.sentAt instanceof Date ? existing.sentAt.getTime() : new Date(existing.sentAt).getTime()
-  if (!Number.isFinite(sentAt)) return false
-  const elapsed = now.getTime() - sentAt
-  return elapsed >= 0 && elapsed < PRIVACY_PENDING_LINK_WINDOW_MS
-}
-
 function normalizeConfirmationText(raw: string): string {
   return String(raw ?? '')
     .normalize('NFD')
@@ -153,10 +134,9 @@ export async function issuePrivacyNoticeLink(input: {
   if (existing?.status === 'ACCEPTED') return { ok: false, reason: 'accepted' }
   if (existing?.status === 'DECLINED') return { ok: false, reason: 'declined' }
   const now = new Date()
-  if (shouldReusePendingPrivacyLink(existing, now)) {
-    return { ok: true, message: PRIVACY_PENDING_REMINDER, noticeId: existing!.id }
-  }
 
+  // Siempre se emite un enlace nuevo (token rotado): el cliente recibe la URL en cada mensaje
+  // mientras su aviso siga pendiente y los enlaces anteriores dejan de ser válidos.
   const token = randomBytes(32).toString('base64url')
   const url = buildPrivacyNoticeUrl(baseUrl, token)
   const message = buildPrivacyNoticeMessage(url)
