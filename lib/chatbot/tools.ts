@@ -779,14 +779,17 @@ function consultarSedes(context: BotToolContext, args: Record<string, unknown>):
     nombre: branch.name,
     direccion: branch.address,
     esPrincipal: branch.isMain,
+    enlaceMapa: branch.mapUrl,
   }))
   const lines = branches.map((branch) => {
     const parts = [`• ${branch.name}${branch.isMain ? ' (principal)' : ''}`]
     if (branch.address) parts.push(`  Dirección: ${branch.address}`)
     if (!branch.address) parts.push('  Sin dirección publicada en el sistema.')
+    parts.push(`  Mapa: ${branch.mapUrl}`)
     return parts.join('\n')
   })
-  const card = 'Para precios consulta los planes oficiales y para horarios consulta los horarios de la sede.'
+  const card =
+    'Para precios consulta los planes oficiales y para horarios consulta los horarios de la sede. Comparte el enlace de mapa solo de la sede consultada.'
   return {
     ok: true,
     modelResult: { ok: true, sedes, nota: card },
@@ -980,9 +983,10 @@ async function consultarDistanciasSedes(
         item.durationMin !== null ? ` (aprox. ${item.durationMin} min en auto)` : ' (aprox. en línea recta)'
       }`
   )
+  const displayAddress = /https?:\/\//i.test(rawAddress) ? 'la ubicación compartida' : `"${rawAddress}"`
   const header = calculation.client.approximate
-    ? `Sedes más cercanas a "${rawAddress}" (ubicación aproximada):`
-    : `Sedes más cercanas a "${rawAddress}":`
+    ? `Sedes más cercanas a ${displayAddress} (ubicación aproximada):`
+    : `Sedes más cercanas a ${displayAddress}:`
   const nearest = calculation.branches[0]
   const note = calculation.routingApproximate
     ? 'Distancias aproximadas en línea recta; no se pudo calcular ruta en auto.'

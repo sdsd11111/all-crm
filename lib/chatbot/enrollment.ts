@@ -1,10 +1,22 @@
 import { resolveBranchByAlias, type OfficialBranchCatalog, type OfficialCatalog, type OfficialPlan } from './catalog'
 import { isValidEcuadorianCedula, normalizeCedula } from '../cedula'
+import { isCouplePlanName } from '../couple-plan'
 import type { getChatbotDb } from './db'
 
 type ChatbotDb = ReturnType<typeof getChatbotDb>
 
-export type EnrollmentStep = 'SEDE' | 'PLAN' | 'NOMBRES' | 'APELLIDOS' | 'CEDULA' | 'PAGO' | 'BANCO' | 'CAPTURA'
+export type EnrollmentStep =
+  | 'SEDE'
+  | 'PLAN'
+  | 'NOMBRES'
+  | 'APELLIDOS'
+  | 'CEDULA'
+  | 'PAREJA_NOMBRES'
+  | 'PAREJA_APELLIDOS'
+  | 'PAREJA_CEDULA'
+  | 'PAGO'
+  | 'BANCO'
+  | 'CAPTURA'
 export type EnrollmentPaymentMethod = 'CASH' | 'TRANSFER'
 
 export type EnrollmentBank = {
@@ -94,6 +106,9 @@ export type EnrollmentDraftState = {
   nombres: string | null
   apellidos: string | null
   cedula: string | null
+  partnerNombres?: string | null
+  partnerApellidos?: string | null
+  partnerCedula?: string | null
   paymentMethod: string | null
 }
 
@@ -210,6 +225,18 @@ export function buildEnrollmentCedulaPrompt(): string {
   return 'Escribe tu cédula ecuatoriana (10 dígitos, solo números).'
 }
 
+export function buildPartnerNamesPrompt(): string {
+  return 'Ahora escribe los nombres completos de la segunda persona (2 nombres). Por ejemplo: María Fernanda.'
+}
+
+export function buildPartnerSurnamesPrompt(): string {
+  return 'Ahora escribe los apellidos completos de la segunda persona (2 apellidos). Por ejemplo: López Torres.'
+}
+
+export function buildPartnerCedulaPrompt(): string {
+  return 'Escribe la cédula ecuatoriana de la segunda persona (10 dígitos, solo números).'
+}
+
 export function buildEnrollmentPaymentPrompt(): string {
   return [
     '¿Cómo prefieres pagar?',
@@ -284,6 +311,9 @@ function promptForEnrollmentStep(
   if (step === 'NOMBRES') return buildEnrollmentNamesPrompt()
   if (step === 'APELLIDOS') return buildEnrollmentSurnamesPrompt()
   if (step === 'CEDULA') return buildEnrollmentCedulaPrompt()
+  if (step === 'PAREJA_NOMBRES') return buildPartnerNamesPrompt()
+  if (step === 'PAREJA_APELLIDOS') return buildPartnerSurnamesPrompt()
+  if (step === 'PAREJA_CEDULA') return buildPartnerCedulaPrompt()
   return buildEnrollmentPaymentPrompt()
 }
 
@@ -340,12 +370,20 @@ export function buildEnrollmentStart(input: {
 
 /** Resumen del borrador para la IA (sin dígitos de cédula) y evitar re-preguntar datos ya capturados. */
 export function describeEnrollmentDraft(draft: EnrollmentDraftState): string {
+  const partnerParts = [draft.partnerNombres, draft.partnerApellidos].filter(Boolean).join(' ')
+  const hasPartnerProgress = Boolean(partnerParts || draft.partnerCedula)
   return [
     `sede: ${draft.branchName ?? 'pendiente'}`,
     `plan: ${draft.planName ?? 'pendiente'}`,
     `nombres: ${draft.nombres ?? 'pendiente'}`,
     `apellidos: ${draft.apellidos ?? 'pendiente'}`,
     `cédula: ${draft.cedula ? 'recibida' : 'pendiente'}`,
+    ...(hasPartnerProgress
+      ? [
+          `segunda persona: ${partnerParts || 'pendiente'}`,
+          `cédula segunda persona: ${draft.partnerCedula ? 'recibida' : 'pendiente'}`,
+        ]
+      : []),
     ...(draft.paymentMethod ? [`pago: ${enrollmentPaymentLabel(draft.paymentMethod)}`] : []),
   ].join('; ')
 }
@@ -519,17 +557,25 @@ export function buildEnrollmentFinalReply(input: {
   planPrice: string
   nombres: string
   apellidos: string
+  partnerNombres?: string | null
+  partnerApellidos?: string | null
   paymentMethod: EnrollmentPaymentMethod
 }): string {
   const paymentInstruction =
     input.paymentMethod === 'TRANSFER'
       ? 'Recepción validará tu comprobante de transferencia.'
       : 'El pago en efectivo lo realizas en caja al llegar.'
+  const peopleLines = [`• Nombre: ${input.nombres} ${input.apellidos}`]
+  if (input.partnerNombres || input.partnerApellidos) {
+    peopleLines.push(
+      `• Persona 2: ${[input.partnerNombres, input.partnerApellidos].filter(Boolean).join(' ')}`
+    )
+  }
   return [
     '¡Listo! Registramos tu solicitud de pre-inscripción:',
     `• Sede: ${input.branchName}`,
     `• Plan: ${input.planName} — USD ${input.planPrice}`,
-    `• Nombre: ${input.nombres} ${input.apellidos}`,
+    ...peopleLines,
     `• Pago: ${enrollmentPaymentLabel(input.paymentMethod)}`,
     '',
     paymentInstruction,
@@ -549,19 +595,27 @@ export function buildEnrollmentHandoffSummary(
     planPrice: string
     nombres: string
     apellidos: string
+    partnerNombres?: string | null
+    partnerApellidos?: string | null
     paymentMethod: EnrollmentPaymentMethod
   },
   options: { captureReceived?: boolean } = {}
 ): string {
+  const peopleLines = [`• ${input.nombres} ${input.apellidos}`]
+  if (input.partnerNombres || input.partnerApellidos) {
+    peopleLines.push(
+      `• Persona 2: ${[input.partnerNombres, input.partnerApellidos].filter(Boolean).join(' ')}`
+    )
+  }
   return [
     options.captureReceived
       ? 'Pre-inscripción registrada desde el bot (el cliente envió captura/comprobante de transferencia):'
       : 'Pre-inscripción registrada desde el bot:',
-    `• ${input.nombres} ${input.apellidos}`,
+    ...peopleLines,
     `• Sede: ${input.branchName}`,
     `• Plan: ${input.planName} (USD ${input.planPrice})`,
     `• Pago: ${enrollmentPaymentLabel(input.paymentMethod)}`,
-    '• Cédula guardada en la solicitud (ver panel /club/inscripciones).',
+    '• Cédula(s) guardada(s) en la solicitud (ver panel /club/inscripciones).',
   ].join('\n')
 }
 
@@ -746,6 +800,10 @@ export async function processEnrollmentMessage(input: {
           incidentReason: 'preinscripcion_cedula_duplicada',
         }
       }
+      if (isCouplePlanName(draft.planName)) {
+        await saveDraft({ step: 'PAREJA_NOMBRES' satisfies EnrollmentStep, cedula })
+        return { kind: 'continue', reply: buildPartnerNamesPrompt(), historyLabel }
+      }
       await saveDraft({ step: 'PAGO' satisfies EnrollmentStep, cedula })
       return { kind: 'continue', reply: buildEnrollmentPaymentPrompt(), historyLabel }
     }
@@ -758,9 +816,108 @@ export async function processEnrollmentMessage(input: {
     }
   }
 
+  if (draft.step === 'PAREJA_NOMBRES') {
+    if (looksLikeHelpOrQuestion(message)) {
+      return {
+        kind: 'help',
+        step: 'PAREJA_NOMBRES',
+        prompt: buildPartnerNamesPrompt(),
+        historyLabel,
+      }
+    }
+    const partnerNombres = normalizeEnrollmentPersonName(message)
+    if (!partnerNombres) {
+      if (!looksLikeNameAttempt(message)) {
+        return {
+          kind: 'help',
+          step: 'PAREJA_NOMBRES',
+          prompt: buildPartnerNamesPrompt(),
+          historyLabel,
+        }
+      }
+      return {
+        kind: 'continue',
+        reply: 'Necesito los 2 nombres completos de la segunda persona (solo letras). Por ejemplo: María Fernanda.',
+        historyLabel,
+      }
+    }
+    await saveDraft({ step: 'PAREJA_APELLIDOS' satisfies EnrollmentStep, partnerNombres })
+    return { kind: 'continue', reply: buildPartnerSurnamesPrompt(), historyLabel }
+  }
+
+  if (draft.step === 'PAREJA_APELLIDOS') {
+    if (looksLikeHelpOrQuestion(message)) {
+      return {
+        kind: 'help',
+        step: 'PAREJA_APELLIDOS',
+        prompt: buildPartnerSurnamesPrompt(),
+        historyLabel,
+      }
+    }
+    const partnerApellidos = normalizeEnrollmentPersonName(message)
+    if (!partnerApellidos) {
+      if (!looksLikeNameAttempt(message)) {
+        return {
+          kind: 'help',
+          step: 'PAREJA_APELLIDOS',
+          prompt: buildPartnerSurnamesPrompt(),
+          historyLabel,
+        }
+      }
+      return {
+        kind: 'continue',
+        reply: 'Necesito los 2 apellidos completos de la segunda persona (solo letras). Por ejemplo: López Torres.',
+        historyLabel,
+      }
+    }
+    await saveDraft({ step: 'PAREJA_CEDULA' satisfies EnrollmentStep, partnerApellidos })
+    return { kind: 'continue', reply: buildPartnerCedulaPrompt(), historyLabel }
+  }
+
+  if (draft.step === 'PAREJA_CEDULA') {
+    const partnerCedula = normalizeCedula(message)
+    if (partnerCedula.length >= 5) {
+      if (!isValidEcuadorianCedula(partnerCedula)) {
+        return {
+          kind: 'continue',
+          reply: 'La cédula de la segunda persona no es válida. Escribe los 10 dígitos de su cédula ecuatoriana (solo números).',
+          historyLabel,
+        }
+      }
+      if (draft.cedula && partnerCedula === draft.cedula) {
+        return {
+          kind: 'continue',
+          reply: 'La cédula de la segunda persona no puede ser la misma que la primera. Escribe la cédula de la segunda persona.',
+          historyLabel,
+        }
+      }
+      if (input.isCedulaTakenByOther && (await input.isCedulaTakenByOther(partnerCedula))) {
+        await deleteDraft()
+        return {
+          kind: 'handoff',
+          reply: 'La cédula de la segunda persona ya está registrada con otro número en el gimnasio. Te derivamos con recepción para ayudarte.',
+          historyLabel,
+          handoffReason: 'cédula de segunda persona ya registrada con otro número',
+          handoffSummary:
+            'El cliente intentó pre-inscribirse con un plan de pareja y la cédula de la segunda persona ya está registrada con otro número en el gimnasio. Derivado a recepción.',
+          incidentReason: 'preinscripcion_cedula_duplicada',
+        }
+      }
+      await saveDraft({ step: 'PAGO' satisfies EnrollmentStep, partnerCedula })
+      return { kind: 'continue', reply: buildEnrollmentPaymentPrompt(), historyLabel }
+    }
+    return {
+      kind: 'help',
+      step: 'PAREJA_CEDULA',
+      prompt: buildPartnerCedulaPrompt(),
+      historyLabel,
+    }
+  }
+
   const completeEnrollment = async (
     paymentMethod: EnrollmentPaymentMethod
   ): Promise<ProcessEnrollmentResult> => {
+    const couple = isCouplePlanName(draft.planName)
     if (
       !draft.branchId ||
       !draft.branchName ||
@@ -770,7 +927,8 @@ export async function processEnrollmentMessage(input: {
       !draft.planDurationDays ||
       !draft.nombres ||
       !draft.apellidos ||
-      !draft.cedula
+      !draft.cedula ||
+      (couple && (!draft.partnerNombres || !draft.partnerApellidos || !draft.partnerCedula))
     ) {
       await deleteDraft()
       return {
@@ -793,6 +951,13 @@ export async function processEnrollmentMessage(input: {
       nombres: draft.nombres,
       apellidos: draft.apellidos,
       cedula: draft.cedula,
+      ...(couple
+        ? {
+            partnerNombres: draft.partnerNombres,
+            partnerApellidos: draft.partnerApellidos,
+            partnerCedula: draft.partnerCedula,
+          }
+        : {}),
       paymentMethod,
     }
     if (input.syncCustomer) {

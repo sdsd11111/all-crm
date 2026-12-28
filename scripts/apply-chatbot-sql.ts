@@ -358,6 +358,7 @@ async function main() {
     'prisma/chatbot/migrations/0009_incident_log/migration.sql',
     'prisma/chatbot/migrations/0010_admin_corrections/migration.sql',
     'prisma/chatbot/migrations/0011_enrollment/migration.sql',
+    'prisma/chatbot/migrations/0012_enrollment_couple/migration.sql',
   ])
   await verifyTables(process.env.CHATBOT_DATABASE_URL || '', 'CHATBOT_DATABASE_URL', {
     ChatbotSettings: ['branches', 'humanNotifyPhones'],
@@ -366,8 +367,8 @@ async function main() {
     ChatbotIncidentLog: ['kind', 'reason', 'summary', 'userMessage', 'aiRawReply', 'details'],
     ChatbotAdminPhone: ['phone'],
     ChatbotCorrection: ['text'],
-    ChatbotEnrollmentDraft: ['step', 'conversationKey'],
-    ChatbotEnrollmentRequest: ['cedula', 'paymentMethod', 'status'],
+    ChatbotEnrollmentDraft: ['step', 'conversationKey', 'partnerNombres', 'partnerApellidos', 'partnerCedula'],
+    ChatbotEnrollmentRequest: ['cedula', 'paymentMethod', 'status', 'partnerNombres', 'partnerApellidos', 'partnerCedula'],
   })
   console.log('[chatbot:migrate] tablas del chatbot verificadas')
   await ensureTitanusMigration(

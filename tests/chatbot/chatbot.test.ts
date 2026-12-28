@@ -862,6 +862,136 @@ test('pre-inscripción: flujo guiado, cédula ecuatoriana y planes UNL/UTPL solo
   assert.equal(drafts.length, 0)
 })
 
+test('pre-inscripción de plan de pareja: pide datos de las dos personas una por una', async () => {
+  const coupleCatalog = buildOfficialCatalog(
+    [
+      ...plans,
+      {
+        id: 'p-pareja-centro',
+        name: 'Plan de pareja',
+        price: '55',
+        durationDays: 30,
+        isActive: true,
+        branchId: 'b-centro',
+      },
+    ],
+    branches,
+    'USD'
+  )
+  const drafts: Array<Record<string, any>> = []
+  const requests: Array<Record<string, any>> = []
+  const fakeDb = {
+    chatbotEnrollmentDraft: {
+      update: async ({ where, data }: any) => {
+        const key = where.tenantId_conversationKey
+        const index = drafts.findIndex(
+          (item) => item.tenantId === key.tenantId && item.conversationKey === key.conversationKey
+        )
+        if (index >= 0) drafts[index] = { ...drafts[index], ...data }
+        return drafts[index]
+      },
+      deleteMany: async ({ where }: any) => {
+        for (let index = drafts.length - 1; index >= 0; index -= 1) {
+          if (drafts[index].tenantId === where.tenantId && drafts[index].conversationKey === where.conversationKey) {
+            drafts.splice(index, 1)
+          }
+        }
+        return { count: 1 }
+      },
+    },
+    chatbotEnrollmentRequest: {
+      create: async ({ data }: any) => {
+        const id = `req-${requests.length + 1}`
+        requests.push({ ...data, id })
+        return { id }
+      },
+    },
+  } as unknown as Parameters<typeof processEnrollmentMessage>[0]['db']
+
+  drafts.push({
+    tenantId: 'tenant-demo',
+    instanceName: 'inst-demo',
+    conversationKey: 'ck-pareja',
+    step: 'SEDE',
+    branchId: null,
+    branchName: null,
+    planId: null,
+    planName: null,
+    planPrice: null,
+    planDurationDays: null,
+    nombres: null,
+    apellidos: null,
+    cedula: null,
+    partnerNombres: null,
+    partnerApellidos: null,
+    partnerCedula: null,
+    paymentMethod: null,
+  })
+  const run = (message: string) =>
+    processEnrollmentMessage({
+      db: fakeDb,
+      tenantId: 'tenant-demo',
+      instanceName: 'inst-demo',
+      conversationKey: 'ck-pareja',
+      phone: '593900000000',
+      draft: drafts[0] as any,
+      message,
+      catalog: coupleCatalog,
+    })
+
+  const sede = await run('Centro')
+  assert.equal(sede.kind, 'continue')
+  assert.match(sede.reply, /Plan de pareja/)
+  assert.equal(drafts[0].step, 'PLAN')
+
+  await run('Plan de pareja')
+  assert.equal(drafts[0].step, 'NOMBRES')
+  await run('Juan Carlos')
+  assert.equal(drafts[0].step, 'APELLIDOS')
+  await run('Pérez Gómez')
+  assert.equal(drafts[0].step, 'CEDULA')
+
+  const firstCedula = await run('1102030408')
+  assert.equal(firstCedula.kind, 'continue')
+  assert.match(firstCedula.reply, /segunda persona/)
+  assert.match(firstCedula.reply, /2 nombres/)
+  assert.equal(drafts[0].step, 'PAREJA_NOMBRES')
+
+  await run('María Fernanda')
+  assert.equal(drafts[0].step, 'PAREJA_APELLIDOS')
+  assert.equal(drafts[0].partnerNombres, 'María Fernanda')
+  await run('López Torres')
+  assert.equal(drafts[0].step, 'PAREJA_CEDULA')
+  assert.equal(drafts[0].partnerApellidos, 'López Torres')
+
+  const sameCedula = await run('1102030408')
+  assert.equal(sameCedula.kind, 'continue')
+  assert.match(sameCedula.reply, /no puede ser la misma que la primera/)
+  assert.equal(drafts[0].step, 'PAREJA_CEDULA')
+
+  const secondCedula = await run('1105106866')
+  assert.equal(secondCedula.kind, 'continue')
+  assert.match(secondCedula.reply, /Efectivo en caja/)
+  assert.equal(drafts[0].step, 'PAGO')
+  assert.equal(drafts[0].partnerCedula, '1105106866')
+
+  const finished = await run('1')
+  assert.equal(finished.kind, 'registered')
+  if (finished.kind === 'registered') {
+    assert.match(finished.reply, /Persona 2: María Fernanda López Torres/)
+    assert.match(finished.handoffSummary, /Persona 2: María Fernanda López Torres/)
+    assert.equal(finished.handoffSummary.includes('1102030408'), false)
+    assert.equal(finished.handoffSummary.includes('1105106866'), false)
+  }
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].nombres, 'Juan Carlos')
+  assert.equal(requests[0].partnerNombres, 'María Fernanda')
+  assert.equal(requests[0].partnerApellidos, 'López Torres')
+  assert.equal(requests[0].partnerCedula, '1105106866')
+  assert.equal(requests[0].paymentMethod, 'CASH')
+  assert.equal(drafts.length, 0)
+})
+
 test('aviso a humanos: mensaje de notificación para números internos', () => {
   const human = buildHumanHandoffNotification({
     tenantName: 'Titanus Gym',
@@ -1634,15 +1764,24 @@ test('consultar_sedes: dirección oficial por sede, sin teléfono, precios ni ho
   const centro = executeBotTool('consultar_sedes', { sede: 'Centro' }, toolContext)
   assert.equal(centro.ok, true)
   const centroData = centro.modelResult as {
-    sedes: Array<{ nombre: string; direccion: string | null; esPrincipal: boolean }>
+    sedes: Array<{ nombre: string; direccion: string | null; esPrincipal: boolean; enlaceMapa: string }>
     nota: string
   }
   assert.equal(centroData.sedes.length, 1)
   assert.equal(centroData.sedes[0].direccion, 'Av. Orillas del Zamora y Segundo Puertas Moreno, Loja')
   assert.equal('telefono' in centroData.sedes[0], false)
+  assert.match(centroData.sedes[0].enlaceMapa, /^https:\/\/www\.google\.com\/maps\/search\/\?api=1&query=/)
   assert.match(centro.publicSummary ?? '', /Dirección:/)
+  assert.match(centro.publicSummary ?? '', /Mapa: https:\/\/www\.google\.com\/maps\/search\//)
+  assert.equal((centro.publicSummary ?? '').match(/https:\/\//g)?.length, 1)
   assert.doesNotMatch(centro.publicSummary ?? '', /Teléfono:|593/)
   assert.doesNotMatch(centro.publicSummary ?? '', /\$30/)
+  const mapReply = validateBotReply(
+    { reply: `Esta es la dirección de Centro: ${centroData.sedes[0].enlaceMapa}`, handoff: false },
+    makeAiContext()
+  )
+  assert.equal(mapReply.handoff, false)
+  assert.match(mapReply.reply, /google\.com\/maps\/search/)
 
   const suro = executeBotTool('consultar_sedes', { sede: 'Sur' }, toolContext)
   assert.match(suro.publicSummary ?? '', /Av\. Pío Jaramillo/)
@@ -1654,6 +1793,7 @@ test('consultar_sedes: dirección oficial por sede, sin teléfono, precios ni ho
   const all = executeBotTool('consultar_sedes', {}, toolContext)
   assert.equal((all.modelResult as { sedes: unknown[] }).sedes.length, 3)
   assert.doesNotMatch(all.publicSummary ?? '', /Teléfono:|593/)
+  assert.equal((all.publicSummary ?? '').match(/https:\/\/www\.google\.com\/maps/g)?.length, 3)
 })
 
 test('admin lenguaje natural: cambia horario semanal, excepciones y promociones con validación', async () => {
@@ -1980,6 +2120,50 @@ test('calcular_distancia_sedes: geocodifica la dirección del cliente y ordena s
   assert.equal(boundedData.sedes[0].nombre, 'Centro')
   assert.equal(boundedData.sedes.find((sede) => sede.nombre === 'Centro')?.distanciaKm, 0.5)
   assert.equal(boundedRequests.some((url) => url.includes('bounded=1')), true)
+
+  // Enlaces de Google Maps: coordenadas directas y enlaces cortos expandidos.
+  const mapsRequests: string[] = []
+  const mapsFetch = (async (input: RequestInfo | URL) => {
+    const url = String(input)
+    mapsRequests.push(url)
+    if (url === 'https://maps.app.goo.gl/SDWVsCtBEJQsnWxZ7') {
+      return {
+        url: 'https://www.google.com/maps/place/Titanus+Fitness/@-3.9937509,-79.1998474,17z/data=abc',
+        text: async () => '',
+      } as unknown as Response
+    }
+    if (url.startsWith('https://osrm.test/table/v1/driving/')) {
+      return new Response(JSON.stringify({ code: 'Ok', distances: [[500, 4000, 2500]], durations: [[60, 300, 240]] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    throw new Error(`URL inesperada: ${url}`)
+  }) as typeof fetch
+  const longMapsLink = await executeBotToolAsync(
+    'calcular_distancia_sedes',
+    { direccion: 'https://www.google.com/maps/place/Titanus+Fitness/@-3.9937509,-79.1998474,17z' },
+    geoContext,
+    { ...options, fetchImpl: mapsFetch }
+  )
+  assert.equal(longMapsLink.ok, true)
+  assert.match(longMapsLink.publicSummary ?? '', /Sedes más cercanas a la ubicación compartida/)
+  assert.doesNotMatch(longMapsLink.publicSummary ?? '', /https?:\/\//)
+  assert.equal(mapsRequests.some((url) => url.includes('nominatim')), false)
+
+  mapsRequests.length = 0
+  const shortMapsLink = await executeBotToolAsync(
+    'calcular_distancia_sedes',
+    { direccion: 'Mira mi ubicación https://maps.app.goo.gl/SDWVsCtBEJQsnWxZ7' },
+    geoContext,
+    { ...options, fetchImpl: mapsFetch }
+  )
+  assert.equal(shortMapsLink.ok, true)
+  assert.equal(mapsRequests[0], 'https://maps.app.goo.gl/SDWVsCtBEJQsnWxZ7')
+  assert.equal(mapsRequests.some((url) => url.includes('nominatim')), false)
+  assert.match(shortMapsLink.publicSummary ?? '', /Sedes más cercanas a la ubicación compartida/)
+  const linksData = shortMapsLink.modelResult as { sedes: Array<{ nombre: string; distanciaKm: number }> }
+  assert.equal(linksData.sedes[0].nombre, 'Centro')
 
   const missingAddress = await executeBotToolAsync('calcular_distancia_sedes', {}, geoContext, options)
   assert.equal(missingAddress.ok, false)

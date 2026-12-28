@@ -35,7 +35,14 @@ export type OfficialBranchCatalog = {
   phone: string | null
   latitude: number | null
   longitude: number | null
+  mapUrl: string
   plans: OfficialPlan[]
+}
+
+function buildBranchMapUrl(name: string, address: string | null): string {
+  const base = address?.trim() || name.trim()
+  const query = /\bloja\b/i.test(base) ? base : `${base}, Loja, Ecuador`
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`
 }
 
 export type OfficialCatalog = {
@@ -151,6 +158,7 @@ export function buildOfficialCatalog(
         phone: branch.phone?.trim() || null,
         latitude: Number.isFinite(latitude) ? latitude : null,
         longitude: Number.isFinite(longitude) ? longitude : null,
+        mapUrl: buildBranchMapUrl(branch.name, branch.address?.trim() || null),
         plans: branchPlans,
       }
     }),

@@ -154,6 +154,104 @@ async function geocodeQuery(
   }
 }
 
+function findGoogleMapsUrl(text: string): string | null {
+  for (const match of text.matchAll(/https?:\/\/[^\s<>"']+/gi)) {
+    const candidate = match[0].replace(/[.,;]+$/, '')
+    try {
+      const url = new URL(candidate)
+      const host = url.hostname.toLowerCase()
+      if (host === 'maps.app.goo.gl') return candidate
+      if (host === 'goo.gl' && url.pathname.startsWith('/maps')) return candidate
+      if (/(^|\.)google\.[a-z.]+$/.test(host) && url.pathname.startsWith('/maps')) return candidate
+    } catch {
+      // No es una URL válida; seguir con el texto.
+    }
+  }
+  return null
+}
+
+function parseMapsCoordinates(text: string): GeoPoint | null {
+  let decoded = text
+  try {
+    decoded = decodeURIComponent(text)
+  } catch {
+    // Mantener el texto original si tiene porcentajes inválidos.
+  }
+  const patterns = [
+    /@(-?\d{1,2}\.\d+),(-?\d{1,2}\.\d+)/,
+    /!3d(-?\d{1,2}\.\d+)!4d(-?\d{1,2}\.\d+)/,
+    /[?&](?:q|ll|sll|query|center|destination)=(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,2}\.\d+)/i,
+  ]
+  for (const pattern of patterns) {
+    const match = decoded.match(pattern)
+    if (!match) continue
+    const point = { latitude: Number(match[1]), longitude: Number(match[2]) }
+    if (isValidPoint(point)) return point
+  }
+  return null
+}
+
+function mapsPlaceQuery(urlString: string): string | null {
+  try {
+    const url = new URL(urlString)
+    const placeMatch = url.pathname.match(/\/maps\/place\/([^/@]+)/i)
+    if (placeMatch) {
+      const place = decodeURIComponent(placeMatch[1].replace(/\+/g, ' ')).trim()
+      if (place) return place
+    }
+    const query = url.searchParams.get('q') || url.searchParams.get('query')
+    if (query && !/^-?\d+(\.\d+)?\s*,\s*-?\d+(\.\d+)?$/.test(query.trim())) {
+      return query.replace(/\+/g, ' ').trim() || null
+    }
+  } catch {
+    // URL inválida.
+  }
+  return null
+}
+
+async function geocodeGoogleMapsLink(
+  rawAddress: string,
+  fetchImpl: typeof fetch,
+  env: Record<string, string | undefined>
+): Promise<GeocodedClientLocation | null> {
+  const mapsUrl = findGoogleMapsUrl(rawAddress)
+  if (!mapsUrl) return null
+  const directPoint = parseMapsCoordinates(mapsUrl)
+  if (directPoint) {
+    return { ...directPoint, label: 'Ubicación compartida por Google Maps', approximate: false }
+  }
+
+  let finalUrl = mapsUrl
+  let bodyText = ''
+  try {
+    const response = await fetchImpl(mapsUrl, {
+      method: 'GET',
+      redirect: 'follow',
+      signal: AbortSignal.timeout(GEO_TIMEOUT_MS),
+      headers: {
+        'User-Agent': envValue(env, 'CHATBOT_GEO_USER_AGENT', DEFAULT_USER_AGENT),
+        Accept: 'text/html,application/xhtml+xml',
+      },
+    })
+    if (response.url) finalUrl = response.url
+    bodyText = await response.text().catch(() => '')
+  } catch {
+    // Si no se puede expandir el enlace, se intenta con la URL original.
+  }
+
+  const expandedPoint = parseMapsCoordinates(finalUrl) ?? parseMapsCoordinates(bodyText.slice(0, 250000))
+  if (expandedPoint) {
+    return { ...expandedPoint, label: 'Ubicación compartida por Google Maps', approximate: false }
+  }
+
+  const placeQuery = mapsPlaceQuery(finalUrl) ?? mapsPlaceQuery(mapsUrl)
+  if (placeQuery) {
+    const point = await geocodeQuery(withLocality(placeQuery), fetchImpl, env)
+    if (point) return { ...point, approximate: false }
+  }
+  return null
+}
+
 export async function geocodeClientAddress(
   rawAddress: string,
   options: DistanceOptions = {}
@@ -163,6 +261,9 @@ export async function geocodeClientAddress(
   const fetchImpl = options.fetchImpl ?? fetch
   const env = options.env ?? process.env
   const sleep = options.sleep ?? defaultSleep
+
+  const mapsLocation = await geocodeGoogleMapsLink(address, fetchImpl, env)
+  if (mapsLocation) return mapsLocation
 
   const exact = await geocodeQuery(withLocality(address), fetchImpl, env)
   if (exact) return { ...exact, approximate: false }
