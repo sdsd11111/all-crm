@@ -54,6 +54,10 @@ export function buildPrivacyNoticeMessage(url: string): string {
   return `Para continuar chateando necesitamos tu autorización para tratar tus datos personales. Revisa y acepta o rechaza nuestro aviso de privacidad aquí: ${url}`
 }
 
+export function buildPrivacyEditMessage(url: string): string {
+  return `Aquí tienes tu enlace personal para revisar o cambiar tus autorizaciones de privacidad (puedes desmarcar los usos que quieras y guardar los cambios): ${url}`
+}
+
 function normalizeConfirmationText(raw: string): string {
   return String(raw ?? '')
     .normalize('NFD')
@@ -169,6 +173,37 @@ export async function issuePrivacyNoticeLink(input: {
     select: { id: true },
   })
   return { ok: true, message, noticeId: created.id }
+}
+
+/**
+ * Emite un enlace nuevo en modo edición para un cliente que ya aceptó el aviso.
+ * Mantiene el estado ACCEPTED (el chat sigue normal) y rota el token: el enlace anterior deja de servir.
+ */
+export async function issuePrivacyEditLink(input: {
+  tenantId: string
+  customerId: string
+  env?: Record<string, string | undefined>
+}): Promise<
+  | { ok: true; message: string; noticeId: string }
+  | { ok: false; reason: 'not_configured' | 'not_accepted' }
+> {
+  const env = input.env ?? process.env
+  const baseUrl = resolvePrivacyPortalUrl(env)
+  if (!baseUrl) return { ok: false, reason: 'not_configured' }
+
+  const db = getChatbotDb()
+  const existing = await db.chatbotPrivacyNotice.findUnique({
+    where: { tenantId_customerId: { tenantId: input.tenantId, customerId: input.customerId } },
+  })
+  if (!existing || existing.status !== 'ACCEPTED') return { ok: false, reason: 'not_accepted' }
+
+  const token = randomBytes(32).toString('base64url')
+  const url = buildPrivacyNoticeUrl(baseUrl, token)
+  await db.chatbotPrivacyNotice.update({
+    where: { id: existing.id },
+    data: { tokenHash: hashPrivacyToken(token), sentAt: new Date() },
+  })
+  return { ok: true, message: buildPrivacyEditMessage(url), noticeId: existing.id }
 }
 
 export async function storePendingPrivacyMessage(

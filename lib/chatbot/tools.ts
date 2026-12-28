@@ -27,6 +27,10 @@ export type BotToolContext = {
   customer: ToolCustomerAccount | null
   generalInfo?: GeneralInfo | null
   privacyConsentStatus?: string | null
+  /** Emite el enlace de edición de usos de privacidad para el cliente actual (lo provee el worker). */
+  requestPrivacyEditLink?: () => Promise<
+    { ok: true; message: string } | { ok: false; reason: string }
+  >
 }
 
 export type BotToolControlMode = 'HUMAN' | 'PRIVACY_HOLD' | 'PRIVACY_CONFIRM'
@@ -176,7 +180,7 @@ export const BOT_TOOL_DEFINITIONS: BotToolDefinition[] = [
     function: {
       name: 'derivar_privacidad',
       description:
-        'Deriva a recepción una solicitud de privacidad, retiro de fotos, oposición o baja de mensajes publicitarios, sin IA ni memoria comercial. Para que un cliente que ya aceptó elimine/borre sus datos usa solicitar_baja_privacidad.',
+        'Deriva a recepción una solicitud de privacidad, oposición o queja sobre contenido ya publicado, sin IA ni memoria comercial. Si el cliente ya aceptó el aviso y solo quiere revisar, cambiar o retirar sus usos opcionales usa editar_privacidad. Para que un cliente que ya aceptó elimine/borre sus datos usa solicitar_baja_privacidad.',
       parameters: { type: 'object', properties: {}, additionalProperties: false },
     },
   },
@@ -204,6 +208,15 @@ export const BOT_TOOL_DEFINITIONS: BotToolDefinition[] = [
       name: 'solicitar_baja_privacidad',
       description:
         'Inicia la baja o eliminación de datos del cliente actual cuando dice "ya no quiero que usen mis datos", "borren todo", "eliminen mis datos" o similar. El servidor pedirá confirmación antes de borrar. Solo aplica a clientes que ya aceptaron el aviso de privacidad.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'editar_privacidad',
+      description:
+        'Envía al cliente actual su enlace personal para revisar, marcar o desmarcar los usos opcionales de su aviso de privacidad ya aceptado (por ejemplo si quiere dejar de recibir promociones, retirar el uso de su imagen o cambiar sus autorizaciones). Úsala solo cuando el cliente pida explícitamente cambiar, revisar o retirar sus autorizaciones o usos de privacidad; no la uses por menciones sueltas de fotos, imágenes o publicidad. Para eliminar o borrar todos sus datos usa solicitar_baja_privacidad.',
       parameters: { type: 'object', properties: {}, additionalProperties: false },
     },
   },
@@ -248,6 +261,10 @@ export const PRIVACY_DELETE_CONFIRM_PROMPT =
   '¿Estás seguro de que quieres que eliminemos tus datos? Responde SÍ para confirmar o NO para cancelar.'
 export const PRIVACY_DELETE_NOT_ACCEPTED_REPLY =
   'Para eliminar tus datos primero necesitas haber aceptado el aviso de privacidad. Te derivamos con recepción para ayudarte.'
+export const PRIVACY_EDIT_NOT_ACCEPTED_REPLY =
+  'No tienes un aviso de privacidad aceptado para editar en este momento. Te derivamos con recepción para ayudarte.'
+export const PRIVACY_EDIT_LINK_FAILED_REPLY =
+  'No pude generar tu enlace de privacidad en este momento. Te derivamos con recepción para ayudarte.'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const DATE_PATTERN = /^20\d\d-\d\d-\d\d$/
@@ -1006,6 +1023,38 @@ export async function executeBotToolAsync(
 ): Promise<ToolExecutionResult> {
   if (name === 'calcular_distancia_sedes') {
     return consultarDistanciasSedes(context, rawArgs, options)
+  }
+  if (name === 'editar_privacidad') {
+    if (context.privacyConsentStatus !== 'ACCEPTED' || !context.requestPrivacyEditLink) {
+      return {
+        ok: true,
+        directReply: PRIVACY_EDIT_NOT_ACCEPTED_REPLY,
+        handoff: true,
+        controlMode: 'HUMAN',
+        handoffReason: 'ia: edición de privacidad sin aviso aceptado',
+      }
+    }
+    try {
+      const link = await context.requestPrivacyEditLink()
+      if (link.ok) {
+        return { ok: true, directReply: link.message }
+      }
+      return {
+        ok: true,
+        directReply: PRIVACY_EDIT_LINK_FAILED_REPLY,
+        handoff: true,
+        controlMode: 'HUMAN',
+        handoffReason: `ia: enlace de edición de privacidad falló (${link.reason})`,
+      }
+    } catch {
+      return {
+        ok: true,
+        directReply: PRIVACY_EDIT_LINK_FAILED_REPLY,
+        handoff: true,
+        controlMode: 'HUMAN',
+        handoffReason: 'ia: error generando enlace de edición de privacidad',
+      }
+    }
   }
   return executeBotTool(name, rawArgs, context)
 }

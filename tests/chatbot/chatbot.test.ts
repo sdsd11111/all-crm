@@ -1345,9 +1345,10 @@ test('herramientas registradas: catálogo de tools sin datos de tenant en argume
     'derivar_privacidad',
     'derivar_humano',
     'solicitar_baja_privacidad',
+    'editar_privacidad',
     'iniciar_inscripcion',
   ])
-  assert.equal(BOT_TOOL_DEFINITIONS.length, 13)
+  assert.equal(BOT_TOOL_DEFINITIONS.length, 14)
   assert.equal(BOT_TOOL_NAMES.includes('reiniciar_conversacion'), false)
   for (const definition of BOT_TOOL_DEFINITIONS) {
     assert.equal(definition.type, 'function')
@@ -1767,12 +1768,56 @@ test('derivar_privacidad y derivar_humano: control del servidor; reinicio solo p
   assert.equal(unknown.ok, false)
 })
 
+test('editar_privacidad: enlace personal de edición solo para un aviso ya aceptado', async () => {
+  const editUrl = 'https://titanusfitness.com/privacidad?t=tokenEdicion1234567890abcdef'
+  const accepted = await executeBotToolAsync(
+    'editar_privacidad',
+    {},
+    {
+      ...toolContext,
+      privacyConsentStatus: 'ACCEPTED',
+      requestPrivacyEditLink: async () => ({ ok: true, message: `Aquí tienes tu enlace: ${editUrl}` }),
+    }
+  )
+  assert.equal(accepted.ok, true)
+  assert.equal(accepted.handoff, undefined)
+  assert.equal(accepted.controlMode, undefined)
+  assert.match(accepted.directReply ?? '', /privacidad\?t=/)
+
+  const notAccepted = await executeBotToolAsync(
+    'editar_privacidad',
+    {},
+    {
+      ...toolContext,
+      privacyConsentStatus: 'PENDING',
+      requestPrivacyEditLink: async () => ({ ok: true, message: 'no debería usarse' }),
+    }
+  )
+  assert.equal(notAccepted.handoff, true)
+  assert.equal(notAccepted.controlMode, 'HUMAN')
+  assert.match(notAccepted.directReply ?? '', /No tienes un aviso de privacidad aceptado/)
+
+  const failed = await executeBotToolAsync(
+    'editar_privacidad',
+    {},
+    {
+      ...toolContext,
+      privacyConsentStatus: 'ACCEPTED',
+      requestPrivacyEditLink: async () => ({ ok: false, reason: 'not_configured' }),
+    }
+  )
+  assert.equal(failed.handoff, true)
+  assert.equal(failed.controlMode, 'HUMAN')
+  assert.match(failed.directReply ?? '', /No pude generar tu enlace de privacidad/)
+})
+
 test('IA con herramientas: prompt sin catálogo ni datos de socio y parseo compatible', () => {
   const prompt = buildSystemPrompt(makeAiContext())
   assert.match(prompt, /consultar_planes/)
   assert.match(prompt, /No tienes acceso directo a saldos/)
   assert.match(prompt, /Nunca inventes/)
-  assert.match(prompt, /en el mismo turno llama a derivar_privacidad y a las herramientas comerciales/)
+  assert.match(prompt, /en el mismo turno llama a derivar_privacidad \(o a editar_privacidad si el cliente ya aceptó y solo quiere cambiar sus usos\) y a las herramientas comerciales/)
+  assert.match(prompt, /pide revisar, cambiar, quitar, desmarcar o retirar sus autorizaciones o usos de privacidad.*usa editar_privacidad/)
   assert.match(prompt, /en el mismo turno llama a derivar_humano y a las herramientas comerciales/)
   assert.match(prompt, /solicitar_baja_privacidad/)
   assert.match(prompt, /Mensualidad Estándar \(plan base\)/)
@@ -1921,7 +1966,7 @@ test('IA con herramientas: loop de tool calling, respuesta sensible directa y pr
     assert.equal(result.handoff, false)
     assert.equal(requests.length, 2)
     assert.match(requests[0].url, /^https:\/\/api\.groq\.com\/openai\/v1\/chat\/completions$/)
-    assert.equal((requests[0].body.tools as unknown[]).length, 13)
+    assert.equal((requests[0].body.tools as unknown[]).length, 14)
     assert.equal(requests[0].body.response_format, undefined)
 
     const firstPayload = JSON.stringify(requests[0].body)
@@ -2127,7 +2172,7 @@ test('IA con herramientas: loop de tool calling, respuesta sensible directa y pr
     const result = await generateBotReply(makeAiContext({ message: 'hola' }), fakeFetch)
     assert.match(requestedUrl, /^https:\/\/api\.deepseek\.com\/chat\/completions$/)
     assert.equal(requestBody.model, 'deepseek-chat')
-    assert.equal((requestBody.tools as unknown[]).length, 13)
+    assert.equal((requestBody.tools as unknown[]).length, 14)
     assert.equal(result.reply, 'Hola desde DeepSeek')
     assert.equal(result.handoff, false)
   } finally {
@@ -2526,6 +2571,10 @@ test('consentimiento de privacidad: cliente con cédula vs lead y confirmación 
     '¿Cuánto cuesta el plan mensual?',
     'Retiren mi foto de los anuncios',
     'Quiero cancelar mi membresía',
+    'foto',
+    'quiero una foto',
+    '¿tienen fotos del gimnasio?',
+    'Quiero cambiar mis autorizaciones de privacidad',
   ]) {
     assert.equal(isPrivacyDeletionRequest(phrase), false, `no debía detectar: ${phrase}`)
   }

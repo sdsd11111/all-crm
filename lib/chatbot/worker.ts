@@ -41,6 +41,7 @@ import {
   classifyPrivacyConfirmation,
   isPrivacyClient,
   isPrivacyDeletionRequest,
+  issuePrivacyEditLink,
   issuePrivacyNoticeLink,
   recordPrivacyWithdrawalAudit,
   storePendingPrivacyMessage,
@@ -594,6 +595,16 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
           wallet: customer.wallet,
         }
       : null,
+    ...(customer && clientWithCedula
+      ? {
+          requestPrivacyEditLink: async () => {
+            const link = await issuePrivacyEditLink({ tenantId: batch.tenantId, customerId: customer.id })
+            return link.ok
+              ? { ok: true as const, message: link.message }
+              : { ok: false as const, reason: link.reason }
+          },
+        }
+      : {}),
   }
   const context: BotAiContext = {
     tenantName: tenant.name,
