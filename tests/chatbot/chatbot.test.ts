@@ -1923,6 +1923,63 @@ test('calcular_distancia_sedes: geocodifica la dirección del cliente y ordena s
   assert.equal(requests.filter((url) => url.startsWith('https://nominatim.test')).length, 3)
   assert.equal(requests.filter((url) => url.startsWith('https://osrm.test')).length, 1)
   assert.equal(requests.some((url) => url.includes('tenantId')), false)
+  // Las búsquedas quedan acotadas a Loja ciudad para no resolver referencias en otro cantón.
+  assert.equal(
+    requests.filter((url) => url.startsWith('https://nominatim.test')).every((url) => url.includes('bounded=1')),
+    true
+  )
+  assert.equal(
+    requests.filter((url) => url.startsWith('https://nominatim.test')).every((url) => url.includes('viewbox=')),
+    true
+  )
+
+  // Regresión: "Juan José Peña y Mercadillo" debe resolverse en Loja ciudad, no en Puyango.
+  const boundedRequests: string[] = []
+  const boundedFetch = (async (input: RequestInfo | URL) => {
+    const url = String(input)
+    boundedRequests.push(url)
+    if (url.startsWith('https://nominatim.test/search')) {
+      const q = new URL(url).searchParams.get('q') || ''
+      const bounded = new URL(url).searchParams.get('bounded') === '1'
+      if (q.includes('Juan Jose Peña, Loja') || q.includes('Juan jose peña, Loja')) {
+        return new Response(JSON.stringify([{ lat: '-3.9965789', lon: '-79.1992848', display_name: 'Juan Jose Peña, Loja' }]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      if (q.includes('mercadillo, Loja')) {
+        return new Response(
+          JSON.stringify([
+            bounded
+              ? { lat: '-4.0013764', lon: '-79.2022408', display_name: 'Alonso de Mercadillo, Loja' }
+              : { lat: '-4.0233934', lon: '-79.9779191', display_name: 'Mercadillo, Puyango' },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      }
+      return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
+    if (url.startsWith('https://osrm.test/table/v1/driving/')) {
+      return new Response(JSON.stringify({ code: 'Ok', distances: [[500, 4000, 2500]], durations: [[60, 300, 240]] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    throw new Error(`URL inesperada: ${url}`)
+  }) as typeof fetch
+  const boundedResult = await executeBotToolAsync(
+    'calcular_distancia_sedes',
+    { direccion: 'Juan jose peña y mercadillo' },
+    geoContext,
+    { ...options, fetchImpl: boundedFetch }
+  )
+  assert.equal(boundedResult.ok, true)
+  const boundedData = boundedResult.modelResult as {
+    sedes: Array<{ nombre: string; distanciaKm: number }>
+  }
+  assert.equal(boundedData.sedes[0].nombre, 'Centro')
+  assert.equal(boundedData.sedes.find((sede) => sede.nombre === 'Centro')?.distanciaKm, 0.5)
+  assert.equal(boundedRequests.some((url) => url.includes('bounded=1')), true)
 
   const missingAddress = await executeBotToolAsync('calcular_distancia_sedes', {}, geoContext, options)
   assert.equal(missingAddress.ok, false)

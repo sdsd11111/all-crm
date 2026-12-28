@@ -44,6 +44,11 @@ export type DistanceOptions = {
 const DEFAULT_NOMINATIM_URL = 'https://nominatim.openstreetmap.org'
 const DEFAULT_OSRM_URL = 'https://router.project-osrm.org'
 const DEFAULT_USER_AGENT = 'TitanusChatbot/1.0 (https://titanusfitness.com)'
+/**
+ * Caja de búsqueda de Loja ciudad (izquierda, arriba, derecha, abajo) para evitar que
+ * referencias cortas como "mercadillo" se resuelvan en otro cantón de la provincia.
+ */
+const DEFAULT_NOMINATIM_VIEWBOX = '-79.35,-3.88,-79.10,-4.12'
 const GEO_TIMEOUT_MS = 9000
 
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
@@ -120,7 +125,9 @@ async function geocodeQuery(
 ): Promise<(GeoPoint & { label: string }) | null> {
   const base = envValue(env, 'NOMINATIM_BASE_URL', DEFAULT_NOMINATIM_URL)
   const userAgent = envValue(env, 'CHATBOT_GEO_USER_AGENT', DEFAULT_USER_AGENT)
-  const url = `${base}/search?format=jsonv2&limit=1&countrycodes=ec&accept-language=es&q=${encodeURIComponent(query)}`
+  const viewbox = envValue(env, 'NOMINATIM_VIEWBOX', DEFAULT_NOMINATIM_VIEWBOX)
+  const boundedParam = viewbox ? `&viewbox=${encodeURIComponent(viewbox)}&bounded=1` : ''
+  const url = `${base}/search?format=jsonv2&limit=1&countrycodes=ec&accept-language=es${boundedParam}&q=${encodeURIComponent(query)}`
   try {
     const response = await fetchImpl(url, {
       method: 'GET',
