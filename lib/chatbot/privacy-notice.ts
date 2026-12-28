@@ -123,6 +123,8 @@ export async function issuePrivacyNoticeLink(input: {
   tenantId: string
   customerId: string
   env?: Record<string, string | undefined>
+  /** Conserva el último mensaje pendiente cuando el cliente pide su enlace desde la web. */
+  preservePendingMessage?: boolean
 }): Promise<
   | { ok: true; message: string; noticeId: string }
   | { ok: false; reason: 'not_configured' | 'accepted' | 'declined' }
@@ -155,8 +157,7 @@ export async function issuePrivacyNoticeLink(input: {
         sentAt: now,
         respondedAt: null,
         withdrawnAt: null,
-        pendingMessage: null,
-        pendingMessageAt: null,
+        ...(input.preservePendingMessage ? {} : { pendingMessage: null, pendingMessageAt: null }),
       },
     })
     return { ok: true, message, noticeId: existing.id }
