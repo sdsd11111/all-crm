@@ -98,7 +98,7 @@ function settingsForBranch(settings: ChatbotSettings, branchId: string | null): 
 
 function plansListText(branch: OfficialBranchCatalog, currency: string): string {
   return branch.plans
-    .map((plan) => `• ${plan.name} — USD ${plan.price} (${plan.durationDays} días)`)
+    .map((plan) => `• ${plan.name} — USD ${plan.price}`)
     .join('\n')
 }
 
@@ -248,7 +248,7 @@ function planReplyForBranch(
       intent: 'plan',
       planId: plan.id,
       officialPrice: plan.price,
-      reply: `${branch.name} · ${plan.name} · USD ${plan.price} · duración ${plan.durationDays} días. Precio oficial vigente en ALLCRM.`,
+      reply: `${branch.name} · ${plan.name} · USD ${plan.price}. Precio oficial vigente en ALLCRM.`,
     }
   }
 
@@ -257,7 +257,7 @@ function planReplyForBranch(
       ...base,
       intent: 'plan_options',
       reply: `En ${branch.name} hay varias opciones que coinciden:\n${matches
-        .map((plan) => `• ${plan.name} — USD ${plan.price} (${plan.durationDays} días)`)
+        .map((plan) => `• ${plan.name} — USD ${plan.price}`)
         .join('\n')}\n¿Cuál te interesa?`,
     }
   }

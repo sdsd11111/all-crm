@@ -1,11 +1,46 @@
-import type { OfficialBranchCatalog, OfficialCatalog, OfficialPlan } from './catalog'
+import { resolveBranchByAlias, type OfficialBranchCatalog, type OfficialCatalog, type OfficialPlan } from './catalog'
 import { isValidEcuadorianCedula, normalizeCedula } from '../cedula'
 import type { getChatbotDb } from './db'
 
 type ChatbotDb = ReturnType<typeof getChatbotDb>
 
-export type EnrollmentStep = 'SEDE' | 'PLAN' | 'NOMBRES' | 'APELLIDOS' | 'CEDULA' | 'PAGO'
+export type EnrollmentStep = 'SEDE' | 'PLAN' | 'NOMBRES' | 'APELLIDOS' | 'CEDULA' | 'PAGO' | 'BANCO' | 'CAPTURA'
 export type EnrollmentPaymentMethod = 'CASH' | 'TRANSFER'
+
+export type EnrollmentBank = {
+  id: string
+  name: string
+  accountType: string
+  accountNumber: string
+  holder: string
+  taxId: string
+  email: string
+}
+
+/** Datos de transferencia mostrados al cliente (cuentas corrientes de TITANUS FITNESS). */
+export const ENROLLMENT_BANKS: EnrollmentBank[] = [
+  {
+    id: 'loja',
+    name: 'Banco de Loja',
+    accountType: 'Cuenta corriente',
+    accountNumber: '2903399921',
+    holder: 'TITANUS FITNESS',
+    taxId: '1191795615001',
+    email: 'titanusfitness@gmail.com',
+  },
+  {
+    id: 'pichincha',
+    name: 'Banco de Pichincha',
+    accountType: 'Cuenta corriente',
+    accountNumber: '2100320792',
+    holder: 'TITANUS FITNESS',
+    taxId: '1191795615001',
+    email: 'titanusfitness@gmail.com',
+  },
+]
+
+/** Marcador técnico interno cuando el cliente envía una imagen/documento como comprobante. */
+export const ENROLLMENT_CAPTURE_MARKER = '[comprobante]'
 
 export type EnrollmentDraftState = {
   step: string
@@ -45,6 +80,15 @@ export type ProcessEnrollmentResult =
       step: EnrollmentStep
       prompt: string
       historyLabel: string
+    }
+  | {
+      /** Pre-inscripción registrada: se avisa a recepción sin bloquear la conversación. */
+      kind: 'registered'
+      reply: string
+      historyLabel: string
+      handoffReason: string
+      handoffSummary: string
+      incidentReason: 'preinscripcion_registrada'
     }
   | {
       kind: 'handoff'
@@ -108,7 +152,7 @@ export function buildEnrollmentPlanPrompt(branch: OfficialBranchCatalog): string
     return `No hay planes activos cargados para ${branch.name}. Consulta en recepción.`
   }
   const lines = branch.plans
-    .map((plan, index) => `${index + 1}. ${plan.name} — USD ${plan.price} (${plan.durationDays} días)`)
+    .map((plan, index) => `${index + 1}. ${plan.name} — USD ${plan.price}`)
     .join('\n')
   return `Estos son los planes disponibles en ${branch.name}:\n${lines}\nEscribe el número o el nombre del plan que quieres.`
 }
@@ -132,6 +176,38 @@ export function buildEnrollmentPaymentPrompt(): string {
     '2. Transferencia (con captura o comprobante)',
     'Responde 1 o 2.',
   ].join('\n')
+}
+
+export function buildEnrollmentBankPrompt(): string {
+  const list = ENROLLMENT_BANKS.map((bank, index) => `${index + 1}. ${bank.name}`).join('\n')
+  return `¿Con qué banco quieres hacer la transferencia?\n${list}\nResponde 1 o 2.`.trim()
+}
+
+export function buildEnrollmentBankDataMessage(bank: EnrollmentBank): string {
+  return [
+    `Datos para transferir al ${bank.name}:`,
+    `• Titular: ${bank.holder}`,
+    `• RUC: ${bank.taxId}`,
+    `• ${bank.accountType}: ${bank.accountNumber}`,
+    `• Correo: ${bank.email}`,
+    '',
+    'Cuando hagas la transferencia, envíame por aquí la captura o comprobante.',
+  ].join('\n')
+}
+
+export function buildEnrollmentCapturePrompt(): string {
+  return 'Cuando tengas la captura o comprobante de la transferencia, envíamelo por aquí (imagen o documento) para continuar.'
+}
+
+export function matchEnrollmentBank(raw: string): EnrollmentBank | null {
+  const normalized = normalizeEnrollmentText(raw)
+  if (!normalized) return null
+  if (/^\d{1,2}$/.test(normalized)) return ENROLLMENT_BANKS[Number(normalized) - 1] ?? null
+  const matches = ENROLLMENT_BANKS.filter((bank) => {
+    const name = normalizeEnrollmentText(bank.name)
+    return name.includes(normalized) || normalized.includes(name) || normalized.includes(bank.id)
+  })
+  return matches.length === 1 ? matches[0] : null
 }
 
 function firstPendingEnrollmentStep(draft: {
@@ -254,7 +330,7 @@ export function resolveEnrollmentBranch(catalog: OfficialCatalog, raw: string): 
     )
     if (utpl) return utpl
   }
-  return null
+  return resolveBranchByAlias(catalog.branches, raw)
 }
 
 export function matchEnrollmentPlan(branch: OfficialBranchCatalog, raw: string): OfficialPlan | null {
@@ -277,6 +353,15 @@ export function matchEnrollmentPlan(branch: OfficialBranchCatalog, raw: string):
   })
   if (nameMatches.length === 1) return nameMatches[0]
   if (nameMatches.length > 1) return null
+  // Apodos de universidad: "el plan de la técnica/Marista" -> Plan UTPL; "el de la Nacional/Nasa" -> Plan UNL.
+  const wantsUtplPlan = /\b(utpl|tecnica|marista|maristas)\b/.test(normalized)
+  const wantsUnlPlan = /\b(unl|nasa|nacional)\b/.test(normalized)
+  if (wantsUtplPlan !== wantsUnlPlan) {
+    const studentMatches = branch.plans.filter((plan) =>
+      wantsUtplPlan ? /\butpl\b/.test(normalizeEnrollmentText(plan.name)) : /\bunl\b/.test(normalizeEnrollmentText(plan.name))
+    )
+    if (studentMatches.length === 1) return studentMatches[0]
+  }
   const amountMatch = normalized.match(/^(?:de\s+|el de\s+)?(\d+(?:[.,]\d{1,2})?)\s*(?:dolares|usd)?$/)
   if (amountMatch) {
     const amount = Number(amountMatch[1].replace(',', '.')).toFixed(2)
@@ -391,7 +476,7 @@ export function buildEnrollmentFinalReply(input: {
 }): string {
   const paymentInstruction =
     input.paymentMethod === 'TRANSFER'
-      ? 'Recepción te indicará los datos para la transferencia y validará tu comprobante.'
+      ? 'Recepción validará tu comprobante de transferencia.'
       : 'El pago en efectivo lo realizas en caja al llegar.'
   return [
     '¡Listo! Registramos tu solicitud de pre-inscripción:',
@@ -406,16 +491,25 @@ export function buildEnrollmentFinalReply(input: {
   ].join('\n')
 }
 
-export function buildEnrollmentHandoffSummary(input: {
-  branchName: string
-  planName: string
-  planPrice: string
-  nombres: string
-  apellidos: string
-  paymentMethod: EnrollmentPaymentMethod
-}): string {
+export function buildTransferCaptureReply(): string {
+  return '¡Muchas gracias! Recibimos tu comprobante de transferencia. Te derivamos con recepción para validar tu pago y activar tu plan.'
+}
+
+export function buildEnrollmentHandoffSummary(
+  input: {
+    branchName: string
+    planName: string
+    planPrice: string
+    nombres: string
+    apellidos: string
+    paymentMethod: EnrollmentPaymentMethod
+  },
+  options: { captureReceived?: boolean } = {}
+): string {
   return [
-    'Pre-inscripción registrada desde el bot:',
+    options.captureReceived
+      ? 'Pre-inscripción registrada desde el bot (el cliente envió captura/comprobante de transferencia):'
+      : 'Pre-inscripción registrada desde el bot:',
     `• ${input.nombres} ${input.apellidos}`,
     `• Sede: ${input.branchName}`,
     `• Plan: ${input.planName} (USD ${input.planPrice})`,
@@ -617,16 +711,9 @@ export async function processEnrollmentMessage(input: {
     }
   }
 
-  if (draft.step === 'PAGO') {
-    const paymentMethod = parseEnrollmentPayment(message)
-    if (!paymentMethod) {
-      return {
-        kind: 'help',
-        step: 'PAGO',
-        prompt: buildEnrollmentPaymentPrompt(),
-        historyLabel,
-      }
-    }
+  const completeEnrollment = async (
+    paymentMethod: EnrollmentPaymentMethod
+  ): Promise<ProcessEnrollmentResult> => {
     if (
       !draft.branchId ||
       !draft.branchName ||
@@ -690,14 +777,70 @@ export async function processEnrollmentMessage(input: {
     }
     await db.chatbotEnrollmentRequest.create({ data: request, select: { id: true } })
     await deleteDraft()
+    if (paymentMethod === 'TRANSFER') {
+      return {
+        kind: 'handoff',
+        reply: buildTransferCaptureReply(),
+        historyLabel,
+        handoffReason: 'transferencia con comprobante recibido; recepción valida el pago',
+        handoffSummary: buildEnrollmentHandoffSummary(request, { captureReceived: true }),
+        incidentReason: 'preinscripcion_registrada',
+      }
+    }
     return {
-      kind: 'handoff',
+      kind: 'registered',
       reply: buildEnrollmentFinalReply(request),
       historyLabel,
-      handoffReason: 'pre-inscripción registrada; recepción confirma pago y activación',
+      handoffReason: 'pre-inscripción registrada; recepción confirma el pago en caja y la activación',
       handoffSummary: buildEnrollmentHandoffSummary(request),
       incidentReason: 'preinscripcion_registrada',
     }
+  }
+
+  if (draft.step === 'PAGO') {
+    const paymentMethod = parseEnrollmentPayment(message)
+    if (!paymentMethod) {
+      return {
+        kind: 'help',
+        step: 'PAGO',
+        prompt: buildEnrollmentPaymentPrompt(),
+        historyLabel,
+      }
+    }
+    if (paymentMethod === 'TRANSFER') {
+      await saveDraft({ step: 'BANCO' satisfies EnrollmentStep, paymentMethod: 'TRANSFER' })
+      return { kind: 'continue', reply: buildEnrollmentBankPrompt(), historyLabel }
+    }
+    return completeEnrollment('CASH')
+  }
+
+  if (draft.step === 'BANCO') {
+    const bank = matchEnrollmentBank(message)
+    if (!bank) {
+      return {
+        kind: 'help',
+        step: 'BANCO',
+        prompt: buildEnrollmentBankPrompt(),
+        historyLabel,
+      }
+    }
+    await saveDraft({ step: 'CAPTURA' satisfies EnrollmentStep })
+    return { kind: 'continue', reply: buildEnrollmentBankDataMessage(bank), historyLabel }
+  }
+
+  if (draft.step === 'CAPTURA') {
+    if (message.trim() === ENROLLMENT_CAPTURE_MARKER) {
+      return completeEnrollment('TRANSFER')
+    }
+    if (looksLikeHelpOrQuestion(message)) {
+      return {
+        kind: 'help',
+        step: 'CAPTURA',
+        prompt: buildEnrollmentCapturePrompt(),
+        historyLabel,
+      }
+    }
+    return { kind: 'continue', reply: buildEnrollmentCapturePrompt(), historyLabel }
   }
 
   await deleteDraft()

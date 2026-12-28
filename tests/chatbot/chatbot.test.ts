@@ -34,9 +34,11 @@ import {
   validateAdminPhones,
 } from '../../lib/chatbot/admin-commands'
 import {
+  ENROLLMENT_CAPTURE_MARKER,
   buildEnrollmentStart,
   describeEnrollmentDraft,
   isInPersonOnlyPlan,
+  matchEnrollmentBank,
   matchEnrollmentPlan,
   normalizeEnrollmentPersonName,
   parseEnrollmentPayment,
@@ -60,6 +62,13 @@ import {
   type BotAiContext,
 } from '../../lib/chatbot/ai'
 import {
+  applyAdminPromotion,
+  applyAdminScheduleException,
+  applyAdminWeeklySchedule,
+} from '../../lib/chatbot/admin-settings'
+import {
+  ADMIN_TOOL_DEFINITIONS,
+  ADMIN_TOOL_NAMES,
   BOT_TOOL_DEFINITIONS,
   BOT_TOOL_NAMES,
   PROMOTION_OFFER_TEXT,
@@ -474,6 +483,12 @@ test('pre-inscripción: flujo guiado, cédula ecuatoriana y planes UNL/UTPL solo
   assert.equal(resolveEnrollmentBranch(baseCatalog, 'Centro')?.name, 'Centro')
   assert.equal(resolveEnrollmentBranch(baseCatalog, '1')?.name, 'Centro')
   assert.equal(resolveEnrollmentBranch(baseCatalog, 'sede inexistente'), null)
+  assert.equal(resolveEnrollmentBranch(baseCatalog, 'la técnica')?.name, 'Jaguares')
+  assert.equal(resolveEnrollmentBranch(baseCatalog, 'soy de la Marista')?.name, 'Jaguares')
+  assert.equal(resolveEnrollmentBranch(baseCatalog, 'la Nacional')?.name, 'Sur')
+  assert.equal(resolveEnrollmentBranch(baseCatalog, 'la Nasa')?.name, 'Sur')
+  assert.equal(resolveEnrollmentBranch(baseCatalog, 'Universidad Nacional de Loja')?.name, 'Sur')
+  assert.equal(resolveEnrollmentBranch(baseCatalog, 'la técnica y la nacional'), null)
   assert.equal(matchEnrollmentPlan(centro, '1')?.id, centro.plans[0].id)
   assert.equal(matchEnrollmentPlan(centro, 'mensual')?.id, 'p-centro-mensual')
   assert.equal(normalizeEnrollmentPersonName('Juan Carlos'), 'Juan Carlos')
@@ -483,6 +498,10 @@ test('pre-inscripción: flujo guiado, cédula ecuatoriana y planes UNL/UTPL solo
   assert.equal(parseEnrollmentPayment('efectivo en caja'), 'CASH')
   assert.equal(parseEnrollmentPayment('2'), 'TRANSFER')
   assert.equal(parseEnrollmentPayment('transferencia con captura'), 'TRANSFER')
+  assert.equal(matchEnrollmentBank('1')?.name, 'Banco de Loja')
+  assert.equal(matchEnrollmentBank('banco de pichincha')?.id, 'pichincha')
+  assert.equal(matchEnrollmentBank('2')?.name, 'Banco de Pichincha')
+  assert.equal(matchEnrollmentBank('otro banco'), null)
 
   const startWithSede = executeBotTool('iniciar_inscripcion', { sede: 'Centro' }, toolContext)
   assert.equal(startWithSede.ok, true)
@@ -648,17 +667,57 @@ test('pre-inscripción: flujo guiado, cédula ecuatoriana y planes UNL/UTPL solo
   assert.equal(drafts[0].step, 'PAGO')
   assert.equal(drafts[0].cedula, '1102030408')
 
-  const finished = await run('2', baseCatalog, {
+  const chooseTransfer = await run('2')
+  assert.equal(chooseTransfer.kind, 'continue')
+  if (chooseTransfer.kind === 'continue') {
+    assert.match(chooseTransfer.reply, /Banco de Loja/)
+    assert.match(chooseTransfer.reply, /Banco de Pichincha/)
+  }
+  assert.equal(drafts[0].step, 'BANCO')
+  assert.equal(drafts[0].paymentMethod, 'TRANSFER')
+  assert.equal(requests.length, 0)
+  assert.equal(syncCalls.length, 0)
+
+  const badBank = await run('3')
+  assert.equal(badBank.kind, 'help')
+  if (badBank.kind === 'help') {
+    assert.equal(badBank.step, 'BANCO')
+    assert.match(badBank.prompt, /Banco de Loja/)
+  }
+  assert.equal(drafts[0].step, 'BANCO')
+
+  const chooseBank = await run('Banco de Loja')
+  assert.equal(chooseBank.kind, 'continue')
+  if (chooseBank.kind === 'continue') {
+    assert.match(chooseBank.reply, /Datos para transferir al Banco de Loja/)
+    assert.match(chooseBank.reply, /Titular:/)
+    assert.match(chooseBank.reply, /Cuenta corriente: 2903399921/)
+    assert.match(chooseBank.reply, /captura o comprobante/)
+  }
+  assert.equal(drafts[0].step, 'CAPTURA')
+
+  // Mientras espera la captura, una duda se responde con IA y se recuerda el paso pendiente.
+  const waitingQuestion = await run('¿A qué hora puedo ir?')
+  assert.equal(waitingQuestion.kind, 'help')
+  if (waitingQuestion.kind === 'help') {
+    assert.equal(waitingQuestion.step, 'CAPTURA')
+    assert.match(waitingQuestion.prompt, /captura o comprobante/)
+  }
+  assert.equal(drafts[0].step, 'CAPTURA')
+  assert.equal(requests.length, 0)
+
+  const captured = await run(ENROLLMENT_CAPTURE_MARKER, baseCatalog, {
     syncCustomer: async (data: Record<string, any>) => {
       syncCalls.push(data)
       return { ok: true }
     },
   })
-  assert.equal(finished.kind, 'handoff')
-  if (finished.kind === 'handoff') {
-    assert.match(finished.reply, /reconocimiento facial/)
-    assert.match(finished.reply, /Registramos tu solicitud de pre-inscripción/)
-    assert.equal(finished.handoffSummary.includes('1102030408'), false)
+  assert.equal(captured.kind, 'handoff')
+  if (captured.kind === 'handoff') {
+    assert.match(captured.reply, /Muchas gracias/)
+    assert.match(captured.reply, /derivamos con recepción/)
+    assert.match(captured.handoffSummary, /comprobante de transferencia/)
+    assert.equal(captured.handoffSummary.includes('1102030408'), false)
   }
   assert.equal(requests.length, 1)
   assert.equal(requests[0].cedula, '1102030408')
@@ -671,6 +730,34 @@ test('pre-inscripción: flujo guiado, cédula ecuatoriana y planes UNL/UTPL solo
   assert.equal(syncCalls[0].cedula, '1102030408')
   assert.equal(syncCalls[0].phone, '593900000000')
 
+  // Efectivo: registra la solicitud y avisa a recepción sin bloquear la conversación.
+  drafts.push({
+    ...baseDraft,
+    step: 'PAGO',
+    branchId: 'b-centro',
+    branchName: 'Centro',
+    planId: 'p-centro-mensual',
+    planName: 'Mensual',
+    planPrice: '30.00',
+    planDurationDays: 30,
+    nombres: 'Juan Carlos',
+    apellidos: 'Pérez Gómez',
+    cedula: '1102030408',
+  })
+  const cashDone = await run('1', baseCatalog, {
+    syncCustomer: async () => ({ ok: true }),
+  })
+  assert.equal(cashDone.kind, 'registered')
+  if (cashDone.kind === 'registered') {
+    assert.match(cashDone.reply, /Registramos tu solicitud de pre-inscripción/)
+    assert.match(cashDone.reply, /reconocimiento facial/)
+    assert.match(cashDone.handoffSummary, /Pre-inscripción registrada/)
+    assert.equal(cashDone.handoffSummary.includes('1102030408'), false)
+  }
+  assert.equal(requests.length, 2)
+  assert.equal(requests[1].paymentMethod, 'CASH')
+  assert.equal(drafts.length, 0)
+
   const unlCatalog = buildOfficialCatalog(
     [
       ...plans,
@@ -681,6 +768,9 @@ test('pre-inscripción: flujo guiado, cédula ecuatoriana y planes UNL/UTPL solo
     branches,
     'USD'
   )
+  const centroWithStudentPlans = unlCatalog.branches.find((branch) => branch.name === 'Centro')!
+  assert.equal(matchEnrollmentPlan(centroWithStudentPlans, 'el plan de la técnica')?.id, 'p-utpl')
+  assert.equal(matchEnrollmentPlan(centroWithStudentPlans, 'el de la Nacional')?.id, 'p-unl')
   drafts.push({ ...baseDraft, step: 'PLAN', branchId: 'b-centro', branchName: 'Centro' })
   const blocked = await run('Plan UNL', unlCatalog)
   assert.equal(blocked.kind, 'handoff')
@@ -688,7 +778,7 @@ test('pre-inscripción: flujo guiado, cédula ecuatoriana y planes UNL/UTPL solo
     assert.match(blocked.reply, /solo se inscribe en caja/)
     assert.equal(blocked.incidentReason, 'preinscripcion_plan_caja')
   }
-  assert.equal(requests.length, 1)
+  assert.equal(requests.length, 2)
   assert.equal(drafts.length, 0)
 
   // Si el cliente ya dio nombres y apellidos antes (historial), al elegir plan no se vuelven a pedir.
@@ -783,12 +873,21 @@ test('aviso a humanos: mensaje de notificación para números internos', () => {
     customerName: 'Cristhopher',
     customerPhone: '593963410409',
     summary: 'El cliente consultó horarios, la mensualidad en Centro y el semestre en pareja.',
-    lastAssistantReply: 'El semestre individual cuesta 140 USD.',
   })
   assert.match(withSummary, /Resumen de la conversación/)
   assert.match(withSummary, /El cliente consultó horarios, la mensualidad en Centro y el semestre en pareja\./)
   assert.doesNotMatch(withSummary, /Contexto de la conversación \(mensajes del cliente\)/)
-  assert.match(withSummary, /Última respuesta del bot/)
+  assert.doesNotMatch(withSummary, /Última respuesta del bot/)
+
+  const enrollmentNotice = buildHumanHandoffNotification({
+    tenantName: 'Titanus Gym',
+    mode: 'ENROLLMENT',
+    customerName: 'Cristhopher',
+    customerPhone: '593963410409',
+    summary: 'Pre-inscripción registrada desde el bot.',
+  })
+  assert.match(enrollmentNotice, /Pre-inscripción registrada/)
+  assert.match(enrollmentNotice, /Pre-inscripción registrada desde el bot\./)
 })
 
 test('resumen para recepción: IA breve y respaldo legible si falla', async () => {
@@ -1349,6 +1448,13 @@ test('herramientas registradas: catálogo de tools sin datos de tenant en argume
     'iniciar_inscripcion',
   ])
   assert.equal(BOT_TOOL_DEFINITIONS.length, 14)
+  assert.deepEqual(ADMIN_TOOL_NAMES, [
+    'admin_actualizar_horario_semanal',
+    'admin_registrar_excepcion_horario',
+    'admin_gestionar_promocion',
+  ])
+  assert.equal(ADMIN_TOOL_DEFINITIONS.length, 3)
+  assert.equal(BOT_TOOL_NAMES.some((name) => ADMIN_TOOL_NAMES.includes(name)), false)
   assert.equal(BOT_TOOL_NAMES.includes('reiniciar_conversacion'), false)
   for (const definition of BOT_TOOL_DEFINITIONS) {
     assert.equal(definition.type, 'function')
@@ -1398,10 +1504,14 @@ test('consultar_planes: precios oficiales por sede y aislamiento multiempresa', 
     ),
   }
   const couple = executeBotTool('consultar_planes', { sede: 'Sur' }, contextWithCouplePlan)
-  const coupleData = couple.modelResult as { planesPareja: Array<{ nombre: string; precio: string }> }
+  const coupleData = couple.modelResult as { planesPareja: Array<{ nombre: string; precio: string }>; guia: string }
   assert.deepEqual(coupleData.planesPareja, [
-    { nombre: 'Plan de pareja', precio: '55.00', moneda: 'USD', duracionDias: 30 },
+    { nombre: 'Plan de pareja', precio: '55.00', moneda: 'USD' },
   ])
+  const coupleModel = couple.modelResult as { planes: unknown[]; planesPareja: unknown[]; planBase: unknown }
+  assert.doesNotMatch(JSON.stringify([coupleModel.planes, coupleModel.planesPareja, coupleModel.planBase]), /duracionDias|30 días|por 30/)
+  assert.doesNotMatch(couple.publicSummary ?? '', /30 días|por 30/)
+  assert.match(coupleData.guia, /no agregues la duración en días/)
 
   const unknown = executeBotTool('consultar_planes', { sede: 'Sede Fantasma' }, toolContext)
   assert.equal(unknown.ok, false)
@@ -1526,6 +1636,192 @@ test('consultar_sedes: dirección oficial por sede, sin teléfono, precios ni ho
   const all = executeBotTool('consultar_sedes', {}, toolContext)
   assert.equal((all.modelResult as { sedes: unknown[] }).sedes.length, 3)
   assert.doesNotMatch(all.publicSummary ?? '', /Teléfono:|593/)
+})
+
+test('admin lenguaje natural: cambia horario semanal, excepciones y promociones con validación', async () => {
+  const weekly = applyAdminWeeklySchedule({
+    settings,
+    catalog: baseCatalog,
+    sede: 'Sur',
+    dias: ['viernes'],
+    abierto: true,
+    horario: '08:00-13:00',
+  })
+  assert.equal(weekly.ok, true)
+  if (weekly.ok) {
+    const sur = weekly.settings.branches.find((branch) => branch.branchId === 'b-sur')!
+    const centro = weekly.settings.branches.find((branch) => branch.branchId === 'b-centro')!
+    assert.equal(sur.hours[4], '08:00-13:00')
+    assert.equal(centro.hours[4], '06:00-21:00')
+    assert.match(weekly.summary, /Horario semanal actualizado/)
+    assert.match(weekly.summary, /Sur: viernes de 08:00 a 13:00/)
+  }
+
+  const closeSunday = applyAdminWeeklySchedule({
+    settings,
+    catalog: baseCatalog,
+    sede: 'todas',
+    dias: ['domingo'],
+    abierto: false,
+  })
+  assert.equal(closeSunday.ok, true)
+  if (closeSunday.ok) {
+    for (const branch of closeSunday.settings.branches) {
+      assert.equal(branch.hours[6], '')
+    }
+  }
+
+  const badHours = applyAdminWeeklySchedule({
+    settings,
+    catalog: baseCatalog,
+    sede: 'Sur',
+    dias: ['viernes'],
+    abierto: true,
+    horario: '13:00-08:00',
+  })
+  assert.equal(badHours.ok, false)
+
+  const utplAlias = applyAdminWeeklySchedule({
+    settings,
+    catalog: baseCatalog,
+    sede: 'la técnica',
+    dias: ['sábado'],
+    abierto: true,
+    horario: '09:00-14:00',
+  })
+  assert.equal(utplAlias.ok, true)
+  if (utplAlias.ok) {
+    const utpl = utplAlias.settings.branches.find((branch) => branch.branchId === 'b-jag')!
+    assert.equal(utpl.hours[5], '09:00-14:00')
+  }
+
+  const closedDate = applyAdminScheduleException({
+    settings,
+    catalog: baseCatalog,
+    sede: 'Centro',
+    fechas: ['2026-12-29'],
+    cerrado: true,
+    nota: 'Mantenimiento',
+  })
+  assert.equal(closedDate.ok, true)
+  if (closedDate.ok) {
+    const centro = closedDate.settings.branches.find((branch) => branch.branchId === 'b-centro')!
+    const exception = centro.exceptions.find((item) => item.date === '2026-12-29')
+    assert.deepEqual(exception, {
+      date: '2026-12-29',
+      closed: true,
+      hours: '',
+      note: 'Mantenimiento',
+    })
+    assert.match(closedDate.summary, /Cierre registrado/)
+  }
+
+  const specialDate = applyAdminScheduleException({
+    settings: closedDate.ok ? closedDate.settings : settings,
+    catalog: baseCatalog,
+    sede: 'Sur',
+    fechas: ['2026-12-31'],
+    cerrado: false,
+    horario: '08:00-13:00',
+  })
+  assert.equal(specialDate.ok, true)
+  if (specialDate.ok) {
+    const sur = specialDate.settings.branches.find((branch) => branch.branchId === 'b-sur')!
+    assert.equal(sur.exceptions.find((item) => item.date === '2026-12-31')?.hours, '08:00-13:00')
+  }
+
+  const badDate = applyAdminScheduleException({
+    settings,
+    catalog: baseCatalog,
+    sede: 'Centro',
+    fechas: ['2026-02-31'],
+    cerrado: true,
+  })
+  assert.equal(badDate.ok, false)
+
+  const promo = applyAdminPromotion({
+    settings,
+    catalog: baseCatalog,
+    accion: 'crear',
+    sede: 'Sur',
+    titulo: 'Promo enero',
+    descripcion: 'Matrícula sin costo',
+    fechaInicio: '2027-01-01',
+    fechaFin: '2027-01-15',
+    activa: true,
+  })
+  assert.equal(promo.ok, true)
+  if (promo.ok) {
+    const sur = promo.settings.branches.find((branch) => branch.branchId === 'b-sur')!
+    assert.equal(sur.promotions[0]?.title, 'Promo enero')
+    assert.equal(sur.promotions[0]?.active, true)
+    assert.match(promo.summary, /Promoción creada/)
+  }
+
+  const deactivate = applyAdminPromotion({
+    settings: promo.ok ? promo.settings : settings,
+    catalog: baseCatalog,
+    accion: 'desactivar',
+    sede: 'Sur',
+    titulo: 'Promo enero',
+  })
+  assert.equal(deactivate.ok, true)
+  if (deactivate.ok) {
+    const sur = deactivate.settings.branches.find((branch) => branch.branchId === 'b-sur')!
+    assert.equal(sur.promotions[0]?.active, false)
+    assert.match(deactivate.summary, /desactivada/)
+  }
+
+  const missingPromo = applyAdminPromotion({
+    settings,
+    catalog: baseCatalog,
+    accion: 'desactivar',
+    sede: 'Sur',
+    titulo: 'No existe',
+  })
+  assert.equal(missingPromo.ok, false)
+
+  const adminPrompt = buildSystemPrompt(
+    makeAiContext({ toolContext: { ...toolContext, isAdminPhone: true } })
+  )
+  assert.match(adminPrompt, /Modo administrador/)
+  assert.match(adminPrompt, /2026-12-17/)
+  assert.doesNotMatch(buildSystemPrompt(makeAiContext()), /Modo administrador/)
+
+  const unauthorized = await executeBotToolAsync(
+    'admin_actualizar_horario_semanal',
+    { sede: 'Sur', dias: ['viernes'], abierto: true, horario: '08:00-13:00' },
+    toolContext
+  )
+  assert.equal(unauthorized.ok, false)
+  assert.match(unauthorized.publicSummary ?? '', /No tienes permiso/)
+})
+
+test('apodos de universidades: la técnica/Marista -> UTPL y la Nacional/la Nasa -> Sur', () => {
+  const prompt = buildSystemPrompt(makeAiContext())
+  for (const alias of ['la técnica', 'la Marista', 'Universidad Técnica Particular de Loja', 'la Nacional', 'la Nasa', 'Universidad Nacional de Loja']) {
+    assert.ok(prompt.includes(alias))
+  }
+
+  const utplPlans = executeBotTool('consultar_planes', { sede: 'la técnica' }, toolContext)
+  assert.equal(utplPlans.ok, true)
+  assert.equal((utplPlans.modelResult as { sede: string }).sede, 'Jaguares')
+  const utplByName = executeBotTool('consultar_sedes', { sede: 'Universidad Técnica Particular de Loja' }, toolContext)
+  assert.equal(utplByName.ok, true)
+  assert.match(utplByName.publicSummary ?? '', /Jaguares/)
+
+  const surPlans = executeBotTool('consultar_planes', { sede: 'la Nacional' }, toolContext)
+  assert.equal(surPlans.ok, true)
+  assert.equal((surPlans.modelResult as { sede: string }).sede, 'Sur')
+  const surByNasa = executeBotTool('consultar_horarios', { sede: 'la Nasa' }, toolContext)
+  assert.equal(surByNasa.ok, true)
+  assert.equal((surByNasa.modelResult as { sede: string }).sede, 'Sur')
+  const surByUniversity = executeBotTool('consultar_sedes', { sede: 'Universidad Nacional de Loja' }, toolContext)
+  assert.match(surByUniversity.publicSummary ?? '', /Sur/)
+
+  const startByAlias = executeBotTool('iniciar_inscripcion', { sede: 'la técnica' }, toolContext)
+  assert.equal(startByAlias.ok, true)
+  assert.equal(startByAlias.enrollmentStart?.branchName, 'Jaguares')
 })
 
 test('calcular_distancia_sedes: geocodifica la dirección del cliente y ordena sedes por distancia', async () => {
@@ -1655,6 +1951,10 @@ test('consultar_promociones: solo activas y vigentes en America/Guayaquil', () =
   assert.equal(outData.fecha, '2026-12-17')
   assert.equal(outData.promociones.length, 0)
   assert.match(outData.nota, /no modifican el precio oficial/)
+  assert.match(outData.nota, /derivar_humano/)
+  const promoPrompt = buildSystemPrompt(makeAiContext())
+  assert.match(promoPrompt, /quiere usar, aprovechar, aplicar o inscribirse con una promoción/)
+  assert.match(promoPrompt, /derivar_humano indicando en motivo que el cliente quiere acceder a una promoción/)
 
   const duringSettings: ChatbotSettings = {
     branches: [

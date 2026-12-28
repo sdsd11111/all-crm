@@ -458,6 +458,7 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
   // corresponde al paso, la IA responde y recuerda el paso pendiente sin perder el borrador.
   let enrollmentHistoryLabel: string | null = null
   let enrollmentHelp: { step: string; prompt: string; collected?: string } | null = null
+  let staffNoticeSummary: string | null = null
   if (enrollmentDraftRow && message && !resetRequested && !manualResult) {
     if (isEnrollmentCancel(message)) {
       await db.chatbotEnrollmentDraft
@@ -547,6 +548,10 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
             prompt: processed.prompt,
             collected: describeEnrollmentDraft(enrollmentDraftRow),
           }
+        } else if (processed.kind === 'registered') {
+          // Se avisa a recepción, pero el bot sigue atendiendo dudas (horarios, etc.).
+          manualResult = { reply: processed.reply, handoff: false, serverAuthored: true }
+          staffNoticeSummary = processed.handoffSummary
         } else {
           manualResult = {
             reply: processed.reply,
@@ -588,6 +593,7 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
     settings,
     generalInfo,
     privacyConsentStatus: consentStatus,
+    isAdminPhone,
     customer: customer
       ? {
           membershipActive: customer.membershipActive,
@@ -948,8 +954,9 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
     )
   }
 
-  // Aviso a los números internos configurados cuando la conversación pasa a atención humana/privacidad.
-  if (handoffMode === 'HUMAN' || handoffMode === 'PRIVACY_HOLD') {
+  // Aviso a los números internos configurados cuando la conversación pasa a atención humana/privacidad
+  // o cuando se registra una pre-inscripción (en ese caso el bot sigue activo).
+  if (staffNoticeSummary || handoffMode === 'HUMAN' || handoffMode === 'PRIVACY_HOLD') {
     const notifyPhones = settings.humanNotifyPhones ?? []
     if (notifyPhones.length > 0) {
       const recentUserMessages = [
@@ -960,8 +967,11 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
       ]
       const lastAssistantReply =
         [...cleanHistory].reverse().find((turn) => turn.role === 'assistant')?.content ?? null
-      let handoffSummary: string | null = result.handoffSummary ?? null
-      if (handoffMode === 'HUMAN' && !handoffSummary) {
+      const noticeMode = staffNoticeSummary
+        ? ('ENROLLMENT' as const)
+        : (handoffMode as 'HUMAN' | 'PRIVACY_HOLD')
+      let handoffSummary: string | null = staffNoticeSummary ?? result.handoffSummary ?? null
+      if (!staffNoticeSummary && noticeMode === 'HUMAN' && !handoffSummary) {
         const summaryInput: HandoffSummaryInput = {
           tenantName: tenant.name,
           messages: recentUserMessages,
@@ -982,10 +992,9 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
           customerName: customer?.name ?? null,
           customerPhone: phone,
           tenantName: tenant.name,
-          mode: handoffMode,
+          mode: noticeMode,
           lastMessage: message || null,
           summary: handoffSummary,
-          lastAssistantReply,
           phones: notifyPhones,
           idempotencySeed: `chatbot-human-notify:${batch.id}`,
           send: options.send,

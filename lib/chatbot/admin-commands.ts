@@ -29,8 +29,15 @@ export const ADMIN_HELP_TEXT = [
   '• /correcciones: lista las correcciones guardadas.',
   '• /borrar <id>: elimina una corrección por su id.',
   '• /reset: reinicia la conversación.',
-  'Ejemplo: /corregir Si preguntan por sauna, responde que no contamos con sauna.',
-  'Las correcciones no cambian precios oficiales ni horarios oficiales; para eso se corrigen los planes u horarios en el panel.',
+  '',
+  'También puedes escribir o mandar audio en lenguaje natural para cambiar horarios, cierres y promociones:',
+  '• "El lunes cerramos en Centro"',
+  '• "Los viernes en Sur abrimos de 08:00 a 13:00"',
+  '• "El 25 de diciembre cerrado en todas las sedes"',
+  '• "Crea una promoción del 1 al 15 de enero: descripción"',
+  '• "Desactiva la promoción [título]"',
+  'Ejemplo de corrección: /corregir Si preguntan por sauna, responde que no contamos con sauna.',
+  'Las correcciones no cambian precios oficiales ni horarios oficiales; para horarios usa los ejemplos en lenguaje natural o el panel.',
 ].join('\n')
 
 function normalizeWord(value: string): string {

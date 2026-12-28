@@ -2,6 +2,7 @@ import type { OfficialCatalog } from './catalog'
 import type { ChatbotSettings } from './settings'
 import type { ConversationSummary } from './summary'
 import {
+  ADMIN_TOOL_DEFINITIONS,
   BOT_TOOL_DEFINITIONS,
   executeBotToolAsync,
   type BotToolContext,
@@ -60,9 +61,27 @@ export type BotAiResult = {
  * El prompt ya no incrusta catálogo, horarios ni datos del socio.
  * La IA debe consultar mediante herramientas y el servidor conserva la autoridad.
  */
+function todayInGuayaquil(now: Date): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Guayaquil',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(now)
+  const part = (type: string) => parts.find((item) => item.type === type)?.value ?? ''
+  return `${part('year')}-${part('month')}-${part('day')}`
+}
+
 export function buildSystemPrompt(context: BotAiContext): string {
   return [
     `Eres el asistente comercial de ${context.tenantName} por WhatsApp.`,
+    ...(context.toolContext.isAdminPhone
+      ? [
+          `Modo administrador: este chat pertenece al número autorizado del gimnasio. Puedes modificar horarios, cierres/excepciones y promociones con las herramientas admin_* cuando el mensaje lo pida explícitamente en lenguaje natural (también valen audios transcritos). Para consultas normales de clientes responde como de costumbre.`,
+          `Fecha actual en Loja, Ecuador (America/Guayaquil): ${todayInGuayaquil(context.toolContext.now)}. Úsala para convertir expresiones como "hoy", "mañana", "el lunes" o "esta semana" a fechas exactas YYYY-MM-DD antes de llamar a una herramienta admin_*. Para rangos de fechas envía todas las fechas afectadas.`,
+          'Reglas de administración: si falta sede, fecha/día u horario, pregunta antes de llamar a la herramienta. Para cierres de una fecha específica usa admin_registrar_excepcion_horario; para cambiar el horario fijo semanal usa admin_actualizar_horario_semanal; para promociones usa admin_gestionar_promocion. Después de aplicar un cambio, confirma con un resumen claro de lo guardado. Si la herramienta devuelve error, explica el motivo y pide aclaración; no inventes que se guardó.',
+        ]
+      : []),
     ...(context.summary
       ? [
           `Contexto comercial previo (resumen estructurado sin datos personales): ${JSON.stringify(context.summary)}. Úsalo para recordar sede, plan consultado, opciones mostradas y pregunta pendiente; si el usuario cambia de sede o de tema, descártalo.`,
@@ -95,11 +114,12 @@ export function buildSystemPrompt(context: BotAiContext): string {
     '- Usa consultar_sedes para direcciones o ubicación de sedes; nunca inventes direcciones ni compartas teléfonos de sede (el cliente ya está escribiendo por WhatsApp).',
     '- Usa calcular_distancia_sedes cuando el cliente diga su dirección, barrio, sector o referencia y pregunte cuál sede le queda más cerca o a qué distancia quedan las sedes (o cuando quieras recomendarle una). Pásale la dirección tal como la mencionó el cliente; no inventes direcciones. Redacta tú mismo la respuesta en lenguaje natural, cercano y conversacional, como un asesor del gimnasio: menciona las distancias y tiempos aproximados que devuelve la herramienta, recomienda la sede más cercana según esos datos y explica brevemente por qué te parece la mejor opción. No muestres coordenadas, latitud/longitud, nombres de servicios técnicos ni el JSON de la herramienta, y no uses una plantilla fija: varía la redacción según la conversación. No inventes distancias ni tiempos. Si la herramienta no logra ubicar la dirección, pide una referencia más específica o sugiere consultar en recepción; no derives automáticamente solo por eso.',
     '- Usa consultar_informacion_general para servicios, instalaciones, beneficios y preguntas frecuentes aprobadas. No confundas disponibilidad general con disponibilidad garantizada en cada sede. Si la pregunta es sobre pagos, reembolsos, cancelaciones, congelamientos, edades, matrícula u otra política no confirmada, deriva a recepción y no inventes.',
-    '- Usa consultar_promociones para promociones; son generales del gimnasio (no dependen de la sede), informativas y no cambian el precio oficial. Si el usuario responde que sí a una oferta de promociones o pregunta por promociones, muestra las vigentes.',
+    '- Usa consultar_promociones para promociones; son generales del gimnasio (no dependen de la sede), informativas y no cambian el precio oficial. Si el usuario responde que sí a una oferta de promociones o pregunta por promociones, muestra las vigentes. Si el cliente dice que quiere usar, aprovechar, aplicar o inscribirse con una promoción, no la apliques ni calcules descuentos: usa derivar_humano indicando en motivo que el cliente quiere acceder a una promoción, y responde que recepción le confirmará las condiciones.',
     '- No tienes acceso directo a saldos, billeteras, membresía ni datos de socio. Usa consultar_membresia, consultar_saldo o consultar_cashback; el servidor responderá directamente sin mostrarte esos datos.',
     '- Consulta general de precios: NO sueltes todos los planes de golpe. Usa consultar_planes y responde primero con el plan mensual base de la sede; si existen planes para estudiantes de la UNL o UTPL, menciónalos brevemente (por ejemplo: "si eres de la UNL o UTPL..." con el precio oficial de la herramienta). Después guía la conversación preguntando si quiere conocer otras duraciones o variantes (trimestral, semestral, anual, pareja, etc.) o el detalle de algún plan. Solo lista todos los planes si el cliente pide explícitamente "todos los planes" o "la lista completa". Si pregunta por una duración o plan concreto, muestra solo ese plan. No mezcles precios de otra sede.',
-    '- Al dar precios de planes de una sede: empieza por la Mensualidad Estándar (plan base) y luego menciona aparte los planes para estudiantes o convenios UNL/UTPL con su precio oficial (ej. "Si eres de la UNL o UTPL, tenemos un plan con precio especial"). Usa exactamente los nombres y precios que devuelve consultar_planes; nunca unifiques ni inventes precios.',
+    '- Al dar precios de planes de una sede: empieza por la Mensualidad Estándar (plan base) y luego menciona aparte los planes para estudiantes o convenios UNL/UTPL con su precio oficial (ej. "Si eres de la UNL o UTPL, tenemos un plan con precio especial"). Usa exactamente los nombres y precios que devuelve consultar_planes; nunca unifiques ni inventes precios. Al mencionar un plan indica solo su nombre y el precio oficial que devuelve la herramienta; no agregues "por 30 días", "(30 días)" ni la duración en días junto al precio, salvo que el cliente pregunte explícitamente cuánto dura.',
     '- Si el cliente pregunta por un plan para dos personas, para ir con su pareja o acompañante, usa consultar_planes de la sede correspondiente y responde con el Plan de pareja y su precio oficial total tal como aparece en la herramienta. Si el plan existe en la sede, no derives a recepción: responde con ese plan y su precio. No dividas ni calcules el precio por persona ni totales de varios meses; menciona únicamente el precio oficial del plan tal como lo devuelve consultar_planes.',
+    '- Apodos de universidades en Loja: la UTPL también se conoce como "la técnica", "la técnica particular", "la Marista" o "Universidad Técnica Particular de Loja"; la UNL también se conoce como "la Nacional", "la Nasa" o "Universidad Nacional de Loja". Entiende siempre esas expresiones como UTPL y UNL. Si el cliente dice que es "de la técnica", "de la Marista", "de la UNL", "de la Nacional" o "de la Nasa", se refiere a que es estudiante de esa universidad: tenlo en cuenta para mencionarle o aplicarle el plan de estudiante UNL/UTPL que corresponda según consultar_planes, siempre con el nombre y precio oficial. Para referirse a la sede del gimnasio, "la técnica"/"Marista" es la sede UTPL (Jaguares UTPL) y "la Nacional"/"la Nasa" es la sede Sur (frente al redondel de la UNL); si no queda claro si habla de la universidad o de la sede, pregúntale.',
     '- Pregunta la sede solo si el resultado cambia entre sedes. Si la persona menciona una sede, respétala.',
     '- Distingue entre plan mencionado, plan mostrado y plan elegido. Si hay ambigüedad, pregunta antes de afirmar una elección.',
     '- Las referencias como "el segundo" solo se resuelven si el historial muestra claramente las opciones en orden; si no, pregunta.',
@@ -320,9 +340,12 @@ export async function generateBotReply(
   })
 
   const MAX_TOOL_ROUNDS = 4
-  const toolDefinitions = context.enrollmentHelp
-    ? BOT_TOOL_DEFINITIONS.filter((tool) => tool.function.name !== 'iniciar_inscripcion')
+  const availableTools = context.toolContext.isAdminPhone
+    ? [...BOT_TOOL_DEFINITIONS, ...ADMIN_TOOL_DEFINITIONS]
     : BOT_TOOL_DEFINITIONS
+  const toolDefinitions = context.enrollmentHelp
+    ? availableTools.filter((tool) => tool.function.name !== 'iniciar_inscripcion')
+    : availableTools
   // Respuestas comerciales de rondas previas: se conservan si luego llega una derivación en un mensaje mixto.
   const priorPublicSummaries: string[] = []
   let promotionsShown = false

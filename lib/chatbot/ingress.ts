@@ -15,6 +15,7 @@ import {
   lookupCustomerReadOnly,
 } from './club-bridge'
 import { HUMAN_REPLY, PRIVACY_REPLY } from './tools'
+import { ENROLLMENT_CAPTURE_MARKER } from './enrollment'
 import { sendTextViaEvolution } from './evolution-send'
 import { encodeAudioMarker } from './audio'
 import { logChatbotIncident } from './incidents'
@@ -266,6 +267,24 @@ export async function routeIncomingMessageToChatbot(
     return recordHandoff(db, input, conversationKey, route, conversationWhere)
   }
   if (route === 'media') {
+    // Si la pre-inscripción está esperando el comprobante de transferencia, la imagen/documento
+    // se envía al bot para completar el registro en lugar de responder el aviso de multimedia.
+    if (!input.isAudio) {
+      const enrollmentDraft = await db.chatbotEnrollmentDraft
+        .findUnique({
+          where: {
+            tenantId_conversationKey: {
+              tenantId: input.tenantId,
+              conversationKey,
+            },
+          },
+          select: { step: true },
+        })
+        .catch(() => null)
+      if (enrollmentDraft?.step === 'CAPTURA') {
+        return enqueueBotMessage(db, input, integration, conversationKey, conversationWhere, adminBypass, true)
+      }
+    }
     return recordMediaNotice(db, input, conversationKey, audioAllowed)
   }
 
@@ -674,7 +693,8 @@ async function enqueueBotMessage(
   integration: { activationVersion: number },
   conversationKey: string,
   conversationWhere: ConversationWhere,
-  isAdminPhone = false
+  isAdminPhone = false,
+  asEnrollmentCapture = false
 ): Promise<ChatbotIngressResult> {
   const now = new Date()
   const debounce = input.hasMedia ? CHATBOT_POLICY.mediaDebounceMs : CHATBOT_POLICY.textDebounceMs
@@ -683,12 +703,15 @@ async function enqueueBotMessage(
   const expiresAt = new Date(now.getTime() + CHATBOT_POLICY.memoryMs)
   const text = input.text.slice(0, CHATBOT_POLICY.maxIncomingTextLength)
   // Para audio el lote guarda una referencia técnica (no el audio ni el base64).
+  // Para la captura de transferencia se guarda solo un marcador técnico, sin la imagen.
   const part = input.isAudio
     ? encodeAudioMarker({
         messageId: input.messageId!,
         mimeType: input.audioMimeType?.slice(0, 100) ?? null,
       })
-    : text
+    : asEnrollmentCapture
+      ? ENROLLMENT_CAPTURE_MARKER
+      : text
   const resetRequested = !input.isAudio && isResetCommand(input.text)
 
   try {
@@ -701,7 +724,7 @@ async function enqueueBotMessage(
           conversationKey,
           remoteJid: input.remoteJid,
           route: 'bot',
-          text: input.isAudio ? null : text,
+          text: input.isAudio ? null : asEnrollmentCapture ? ENROLLMENT_CAPTURE_MARKER : text,
           status: 'QUEUED',
         },
       })

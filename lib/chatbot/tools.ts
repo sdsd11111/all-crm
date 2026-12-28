@@ -1,8 +1,21 @@
-import type { OfficialBranchCatalog, OfficialCatalog } from './catalog'
+import { resolveBranchByAlias, type OfficialBranchCatalog, type OfficialCatalog } from './catalog'
 import { formatGeneralInfo, type GeneralInfo } from './general-info'
-import { defaultBranchSettings, WEEK_DAYS, type BranchSettings, type ChatbotSettings } from './settings'
+import {
+  defaultBranchSettings,
+  validateChatbotSettings,
+  WEEK_DAYS,
+  type BranchSettings,
+  type ChatbotSettings,
+} from './settings'
 import { calculateDistancesToBranches, type DistanceOptions } from './distance'
 import { buildEnrollmentStart, type EnrollmentStartInfo } from './enrollment'
+import { getChatbotDb } from './db'
+import {
+  applyAdminPromotion,
+  applyAdminScheduleException,
+  applyAdminWeeklySchedule,
+  type AdminSettingsMutationResult,
+} from './admin-settings'
 
 export type ToolWalletAccount = {
   balance: number
@@ -27,6 +40,8 @@ export type BotToolContext = {
   customer: ToolCustomerAccount | null
   generalInfo?: GeneralInfo | null
   privacyConsentStatus?: string | null
+  /** true solo si el número que escribe está en la whitelist de administradores del chatbot. */
+  isAdminPhone?: boolean
   /** Emite el enlace de edición de usos de privacidad para el cliente actual (lo provee el worker). */
   requestPrivacyEditLink?: () => Promise<
     { ok: true; message: string } | { ok: false; reason: string }
@@ -74,7 +89,7 @@ export const BOT_TOOL_DEFINITIONS: BotToolDefinition[] = [
       parameters: {
         type: 'object',
         properties: {
-          sede: { type: ['string', 'null'], description: 'Nombre, código o id de la sede (ej. Centro, Sur, UTPL).' },
+          sede: { type: ['string', 'null'], description: 'Nombre, código, id o apodo de la sede (ej. Centro, Sur, UTPL/Jaguares). "La técnica" o "Marista" = sede UTPL; "la Nacional" o "la Nasa" = sede Sur (frente a la UNL).' },
         },
         additionalProperties: false,
       },
@@ -89,7 +104,7 @@ export const BOT_TOOL_DEFINITIONS: BotToolDefinition[] = [
       parameters: {
         type: 'object',
         properties: {
-          sede: { type: ['string', 'null'], description: 'Nombre, código o id de la sede.' },
+          sede: { type: ['string', 'null'], description: 'Nombre, código, id o apodo de la sede (ej. Centro, Sur, UTPL/Jaguares). "La técnica" o "Marista" = sede UTPL; "la Nacional" o "la Nasa" = sede Sur (frente a la UNL).' },
           fecha: { type: ['string', 'null'], description: 'Fecha opcional en formato YYYY-MM-DD para revisar excepción o día específico.' },
           disciplina: {
             type: ['string', 'null'],
@@ -108,7 +123,7 @@ export const BOT_TOOL_DEFINITIONS: BotToolDefinition[] = [
       parameters: {
         type: 'object',
         properties: {
-          sede: { type: ['string', 'null'], description: 'Nombre, código o id de la sede. Opcional para listar todas.' },
+          sede: { type: ['string', 'null'], description: 'Nombre, código, id o apodo de la sede. Opcional para listar todas. "La técnica" o "Marista" = sede UTPL; "la Nacional" o "la Nasa" = sede Sur.' },
         },
         additionalProperties: false,
       },
@@ -231,7 +246,7 @@ export const BOT_TOOL_DEFINITIONS: BotToolDefinition[] = [
         properties: {
           sede: {
             type: ['string', 'null'],
-            description: 'Sede que mencionó el cliente (Centro, Sur, UTPL), si la dijo.',
+            description: 'Sede que mencionó el cliente (Centro, Sur, UTPL/Jaguares), si la dijo. "La técnica" o "Marista" = UTPL; "la Nacional" o "la Nasa" = Sur.',
           },
           plan: {
             type: ['string', 'null'],
@@ -253,6 +268,87 @@ export const BOT_TOOL_DEFINITIONS: BotToolDefinition[] = [
 ]
 
 export const BOT_TOOL_NAMES = BOT_TOOL_DEFINITIONS.map((tool) => tool.function.name)
+
+export const ADMIN_TOOL_DEFINITIONS: BotToolDefinition[] = [
+  {
+    type: 'function',
+    function: {
+      name: 'admin_actualizar_horario_semanal',
+      description:
+        'SOLO número autorizado del gimnasio. Cambia el horario semanal fijo de una sede o de todas para uno o varios días de la semana. Ejemplos: "los viernes en Sur abrimos de 08:00 a 13:00", "el domingo cerrado en todas". No usar para fechas específicas (para eso usa admin_registrar_excepcion_horario).',
+      parameters: {
+        type: 'object',
+        properties: {
+          sede: { type: 'string', description: 'Sede (Centro, Sur, UTPL/Jaguares) o "todas".' },
+          dias: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Días de la semana: lunes, martes, miércoles, jueves, viernes, sábado, domingo.',
+          },
+          abierto: { type: 'boolean', description: 'true si abre con el horario indicado; false si cierra todo el día.' },
+          horario: {
+            type: ['string', 'null'],
+            description: 'Rango horario HH:MM-HH:MM si abierto=true (ej. 08:00-13:00).',
+          },
+        },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'admin_registrar_excepcion_horario',
+      description:
+        'SOLO número autorizado del gimnasio. Registra un cierre o un horario especial para fechas específicas (no cambia el horario semanal fijo). Ejemplos: "el lunes cerramos en Centro", "el 25 de diciembre cerrado en todas", "el 31 de diciembre en Sur de 08:00 a 13:00".',
+      parameters: {
+        type: 'object',
+        properties: {
+          sede: { type: 'string', description: 'Sede (Centro, Sur, UTPL/Jaguares) o "todas".' },
+          fechas: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Fechas exactas en formato YYYY-MM-DD (una por cada día afectado).',
+          },
+          cerrado: { type: 'boolean', description: 'true si cierra todo el día; false si tiene horario especial.' },
+          horario: {
+            type: ['string', 'null'],
+            description: 'Rango horario HH:MM-HH:MM si cerrado=false (ej. 08:00-13:00).',
+          },
+          nota: { type: ['string', 'null'], description: 'Motivo breve opcional (ej. feriado, mantenimiento).' },
+        },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'admin_gestionar_promocion',
+      description:
+        'SOLO número autorizado del gimnasio. Crea, actualiza o desactiva una promoción informativa por sede con fechas de vigencia. Ejemplos: "crea una promoción del 1 al 15 de enero: ...", "desactiva la promoción ...".',
+      parameters: {
+        type: 'object',
+        properties: {
+          accion: {
+            type: 'string',
+            enum: ['crear', 'actualizar', 'desactivar'],
+            description: 'Acción a realizar sobre la promoción.',
+          },
+          sede: { type: 'string', description: 'Sede (Centro, Sur, UTPL/Jaguares) o "todas".' },
+          titulo: { type: 'string', description: 'Título de la promoción.' },
+          descripcion: { type: ['string', 'null'], description: 'Detalle de la promoción (máximo 300 caracteres).' },
+          fechaInicio: { type: ['string', 'null'], description: 'Fecha de inicio YYYY-MM-DD.' },
+          fechaFin: { type: ['string', 'null'], description: 'Fecha de fin YYYY-MM-DD.' },
+          activa: { type: ['boolean', 'null'], description: 'Estado activo de la promoción.' },
+        },
+        additionalProperties: false,
+      },
+    },
+  },
+]
+
+export const ADMIN_TOOL_NAMES = ADMIN_TOOL_DEFINITIONS.map((tool) => tool.function.name)
 
 export const PRIVACY_REPLY =
   'Recibimos tu solicitud de privacidad. La derivamos a recepción para atenderla sin usar inteligencia artificial. No compartas documentos sensibles por este medio.'
@@ -349,6 +445,9 @@ function resolveBranch(
   if (fullMatches.length > 1) {
     return { error: `Mencionaste más de una sede. ¿En cuál quieres consultar: ${sedes.join(', ')}?`, sedes }
   }
+
+  const aliasBranch = resolveBranchByAlias(branches, trimmed)
+  if (aliasBranch) return { branch: aliasBranch }
 
   const partialMatches = branches.filter((branch) => {
     const terms = [normalize(branch.name), normalize(branch.code)]
@@ -449,6 +548,11 @@ function consultarPlanes(context: BotToolContext, args: Record<string, unknown>)
     moneda: currency,
     duracionDias: plan.durationDays,
   }))
+  const toModelPlan = (plan: (typeof planes)[number]) => ({
+    nombre: plan.nombre,
+    precio: plan.precio,
+    moneda: plan.moneda,
+  })
   const monthlyPlans = planes.filter((plan) => plan.duracionDias >= 25 && plan.duracionDias <= 35)
   const planBase =
     monthlyPlans.find((plan) => isBaseMonthly(plan.nombre)) ??
@@ -463,7 +567,7 @@ function consultarPlanes(context: BotToolContext, args: Record<string, unknown>)
   const planesPareja = planes.filter((plan) => /\bpareja\b/.test(normalize(plan.nombre)))
   const otrosPlanes = planes.filter((plan) => plan !== planBase && !planesEstudiante.includes(plan))
   const listado = planes
-    .map((plan) => `• ${plan.nombre} — ${currency} ${plan.precio} (${plan.duracionDias} días)`)
+    .map((plan) => `• ${plan.nombre} — ${currency} ${plan.precio}`)
     .join('\n')
   return {
     ok: true,
@@ -471,13 +575,13 @@ function consultarPlanes(context: BotToolContext, args: Record<string, unknown>)
       ok: true,
       sede: branch.name,
       moneda: currency,
-      planBase,
-      planesEstudiante,
-      planesPareja,
-      otrosPlanes,
-      planes,
+      planBase: planBase ? toModelPlan(planBase) : null,
+      planesEstudiante: planesEstudiante.map(toModelPlan),
+      planesPareja: planesPareja.map(toModelPlan),
+      otrosPlanes: otrosPlanes.map(toModelPlan),
+      planes: planes.map(toModelPlan),
       guia:
-        'En una consulta general responde primero con planBase y, si existe, menciona brevemente planesEstudiante (UNL/UTPL). Luego pregunta si quiere conocer otras duraciones o variantes. No listes todos los planes salvo que el cliente pida la lista completa. Si pregunta por un plan para dos personas, con su pareja o acompañante y existe plan en planesPareja, responde con ese plan y su precio oficial total tal como aparece en planesPareja; no derives a recepción en ese caso. No dividas ni calcules el precio por persona ni totales: usa solo el precio oficial del plan.',
+        'En una consulta general responde primero con planBase y, si existe, menciona brevemente planesEstudiante (UNL/UTPL). Luego pregunta si quiere conocer otras duraciones o variantes. No listes todos los planes salvo que el cliente pida la lista completa. Si pregunta por un plan para dos personas, con su pareja o acompañante y existe plan en planesPareja, responde con ese plan y su precio oficial total tal como aparece en planesPareja; no derives a recepción en ese caso. No dividas ni calcules el precio por persona ni totales: usa solo el precio oficial del plan. Al dar el nombre y precio de un plan, no agregues la duración en días (no digas "por 30 días" ni "(30 días)"); menciona la duración solo si el cliente la pregunta explícitamente.',
     },
     publicSummary: `${listado}\n\nPlanes oficiales de ${branch.name} (${currency})`,
   }
@@ -717,7 +821,8 @@ function consultarInformacionGeneral(context: BotToolContext): ToolExecutionResu
   }
 }
 
-const PROMOTIONS_NOTE = 'Las promociones son informativas y no modifican el precio oficial del plan.'
+const PROMOTIONS_NOTE =
+  'Las promociones son informativas y no modifican el precio oficial del plan. Si el cliente dice que quiere usar, aprovechar o inscribirse con una promoción, no la apliques ni calcules descuentos: usa derivar_humano indicando el motivo y responde que recepción le confirmará las condiciones.'
 
 type ActivePromotionInfo = {
   titulo: string
@@ -902,6 +1007,88 @@ async function consultarDistanciasSedes(
   }
 }
 
+function readOptionalBoolean(args: Record<string, unknown>, key: string): boolean | undefined {
+  const value = args[key]
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'boolean') throw new ToolArgumentError(`El campo ${key} debe ser booleano`)
+  return value
+}
+
+function readStringArray(args: Record<string, unknown>, key: string): string[] {
+  const value = args[key]
+  if (value === undefined || value === null) return []
+  if (typeof value === 'string') return [value]
+  if (!Array.isArray(value) || value.some((item) => typeof item !== 'string')) {
+    throw new ToolArgumentError(`El campo ${key} debe ser una lista de texto`)
+  }
+  return value.map((item) => String(item).trim()).filter(Boolean)
+}
+
+async function executeAdminSettingsChange(
+  context: BotToolContext,
+  mutate: (settings: ChatbotSettings, catalog: OfficialCatalog) => AdminSettingsMutationResult
+): Promise<ToolExecutionResult> {
+  if (!context.isAdminPhone) {
+    const text = 'No tienes permiso para modificar la configuración del gimnasio.'
+    return { ok: false, modelResult: { ok: false, error: text }, publicSummary: text }
+  }
+  try {
+    const db = getChatbotDb()
+    const row = await db.chatbotSettings.findUnique({ where: { tenantId: context.tenantId } })
+    let current: ChatbotSettings = { branches: [], humanNotifyPhones: [] }
+    if (row) {
+      const parsed = validateChatbotSettings({
+        branches: row.branches,
+        humanNotifyPhones: row.humanNotifyPhones ?? undefined,
+      })
+      if (!parsed.ok) {
+        const text = 'La configuración actual del chatbot es inválida; no se hicieron cambios.'
+        return { ok: false, modelResult: { ok: false, error: text }, publicSummary: text }
+      }
+      current = parsed.value
+    }
+    const result = mutate(current, context.catalog)
+    if (!result.ok) {
+      return { ok: false, modelResult: { ok: false, error: result.error }, publicSummary: result.error }
+    }
+    if (row) {
+      const updated = await db.chatbotSettings.updateMany({
+        where: { tenantId: context.tenantId, version: row.version },
+        data: {
+          branches: result.settings.branches,
+          humanNotifyPhones: result.settings.humanNotifyPhones,
+          version: { increment: 1 },
+          updatedBy: 'WHATSAPP_ADMIN',
+          updatedAt: context.now,
+        },
+      })
+      if (updated.count === 0) {
+        const text = 'La configuración cambió mientras se guardaba. Intenta de nuevo.'
+        return { ok: false, modelResult: { ok: false, error: text }, publicSummary: text }
+      }
+    } else {
+      await db.chatbotSettings.create({
+        data: {
+          tenantId: context.tenantId,
+          branches: result.settings.branches,
+          humanNotifyPhones: result.settings.humanNotifyPhones,
+          version: 1,
+          updatedBy: 'WHATSAPP_ADMIN',
+          updatedAt: context.now,
+        },
+      })
+    }
+    return {
+      ok: true,
+      modelResult: { ok: true, mensaje: result.summary, cambios: result.details },
+      publicSummary: result.summary,
+    }
+  } catch (error) {
+    const text = `No se pudo guardar el cambio de configuración: ${(error as Error).message}`
+    return { ok: false, modelResult: { ok: false, error: text }, publicSummary: text }
+  }
+}
+
 /**
  * Ejecuta una herramienta con autoridad server-side.
  * Los argumentos del modelo solo pueden elegir sede/fecha/dirección; nunca tenant, cliente
@@ -1023,6 +1210,64 @@ export async function executeBotToolAsync(
 ): Promise<ToolExecutionResult> {
   if (name === 'calcular_distancia_sedes') {
     return consultarDistanciasSedes(context, rawArgs, options)
+  }
+  if (name === 'admin_actualizar_horario_semanal' || name === 'admin_registrar_excepcion_horario' || name === 'admin_gestionar_promocion') {
+    try {
+      const args = isPlainObject(rawArgs) ? rawArgs : {}
+      if (name === 'admin_actualizar_horario_semanal') {
+        const sede = readOptionalString(args, 'sede') ?? ''
+        const dias = readStringArray(args, 'dias')
+        const abierto = readOptionalBoolean(args, 'abierto')
+        if (abierto === undefined) throw new ToolArgumentError('Indica si el día abre o cierra (abierto=true/false).')
+        return await executeAdminSettingsChange(context, (settings, catalog) =>
+          applyAdminWeeklySchedule({
+            settings,
+            catalog,
+            sede,
+            dias,
+            abierto,
+            horario: readOptionalString(args, 'horario') ?? null,
+          })
+        )
+      }
+      if (name === 'admin_registrar_excepcion_horario') {
+        const sede = readOptionalString(args, 'sede') ?? ''
+        const fechas = readStringArray(args, 'fechas')
+        const cerrado = readOptionalBoolean(args, 'cerrado')
+        if (cerrado === undefined) throw new ToolArgumentError('Indica si es cierre total (cerrado=true/false).')
+        return await executeAdminSettingsChange(context, (settings, catalog) =>
+          applyAdminScheduleException({
+            settings,
+            catalog,
+            sede,
+            fechas,
+            cerrado,
+            horario: readOptionalString(args, 'horario') ?? null,
+            nota: readOptionalString(args, 'nota') ?? null,
+          })
+        )
+      }
+      const accionRaw = readOptionalString(args, 'accion')
+      const accion = accionRaw === 'actualizar' || accionRaw === 'desactivar' ? accionRaw : 'crear'
+      const sede = readOptionalString(args, 'sede') ?? ''
+      const titulo = readOptionalString(args, 'titulo') ?? ''
+      return await executeAdminSettingsChange(context, (settings, catalog) =>
+        applyAdminPromotion({
+          settings,
+          catalog,
+          accion,
+          sede,
+          titulo,
+          descripcion: readOptionalString(args, 'descripcion') ?? null,
+          fechaInicio: readOptionalString(args, 'fechaInicio') ?? null,
+          fechaFin: readOptionalString(args, 'fechaFin') ?? null,
+          activa: readOptionalBoolean(args, 'activa') ?? null,
+        })
+      )
+    } catch (error) {
+      const message = error instanceof ToolArgumentError ? error.message : 'No se pudo aplicar el cambio de configuración.'
+      return { ok: false, modelResult: { ok: false, error: message }, publicSummary: message }
+    }
   }
   if (name === 'editar_privacidad') {
     if (context.privacyConsentStatus !== 'ACCEPTED' || !context.requestPrivacyEditLink) {

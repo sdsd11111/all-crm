@@ -2,16 +2,22 @@ import { createHash } from 'node:crypto'
 import { getChatbotDb } from './db'
 import { sendTextViaEvolution, type EvolutionSendResult } from './evolution-send'
 
+export type HumanNotifyMode = 'HUMAN' | 'PRIVACY_HOLD' | 'ENROLLMENT'
+
 export function buildHumanHandoffNotification(input: {
   tenantName: string
-  mode: 'HUMAN' | 'PRIVACY_HOLD'
+  mode: HumanNotifyMode
   customerName?: string | null
   customerPhone: string
   lastMessage?: string | null
   summary?: string | null
-  lastAssistantReply?: string | null
 }): string {
-  const title = input.mode === 'PRIVACY_HOLD' ? 'Solicitud de privacidad' : 'Atención humana solicitada'
+  const title =
+    input.mode === 'PRIVACY_HOLD'
+      ? 'Solicitud de privacidad'
+      : input.mode === 'ENROLLMENT'
+        ? 'Pre-inscripción registrada'
+        : 'Atención humana solicitada'
   const lines = [
     `🔔 Aviso para recepción · ${title}`,
     '',
@@ -19,7 +25,7 @@ export function buildHumanHandoffNotification(input: {
     `👤 Cliente: ${input.customerName || 'Cliente'}`,
     `📱 Número: +${input.customerPhone}`,
   ]
-  if (input.mode === 'HUMAN') {
+  if (input.mode === 'HUMAN' || input.mode === 'ENROLLMENT') {
     const summary = input.summary
       ?.replace(/[ \t]+/g, ' ')
       .replace(/\n{3,}/g, '\n\n')
@@ -31,10 +37,6 @@ export function buildHumanHandoffNotification(input: {
       if (lastMessage) {
         lines.push('', `💬 Último mensaje del cliente: ${lastMessage.slice(0, 600)}`)
       }
-    }
-    const lastReply = input.lastAssistantReply?.replace(/\s+/g, ' ').trim()
-    if (lastReply) {
-      lines.push('', `🤖 Última respuesta del bot: ${lastReply.slice(0, 350)}`)
     }
   }
   lines.push('', 'Revisa la conversación en el WhatsApp del gimnasio.')
@@ -48,10 +50,9 @@ export async function notifyHumanHandoff(input: {
   customerName?: string | null
   customerPhone: string
   tenantName: string
-  mode: 'HUMAN' | 'PRIVACY_HOLD'
+  mode: HumanNotifyMode
   lastMessage?: string | null
   summary?: string | null
-  lastAssistantReply?: string | null
   phones: string[]
   idempotencySeed: string
   send?: (input: { tenantId: string; instanceName: string; phone: string; text: string }) => Promise<EvolutionSendResult>
@@ -67,7 +68,6 @@ export async function notifyHumanHandoff(input: {
     customerPhone: input.customerPhone,
     lastMessage: input.lastMessage,
     summary: input.summary,
-    lastAssistantReply: input.lastAssistantReply,
   })
   const send = input.send ?? sendTextViaEvolution
 
