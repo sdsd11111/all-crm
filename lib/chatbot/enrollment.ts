@@ -17,27 +17,68 @@ export type EnrollmentBank = {
   email: string
 }
 
-/** Datos de transferencia mostrados al cliente (cuentas corrientes de TITANUS FITNESS). */
-export const ENROLLMENT_BANKS: EnrollmentBank[] = [
-  {
-    id: 'loja',
-    name: 'Banco de Loja',
-    accountType: 'Cuenta corriente',
-    accountNumber: '2903399921',
-    holder: 'TITANUS FITNESS',
-    taxId: '1191795615001',
-    email: 'titanusfitness@gmail.com',
+type EnrollmentBankProfile = {
+  holder: string
+  taxId: string
+  email: string
+  accounts: Record<'loja' | 'pichincha', string>
+}
+
+/**
+ * Datos de transferencia por sede:
+ * - Centro usa las cuentas de TITANUS FITNESS.
+ * - Sur y Jaguares/UTPL usan las cuentas de LINE FIT.
+ */
+const TITANUS_BANK_PROFILE: EnrollmentBankProfile = {
+  holder: 'TITANUS FITNESS',
+  taxId: '1191795615001',
+  email: 'titanusfitness@gmail.com',
+  accounts: {
+    loja: '2903399921',
+    pichincha: '2100320792',
   },
-  {
-    id: 'pichincha',
-    name: 'Banco de Pichincha',
-    accountType: 'Cuenta corriente',
-    accountNumber: '2100320792',
-    holder: 'TITANUS FITNESS',
-    taxId: '1191795615001',
-    email: 'titanusfitness@gmail.com',
+}
+
+const LINE_FIT_BANK_PROFILE: EnrollmentBankProfile = {
+  holder: 'LINE FIT',
+  taxId: '1191797407001',
+  email: 'titanusfitness@gmail.com',
+  accounts: {
+    loja: '2904256397',
+    pichincha: '2100321037',
   },
-]
+}
+
+function resolveEnrollmentBankProfile(branchNameOrCode?: string | null): EnrollmentBankProfile {
+  const normalized = normalizeEnrollmentText(branchNameOrCode ?? '')
+  if (/\b(centro|matriz)\b/.test(normalized)) return TITANUS_BANK_PROFILE
+  return LINE_FIT_BANK_PROFILE
+}
+
+/** Devuelve las dos cuentas (Banco de Loja y Banco de Pichincha) según la sede del gimnasio. */
+export function getEnrollmentBanks(branchNameOrCode?: string | null): EnrollmentBank[] {
+  const profile = resolveEnrollmentBankProfile(branchNameOrCode)
+  return [
+    {
+      id: 'loja',
+      name: 'Banco de Loja',
+      accountType: 'Cuenta corriente',
+      accountNumber: profile.accounts.loja,
+      holder: profile.holder,
+      taxId: profile.taxId,
+      email: profile.email,
+    },
+    {
+      id: 'pichincha',
+      name: 'Banco de Pichincha',
+      accountType: 'Cuenta corriente',
+      accountNumber: profile.accounts.pichincha,
+      holder: profile.holder,
+      taxId: profile.taxId,
+      email: profile.email,
+    },
+  ]
+}
 
 /** Marcador técnico interno cuando el cliente envía una imagen/documento como comprobante. */
 export const ENROLLMENT_CAPTURE_MARKER = '[comprobante]'
@@ -179,7 +220,9 @@ export function buildEnrollmentPaymentPrompt(): string {
 }
 
 export function buildEnrollmentBankPrompt(): string {
-  const list = ENROLLMENT_BANKS.map((bank, index) => `${index + 1}. ${bank.name}`).join('\n')
+  const list = getEnrollmentBanks()
+    .map((bank, index) => `${index + 1}. ${bank.name}`)
+    .join('\n')
   return `¿Con qué banco quieres hacer la transferencia?\n${list}\nResponde 1 o 2.`.trim()
 }
 
@@ -199,11 +242,15 @@ export function buildEnrollmentCapturePrompt(): string {
   return 'Cuando tengas la captura o comprobante de la transferencia, envíamelo por aquí (imagen o documento) para continuar.'
 }
 
-export function matchEnrollmentBank(raw: string): EnrollmentBank | null {
+export function matchEnrollmentBank(
+  raw: string,
+  branchNameOrCode?: string | null
+): EnrollmentBank | null {
   const normalized = normalizeEnrollmentText(raw)
   if (!normalized) return null
-  if (/^\d{1,2}$/.test(normalized)) return ENROLLMENT_BANKS[Number(normalized) - 1] ?? null
-  const matches = ENROLLMENT_BANKS.filter((bank) => {
+  const banks = getEnrollmentBanks(branchNameOrCode)
+  if (/^\d{1,2}$/.test(normalized)) return banks[Number(normalized) - 1] ?? null
+  const matches = banks.filter((bank) => {
     const name = normalizeEnrollmentText(bank.name)
     return name.includes(normalized) || normalized.includes(name) || normalized.includes(bank.id)
   })
@@ -815,7 +862,8 @@ export async function processEnrollmentMessage(input: {
   }
 
   if (draft.step === 'BANCO') {
-    const bank = matchEnrollmentBank(message)
+    const branch = catalog.branches.find((item) => item.id === draft.branchId)
+    const bank = matchEnrollmentBank(message, branch ? `${branch.name} ${branch.code}` : draft.branchName)
     if (!bank) {
       return {
         kind: 'help',

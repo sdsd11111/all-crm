@@ -35,8 +35,10 @@ import {
 } from '../../lib/chatbot/admin-commands'
 import {
   ENROLLMENT_CAPTURE_MARKER,
+  buildEnrollmentBankDataMessage,
   buildEnrollmentStart,
   describeEnrollmentDraft,
+  getEnrollmentBanks,
   isInPersonOnlyPlan,
   matchEnrollmentBank,
   matchEnrollmentPlan,
@@ -498,10 +500,26 @@ test('pre-inscripción: flujo guiado, cédula ecuatoriana y planes UNL/UTPL solo
   assert.equal(parseEnrollmentPayment('efectivo en caja'), 'CASH')
   assert.equal(parseEnrollmentPayment('2'), 'TRANSFER')
   assert.equal(parseEnrollmentPayment('transferencia con captura'), 'TRANSFER')
-  assert.equal(matchEnrollmentBank('1')?.name, 'Banco de Loja')
-  assert.equal(matchEnrollmentBank('banco de pichincha')?.id, 'pichincha')
-  assert.equal(matchEnrollmentBank('2')?.name, 'Banco de Pichincha')
-  assert.equal(matchEnrollmentBank('otro banco'), null)
+  assert.equal(matchEnrollmentBank('1', 'Centro')?.name, 'Banco de Loja')
+  assert.equal(matchEnrollmentBank('banco de pichincha', 'Centro')?.id, 'pichincha')
+  assert.equal(matchEnrollmentBank('2', 'Centro')?.name, 'Banco de Pichincha')
+  assert.equal(matchEnrollmentBank('otro banco', 'Centro'), null)
+
+  // Datos bancarios por sede: Centro usa TITANUS FITNESS; Sur y Jaguares/UTPL usan LINE FIT.
+  const centroBanks = getEnrollmentBanks('Centro')
+  assert.equal(centroBanks[0].accountNumber, '2903399921')
+  assert.equal(centroBanks[1].accountNumber, '2100320792')
+  assert.equal(centroBanks[0].holder, 'TITANUS FITNESS')
+  assert.equal(centroBanks[0].taxId, '1191795615001')
+  for (const sede of ['Sur', 'UTPL', 'Jaguares']) {
+    const bankBanks = getEnrollmentBanks(sede)
+    assert.equal(bankBanks[0].accountNumber, '2904256397')
+    assert.equal(bankBanks[1].accountNumber, '2100321037')
+    assert.equal(bankBanks[0].holder, 'LINE FIT')
+    assert.equal(bankBanks[0].taxId, '1191797407001')
+    assert.match(buildEnrollmentBankDataMessage(bankBanks[0]), /LINE FIT/)
+    assert.match(buildEnrollmentBankDataMessage(bankBanks[0]), /1191797407001/)
+  }
 
   const startWithSede = executeBotTool('iniciar_inscripcion', { sede: 'Centro' }, toolContext)
   assert.equal(startWithSede.ok, true)
