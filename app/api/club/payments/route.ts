@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
-import { sendWhatsAppMessage } from '@/lib/evolution'
+import { sendWhatsAppInteractive, sendWhatsAppMessage } from '@/lib/evolution'
 import { getTenantFromRequest } from '@/lib/getTenant'
 import { canAccessBranch, normalizeGymRole } from '@/lib/permissions'
 import { hasPanelModule } from '@/lib/panel-modules'
@@ -379,14 +379,19 @@ export async function POST(req: Request) {
         })
       }
 
-      // 6. Si es pago de MENSUALIDAD (MEMBERSHIP), generar 2 PASES DE AMIGO (FriendPass).
-      // En plan pareja, la pareja también recibe sus 2 pases.
+      // 6. Si es pago de MENSUALIDAD (MEMBERSHIP), generar 2 PASES DE AMIGO por cada mes del plan
+      // (ej. mensual = 2, trimestral = 6, semestral = 12, anual = 24), vigentes durante la membresía.
+      // En plan pareja, la pareja también recibe sus pases.
       const payerFriendPassCodes: string[] = []
       const partnerFriendPassCodes: string[] = []
       if (payment.type === 'MEMBERSHIP') {
-        const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000) // 30 días de vigencia
-        const createPassesFor = async (sponsorId: string, codes: string[]) => {
-          for (let i = 0; i < 2; i++) {
+        const durMonths = Math.max(1, Math.round(planDurationDays / 30))
+        const passCount = durMonths * 2
+        const payerPassExpiry = finalMembershipExpiry ?? new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)
+        const partnerPassExpiry = partnerMembershipExpiry ?? payerPassExpiry
+
+        const createPassesFor = async (sponsorId: string, expiresAt: Date, codes: string[]) => {
+          for (let i = 0; i < passCount; i++) {
             const randomSuffix = Math.random().toString(36).substring(2, 7).toUpperCase()
             const code = `AMIGO-${randomSuffix}`
             await tx.friendPass.create({
@@ -402,9 +407,9 @@ export async function POST(req: Request) {
             codes.push(code)
           }
         }
-        await createPassesFor(payment.customerId, payerFriendPassCodes)
+        await createPassesFor(payment.customerId, payerPassExpiry, payerFriendPassCodes)
         if (partnerCustomer) {
-          await createPassesFor(partnerCustomer.id, partnerFriendPassCodes)
+          await createPassesFor(partnerCustomer.id, partnerPassExpiry, partnerFriendPassCodes)
         }
       }
 
@@ -433,12 +438,20 @@ export async function POST(req: Request) {
     const prodLine = productDescription ? `\n📦 Producto: *${productDescription}*` : ''
     
     // Mensaje de Pases de Amigo si aplica
+    const passExpiryLabel = result.finalMembershipExpiry
+      ? `hasta el ${result.finalMembershipExpiry.toLocaleDateString('es-EC', {
+          day: '2-digit',
+          month: 'short',
+          year: 'numeric',
+        })}`
+      : 'por 30 días'
+
     const buildPassesSection = (codes: string[]) => {
       if (!codes || codes.length === 0) return ''
-      return `\n\n🎁 *BENEFICIO EXCLUSIVO: 2 PASES DE CORTESÍA (1 DÍA)*\n` +
-        `¡Invita a 2 amigos a entrenar gratis contigo! Cada amigo debe dictar su código único en recepción al llegar:\n\n` +
+      return `\n\n🎁 *BENEFICIO EXCLUSIVO: ${codes.length} PASES DE CORTESÍA (1 DÍA)*\n` +
+        `¡Invita a ${codes.length} amigos a entrenar gratis contigo! Cada amigo debe dictar su código único en recepción al llegar:\n\n` +
         codes.map((code, index) => `🎟️ *Pase ${index + 1}:* \`${code}\``).join('\n') +
-        `\n\n_(Válidos por 30 días · Un solo uso por código)_`
+        `\n\n_(Válidos ${passExpiryLabel} · Un solo uso por código)_`
     }
     const passesSection = buildPassesSection(result.payerFriendPassCodes)
 
@@ -474,11 +487,52 @@ export async function POST(req: Request) {
       ? `\n💑 Plan Pareja junto a: *${partnerCustomer.name}*`
       : ''
 
-    await sendWhatsAppMessage(
+    const summaryBody =
+      `🏋️ *${payment.tenant.name}*\n\n` +
+      `💵 ${tipo.charAt(0).toUpperCase() + tipo.slice(1)}: *$${amount.toFixed(2)} USD*${prodLine}${coupleLine}${payerCashbackLine}\n` +
+      `💰 Saldo en Monedero: *$${result.newBalance.toFixed(2)} USD*${membershipDetails}`
+
+    const fallbackFullMessage =
+      `✅ *¡Pago Aprobado en Caja!*\n\n${summaryBody}${passesSection}\n\n¡Gracias por entrenar con nosotros! 💪🔥`
+
+    await sendWhatsAppInteractive(
       payment.customer.phone,
-      `✅ *¡Pago Aprobado en Caja!*\n\n🏋️ *${payment.tenant.name}*\n\n💵 ${tipo.charAt(0).toUpperCase() + tipo.slice(1)}: *$${amount.toFixed(2)} USD*${prodLine}${coupleLine}${payerCashbackLine}\n💰 Saldo total en Monedero: *$${result.newBalance.toFixed(2)} USD*${membershipDetails}${passesSection}\n\n¡Gracias por entrenar con nosotros! 💪🔥`,
+      {
+        type: 'button',
+        headerText: '✅ ¡Pago Aprobado en Caja!',
+        bodyText: summaryBody,
+        footerText: `${payment.tenant.name} · ¡Gracias por entrenar! 💪`,
+        buttons: [
+          { id: '/saldo', title: 'Ver mi billetera 💰' },
+          { id: 'EVAL', title: 'Calificar staff ⭐' },
+        ],
+      },
+      fallbackFullMessage,
       instanceName
     )
+
+    if (result.payerFriendPassCodes.length > 0) {
+      const count = result.payerFriendPassCodes.length
+      const passesBody =
+        `¡Invita a ${count} amigos a entrenar gratis contigo! Cada amigo debe dictar su código en recepción:\n\n` +
+        result.payerFriendPassCodes
+          .map((code, index) => `🎟️ *Pase ${index + 1}:* \`${code}\``)
+          .join('\n') +
+        `\n\n⏳ Válidos ${passExpiryLabel} · 1 uso por código`
+
+      await sendWhatsAppInteractive(
+        payment.customer.phone,
+        {
+          type: 'button',
+          headerText: `🎁 ${count} Pases de Cortesía`,
+          bodyText: passesBody,
+          footerText: 'Presenta el código en recepción',
+          buttons: [{ id: '/saldo', title: 'Ver mi billetera 💰' }],
+        },
+        `🎁 *BENEFICIO EXCLUSIVO: ${count} PASES DE CORTESÍA (1 DÍA)*\n\n${passesBody}`,
+        instanceName
+      )
+    }
 
     // WhatsApp a la pareja (segundo socio) si es plan pareja
     if (partnerCustomer && result.finalMembershipExpiry) {

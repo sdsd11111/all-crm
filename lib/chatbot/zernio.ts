@@ -58,6 +58,12 @@ function truncateText(value: string, maxLength: number): string {
   return `${clean.slice(0, Math.max(1, maxLength - 1)).trimEnd()}…`
 }
 
+function truncateMultilineText(value: string, maxLength: number): string {
+  const clean = value.trim()
+  if (clean.length <= maxLength) return clean
+  return `${clean.slice(0, Math.max(1, maxLength - 1)).trimEnd()}…`
+}
+
 export function normalizePhoneDigits(value: string): string {
   return value.replace(/[^0-9]/g, '')
 }
@@ -175,7 +181,7 @@ export function normalizeZernioInteractiveInput(rawText: string): string {
 export function buildZernioInteractiveObject(payload: ZernioInteractivePayload): Record<string, unknown> {
   const base: Record<string, unknown> = {
     type: payload.type,
-    body: { text: truncateText(payload.bodyText, 1024) },
+    body: { text: truncateMultilineText(payload.bodyText, 1024) },
   }
   if (payload.headerText) {
     base.header = { type: 'text', text: truncateText(payload.headerText, 60) }
@@ -366,7 +372,7 @@ export async function sendMediaButtonsViaZernio(input: {
       type: 'image',
       image: { link: input.imageUrl.trim() },
     },
-    body: { text: truncateText(input.bodyText, 1024) },
+    body: { text: truncateMultilineText(input.bodyText, 1024) },
     ...(input.footerText ? { footer: { text: truncateText(input.footerText, 60) } } : {}),
     action: {
       buttons: input.buttons.slice(0, 3).map((btn) => ({
@@ -529,6 +535,32 @@ export async function sendMediaToPhoneViaZernio(input: {
     conversationId,
     attachmentUrl: input.attachmentUrl,
     caption: input.caption,
+    accountId: input.accountId,
+    apiKey: input.apiKey,
+  })
+}
+
+export async function sendInteractiveToPhoneViaZernio(input: {
+  phone: string
+  interactive: ZernioInteractivePayload
+  fallbackText: string
+  accountId?: string
+  apiKey?: string
+}): Promise<ZernioSendResult> {
+  if (!isZernioPhoneAllowed(input.phone)) {
+    return { ok: false, error: 'Número no permitido en modo pruebas Zernio' }
+  }
+  const conversationId = await findZernioConversationIdByPhone(input.phone, {
+    accountId: input.accountId,
+    apiKey: input.apiKey,
+  })
+  if (!conversationId) {
+    return { ok: false, error: 'No se encontró conversación activa en Zernio para este número' }
+  }
+  return sendInteractiveViaZernio({
+    conversationId,
+    interactive: input.interactive,
+    fallbackText: input.fallbackText,
     accountId: input.accountId,
     apiKey: input.apiKey,
   })

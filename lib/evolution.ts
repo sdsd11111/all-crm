@@ -1,8 +1,10 @@
 import axios from 'axios'
 import { prisma } from '@/lib/prisma'
 import {
+  sendInteractiveToPhoneViaZernio,
   sendMediaToPhoneViaZernio,
   sendTextToPhoneViaZernio,
+  type ZernioInteractivePayload,
 } from '@/lib/chatbot/zernio'
 
 const EVOLUTION_API_URL = process.env.EVOLUTION_API_URL || 'http://178.238.238.158:8080'
@@ -130,4 +132,28 @@ export async function sendWhatsAppMedia(
     }
     return { success: false, error: error.message }
   }
+}
+
+/**
+ * Envía un mensaje interactivo nativo (botones/lista) cuando Zernio está activo
+ * y hace fallback automático a texto plano en Evolution API.
+ */
+export async function sendWhatsAppInteractive(
+  phone: string,
+  interactive: ZernioInteractivePayload,
+  fallbackText: string,
+  instanceName?: string | null
+) {
+  if (await shouldUseZernioForInstance(instanceName)) {
+    const res = await sendInteractiveToPhoneViaZernio({
+      phone,
+      interactive,
+      fallbackText,
+    })
+    return res.ok
+      ? { success: true, data: { messageId: res.messageId, provider: 'zernio' } }
+      : { success: false, error: res.error || 'Error enviando interactivo por Zernio' }
+  }
+
+  return sendWhatsAppMessage(phone, fallbackText, instanceName)
 }

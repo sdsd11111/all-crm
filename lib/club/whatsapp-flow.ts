@@ -172,7 +172,7 @@ async function dispatchBranchFlow(
     const staffWithPhotos = staffList.filter((c) => Boolean(c.avatarUrl && c.avatarUrl.trim()))
     const baseAppUrl = (process.env.NEXT_PUBLIC_APP_URL || 'https://app.titanusfitness.com').replace(/\/$/, '')
 
-    if (messenger.sendMediaButtons && staffWithPhotos.length > 0 && staffList.length <= 6) {
+    if (messenger.sendMediaButtons && staffWithPhotos.length > 0 && staffList.length <= 15) {
       await messenger.sendText(
         `👋 *CALIFICA NUESTRO SERVICIO - SEDE ${branchName.toUpperCase()}*\n\nToca el botón *Calificar ⭐* debajo de la foto del colaborador que te atendió hoy:`
       )
@@ -561,11 +561,46 @@ export async function handleClubIncomingMessage(input: ClubFlowInput): Promise<C
     'cuando vence',
     'mi cuota',
     'cuota',
+    'pases',
+    'mis pases',
+    'pase amigo',
+    'cupones',
   ].includes(lowerText)
 
   if (isBalanceQuery) {
     const expiry = customer.membershipExpiry ? new Date(customer.membershipExpiry) : null
     const now = new Date()
+    const activePasses = await prisma.friendPass.findMany({
+      where: {
+        tenantId: tenant.id,
+        sponsorId: customer.id,
+        status: 'ACTIVE',
+        expiresAt: { gt: now },
+      },
+      orderBy: { expiresAt: 'asc' },
+      select: { code: true, expiresAt: true },
+    })
+
+    let passesSection = ''
+    if (activePasses.length > 0) {
+      const visiblePasses = activePasses.slice(0, 6)
+      const passLines = visiblePasses
+        .map((p, idx) => {
+          const validStr = new Date(p.expiresAt).toLocaleDateString('es-EC', {
+            day: '2-digit',
+            month: 'short',
+          })
+          return `• *Pase ${idx + 1}:* \`${p.code}\` _(hasta ${validStr})_`
+        })
+        .join('\n')
+      const extraLine =
+        activePasses.length > visiblePasses.length
+          ? `\n_...y ${activePasses.length - visiblePasses.length} pase(s) más disponibles._`
+          : ''
+      passesSection = `\n\n🎟️ *PASES DE AMIGO ACTIVOS (${activePasses.length}):*\n${passLines}${extraLine}`
+    } else {
+      passesSection = `\n\n🎟️ *PASES DE AMIGO:*\n• No tienes pases de cortesía activos en este momento.`
+    }
 
     let membershipSection = ''
     if (expiry) {
@@ -608,8 +643,28 @@ export async function handleClubIncomingMessage(input: ClubFlowInput): Promise<C
         `\n\n📅 *ESTADO DE TU MENSUALIDAD:*\n` + `• No registras una mensualidad activa en este momento.`
     }
 
-    const msg = `💰 *TU BILLETERA DIGITAL - ${tenant.name.toUpperCase()}*\n\nHola *${customer.name}*!\n\n💵 Saldo disponible: *$${currentBalance.toFixed(2)} USD*${membershipSection}\n\n🔥 Puedes canjear hasta el *100%* de este saldo en tu próxima mensualidad, batidos o suplementos en recepción.\n\n_Para canjear, solicítalo al staff en el mostrador._`
-    await messenger.sendText(msg)
+    const compactBody =
+      `👤 *${customer.name}*\n` +
+      `💵 Saldo disponible: *$${currentBalance.toFixed(2)} USD*` +
+      membershipSection +
+      passesSection
+
+    const msg = `💰 *TU BILLETERA DIGITAL - ${tenant.name.toUpperCase()}*\n\n${compactBody}\n\n🔥 Puedes canjear hasta el *100%* de este saldo en tu próxima mensualidad, batidos o suplementos en recepción.\n\n_Para canjear, solicítalo al staff en el mostrador._`
+
+    await deliverInteractiveOrText(
+      messenger,
+      {
+        type: 'button',
+        headerText: '💰 Tu Billetera Digital',
+        bodyText: compactBody,
+        footerText: `Canjea hasta 100% en ${tenant.name}`,
+        buttons: [
+          { id: 'MEM', title: 'Renovar plan 📋' },
+          { id: 'EVAL', title: 'Calificar staff ⭐' },
+        ],
+      },
+      msg
+    )
     return { status: 'balance_sent', payload: { balance: currentBalance } }
   }
 
