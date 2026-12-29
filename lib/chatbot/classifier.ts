@@ -22,6 +22,7 @@ export type IngressClassificationInput = {
 }
 
 const QR_PATTERN = /^(?:hola[,.]?\s+mi\s+c[oó]digo\s+es\s+)?(MEM-[A-Z0-9-]+|RET-[A-Z0-9-]+|EVAL-[A-Z0-9-]+|MEM|RET|EVAL)$/i
+const CLUB_INFO_BUTTON_PATTERN = /^club_info:(?:membresia|pases)$/i
 
 const COMMERCIAL_PATTERN = /\b(precio|precios|plan|planes|cuanto cuesta|cuanto vale|costo|tarifa|mensualidad|mensual|trimestral|semestral|anual|inscripcion|matricula|horario|horarios|abren|cierran|promo|promocion|promociones|descuento|descuentos|pase diario|sede|sedes)\b/i
 // Solo se usa para no confundir una frase de servicio/privacidad con un nombre de socio en Club.
@@ -31,6 +32,7 @@ export const BALANCE_COMMANDS = [
   '/saldo', 'saldo', 'mi saldo', 'cuanto tengo', 'cuanto tengo en mi wallet',
   'billetera', 'mi billetera', 'wallet', 'monedero', 'puntos', 'cashback',
   'mensualidad', 'mi mensualidad', 'vencimiento', 'cuando vence', 'mi cuota', 'cuota',
+  'pases', 'mis pases', 'pase amigo', 'cupones',
 ]
 
 function normalize(value: string): string {
@@ -100,7 +102,7 @@ export function classifyIncomingMessage(input: IngressClassificationInput): Ingr
     return 'media'
   }
 
-  if (isStrictQrCommand(rawText)) return 'club'
+  if (isStrictQrCommand(rawText) || CLUB_INFO_BUTTON_PATTERN.test(rawText.trim())) return 'club'
 
   // El resto del lenguaje natural (incluidas privacidad y atención humana) lo interpreta la IA con tools.
 

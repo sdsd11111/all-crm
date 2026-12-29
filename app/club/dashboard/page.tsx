@@ -1059,20 +1059,9 @@ export default function ReceptionDashboard() {
               </button>
             </div>
 
-            <p className="text-xs text-zinc-400 mb-3">
+            <p className="text-xs text-zinc-400">
               Este es el código QR físico permanente. Imprímelo una sola vez. Cada cliente que lo escanee recibirá automáticamente su código seguro generado por el servidor y será dirigido al WhatsApp activo.
             </p>
-
-            <a
-              href={qrModal.waUrl || qrModal.qrUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 text-xs hover:underline font-bold"
-              style={{ color: 'var(--color-primary, #00F5D4)' }}
-            >
-              <ExternalLink className="w-3.5 h-3.5" />
-              Abrir simulación en WhatsApp Web
-            </a>
           </div>
         </div>
       )}
