@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
 import {
+  buildZernioCarouselObject,
   buildZernioInteractiveObject,
   buildZernioRemoteJid,
   clearZernioConversationCache,
@@ -207,4 +208,40 @@ test('zernio sendTextToPhoneViaZernio: busca conversationId por teléfono y env�
     clearZernioConversationCache()
     globalThis.fetch = originalFetch
   }
+})
+
+test('zernio carousel: construye tarjetas con type button y quick_reply para WhatsApp', () => {
+  const carousel = buildZernioCarouselObject({
+    bodyText: 'Desliza para elegir',
+    cards: [
+      {
+        imageUrl: 'https://app.titanusfitness.com/api/media/a.jpg',
+        bodyText: 'Carlos Rivas · Entrenador',
+        buttonId: 'club_choice:1',
+        buttonTitle: 'Calificar ⭐',
+      },
+      {
+        imageUrl: 'https://app.titanusfitness.com/api/media/b.jpg',
+        bodyText: 'Dennis Espinoza · Entrenador',
+        buttonId: 'club_choice:2',
+        buttonTitle: 'Calificar ⭐',
+      },
+    ],
+  }) as {
+    type: string
+    action: {
+      cards: Array<{
+        card_index: number
+        type: string
+        action: { buttons: Array<{ type: string; quick_reply: { id: string; title: string } }> }
+      }>
+    }
+  }
+
+  assert.equal(carousel.type, 'carousel')
+  assert.equal(carousel.action.cards.length, 2)
+  assert.equal(carousel.action.cards[0].type, 'button')
+  assert.equal(carousel.action.cards[0].action.buttons[0].type, 'quick_reply')
+  assert.equal(carousel.action.cards[1].card_index, 1)
+  assert.equal(carousel.action.cards[1].action.buttons[0].quick_reply.id, 'club_choice:2')
 })

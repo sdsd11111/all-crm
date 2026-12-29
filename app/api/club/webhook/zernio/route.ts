@@ -7,6 +7,7 @@ import {
   isZernioPhoneAllowed,
   normalizePhoneDigits,
   normalizeZernioInteractiveInput,
+  sendCarouselViaZernio,
   sendInteractiveViaZernio,
   sendMediaButtonsViaZernio,
   sendMediaViaZernio,
@@ -265,6 +266,15 @@ export async function POST(req: Request) {
           })
           if (!sent.ok) {
             console.error('[ZernioWebhook] Error enviando interactivo:', sent.error)
+          }
+        },
+        sendCarousel: async (carousel) => {
+          const sent = await sendCarouselViaZernio({
+            conversationId,
+            ...carousel,
+          })
+          if (!sent.ok) {
+            console.error('[ZernioWebhook] Error enviando carrusel:', sent.error)
           }
         },
         sendMediaButtons: async (card) => {

@@ -1,11 +1,17 @@
 import { prisma } from '@/lib/prisma'
 import { isValidCedula, normalizeCedula } from '@/lib/cedula'
-import type { ZernioInteractivePayload } from '@/lib/chatbot/zernio'
+import type { ZernioCarouselCard, ZernioInteractivePayload } from '@/lib/chatbot/zernio'
 
 export type ClubMessenger = {
   sendText: (text: string) => Promise<void>
   sendMedia: (mediaUrl: string, caption: string) => Promise<void>
   sendInteractive?: (interactive: ZernioInteractivePayload, fallbackText: string) => Promise<void>
+  sendCarousel?: (input: {
+    bodyText: string
+    cards: ZernioCarouselCard[]
+    fallbackInteractive?: ZernioInteractivePayload
+    fallbackText: string
+  }) => Promise<void>
   sendMediaButtons?: (input: {
     imageUrl: string
     bodyText: string
@@ -169,24 +175,57 @@ async function dispatchBranchFlow(
     })
     msg += `\n_Ejemplo: Responde *1* para el primer colaborador._`
 
-    if (staffList.length <= 10) {
-      await deliverInteractiveOrText(
-        messenger,
-        {
-          type: 'list',
-          headerText: `⭐ Sede ${branchName}`,
-          bodyText: `👋 Hola ${customer.name}, elige al colaborador o área que deseas calificar hoy:`,
-          footerText: `💪 ${tenant.name}`,
-          buttonLabel: 'Elegir personal ⭐',
-          sectionTitle: 'Equipo del club',
-          rows: staffList.map((c, idx) => ({
-            id: `club_choice:${idx + 1}`,
-            title: c.name,
-            description: ROLE_LABELS[c.role] || c.role || 'Personal',
-          })),
-        },
-        msg
-      )
+    const baseAppUrl = (process.env.NEXT_PUBLIC_APP_URL || 'https://app.titanusfitness.com').replace(/\/$/, '')
+    const resolveImageUrl = (raw?: string | null): string | null => {
+      const clean = raw?.trim()
+      if (!clean) return null
+      return clean.startsWith('/') ? `${baseAppUrl}${clean}` : clean
+    }
+
+    const listFallback: ZernioInteractivePayload = {
+      type: 'list',
+      headerText: `⭐ Sede ${branchName}`,
+      bodyText: `👋 Hola ${customer.name}, elige al colaborador o área que deseas calificar hoy:`,
+      footerText: `💪 ${tenant.name}`,
+      buttonLabel: 'Elegir personal ⭐',
+      sectionTitle: 'Equipo del club',
+      rows: staffList.map((c, idx) => ({
+        id: `club_choice:${idx + 1}`,
+        title: c.name,
+        description: ROLE_LABELS[c.role] || c.role || 'Personal',
+      })),
+    }
+
+    const staffImages = staffList.map((c) => resolveImageUrl(c.avatarUrl))
+    const allHaveImages = staffImages.every((url): url is string => Boolean(url))
+
+    if (messenger.sendCarousel && staffList.length >= 2 && staffList.length <= 10 && allHaveImages) {
+      await messenger.sendCarousel({
+        bodyText: `👋 Hola *${customer.name}*! Desliza las tarjetas para ver a nuestro equipo de *Sede ${branchName}* y toca *Calificar ⭐*:`,
+        cards: staffList.map((c, idx) => {
+          const puesto = ROLE_LABELS[c.role] || c.role || 'Personal'
+          return {
+            imageUrl: staffImages[idx],
+            bodyText: `👤 *${c.name}*\n🏷️ ${puesto} · Sede ${branchName}`,
+            buttonId: `club_choice:${idx + 1}`,
+            buttonTitle: 'Calificar ⭐',
+          }
+        }),
+        fallbackInteractive: listFallback,
+        fallbackText: msg,
+      })
+    } else if (messenger.sendMediaButtons && staffList.length === 1 && staffImages[0]) {
+      const c = staffList[0]
+      const puesto = ROLE_LABELS[c.role] || c.role || 'Personal'
+      await messenger.sendMediaButtons({
+        imageUrl: staffImages[0],
+        bodyText: `👤 *${c.name}*\n🏷️ ${puesto} · Sede ${branchName}`,
+        footerText: `💪 ${tenant.name}`,
+        buttons: [{ id: 'club_choice:1', title: 'Calificar ⭐' }],
+        fallbackText: msg,
+      })
+    } else if (staffList.length <= 10) {
+      await deliverInteractiveOrText(messenger, listFallback, msg)
     } else {
       await messenger.sendText(msg)
     }

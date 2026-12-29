@@ -565,3 +565,108 @@ export async function sendInteractiveToPhoneViaZernio(input: {
     apiKey: input.apiKey,
   })
 }
+
+export type ZernioCarouselCard = {
+  imageUrl: string
+  bodyText: string
+  buttonId: string
+  buttonTitle: string
+}
+
+export function buildZernioCarouselObject(input: {
+  bodyText: string
+  cards: ZernioCarouselCard[]
+}): Record<string, unknown> {
+  return {
+    type: 'carousel',
+    body: { text: truncateMultilineText(input.bodyText, 1024) },
+    action: {
+      cards: input.cards.slice(0, 10).map((card, index) => ({
+        card_index: index,
+        type: 'button',
+        header: {
+          type: 'image',
+          image: { link: card.imageUrl.trim() },
+        },
+        body: { text: truncateMultilineText(card.bodyText, 160) },
+        action: {
+          buttons: [
+            {
+              type: 'quick_reply',
+              quick_reply: {
+                id: truncateText(card.buttonId, 256),
+                title: truncateText(card.buttonTitle, 20),
+              },
+            },
+          ],
+        },
+      })),
+    },
+  }
+}
+
+/**
+ * Envía un carrusel horizontal deslizable nativo de WhatsApp (2 a 10 tarjetas con foto y botón).
+ * Si Meta/Zernio rechaza el carrusel, hace fallback automático al payload interactivo alternativo.
+ */
+export async function sendCarouselViaZernio(input: {
+  conversationId: string
+  bodyText: string
+  cards: ZernioCarouselCard[]
+  fallbackInteractive?: ZernioInteractivePayload
+  fallbackText: string
+  accountId?: string
+  apiKey?: string
+}): Promise<ZernioSendResult> {
+  if (input.cards.length < 2 || input.cards.length > 10) {
+    if (input.fallbackInteractive) {
+      return sendInteractiveViaZernio({
+        conversationId: input.conversationId,
+        interactive: input.fallbackInteractive,
+        fallbackText: input.fallbackText,
+        accountId: input.accountId,
+        apiKey: input.apiKey,
+      })
+    }
+    return sendTextViaZernio({
+      conversationId: input.conversationId,
+      text: input.fallbackText,
+      accountId: input.accountId,
+      apiKey: input.apiKey,
+    })
+  }
+
+  const interactiveObject = buildZernioCarouselObject({
+    bodyText: input.bodyText,
+    cards: input.cards,
+  })
+  const sent = await postZernioInboxMessage({
+    conversationId: input.conversationId,
+    accountId: input.accountId,
+    apiKey: input.apiKey,
+    payload: {
+      message: input.fallbackText,
+      interactive: interactiveObject,
+    },
+  })
+
+  if (!sent.ok && !sent.uncertain) {
+    console.warn('[Zernio] Falló carrusel, usando fallback:', sent.error)
+    if (input.fallbackInteractive) {
+      return sendInteractiveViaZernio({
+        conversationId: input.conversationId,
+        interactive: input.fallbackInteractive,
+        fallbackText: input.fallbackText,
+        accountId: input.accountId,
+        apiKey: input.apiKey,
+      })
+    }
+    return sendTextViaZernio({
+      conversationId: input.conversationId,
+      text: input.fallbackText,
+      accountId: input.accountId,
+      apiKey: input.apiKey,
+    })
+  }
+  return sent
+}
