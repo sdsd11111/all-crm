@@ -89,13 +89,15 @@ export async function POST(req: Request) {
     return NextResponse.json({ status: 'ignored_event', event })
   }
 
-  const msg = asRecord(body.message) ?? asRecord(body.data) ?? body
-  const accountObj = asRecord(body.account)
-  const conversationObj = asRecord(body.conversation)
+  const dataObj = asRecord(body.data)
+  const msg = asRecord(body.message) ?? asRecord(dataObj?.message) ?? dataObj ?? body
+  const accountObj = asRecord(body.account) ?? asRecord(dataObj?.account)
+  const conversationObj = asRecord(body.conversation) ?? asRecord(dataObj?.conversation)
   const incomingAccountId = firstString(
     body.accountId,
     accountObj?.id,
     accountObj?._id,
+    accountObj?.accountId,
     msg.accountId,
     conversationObj?.accountId
   )
@@ -138,19 +140,31 @@ export async function POST(req: Request) {
 
   const rawPhone = isOutbound
     ? firstString(
+        toObj?.phoneNumber,
         toObj?.phone,
         toObj?.identifier,
+        conversationObj?.participantUsername,
         conversationObj?.participantPhone,
+        conversationObj?.platformConversationId,
+        conversationObj?.participantId,
+        contactObj?.phoneNumber,
         contactObj?.phone,
         msg.phone,
+        fromObj?.phoneNumber,
         fromObj?.phone
       )
     : firstString(
+        fromObj?.phoneNumber,
         fromObj?.phone,
         fromObj?.identifier,
+        conversationObj?.participantUsername,
+        conversationObj?.participantPhone,
+        conversationObj?.platformConversationId,
+        conversationObj?.participantId,
+        contactObj?.phoneNumber,
         contactObj?.phone,
         msg.phone,
-        conversationObj?.participantPhone
+        fromObj?.id
       )
 
   const phone = rawPhone ? normalizePhoneDigits(rawPhone) : ''

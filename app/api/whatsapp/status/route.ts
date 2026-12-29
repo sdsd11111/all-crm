@@ -1,9 +1,24 @@
 import { NextResponse } from 'next/server';
 import { getTenantFromRequest } from '@/lib/getTenant';
+import { getZernioWhatsAppPhoneForTenant } from '@/lib/chatbot/zernio';
 
 export async function GET(req: Request) {
     try {
         const { tenant } = await getTenantFromRequest(req);
+        const zernioPhone = getZernioWhatsAppPhoneForTenant(tenant?.slug);
+        const zernioApiKey = process.env.ZERNIO_API_KEY?.trim();
+        const zernioAccountId = process.env.ZERNIO_ACCOUNT_ID?.trim();
+
+        if (zernioPhone && zernioApiKey && zernioAccountId) {
+            return NextResponse.json({
+                connected: true,
+                state: 'open',
+                instance: `zernio:${zernioPhone}`,
+                provider: 'zernio',
+                phone: zernioPhone,
+                version: 'zernio-v1',
+            });
+        }
 
         const instanceName = tenant?.evolutionInstanceName || process.env.EVOLUTION_INSTANCE_NAME || 'gym_bot';
         const apiUrl = tenant?.evolutionApiUrl || process.env.EVOLUTION_API_URL || 'http://178.238.238.158:8080';
