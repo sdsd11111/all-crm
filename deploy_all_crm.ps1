@@ -1,4 +1,4 @@
-﻿$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Stop'
 # ./deploy_all_crm.ps1
 # Clave SSH segura para este VPS
 $keyDst = "$PSScriptRoot\vps-entrada\agenda_vps_nueva"
@@ -86,15 +86,7 @@ upsert_env "ZERNIO_WEBHOOK_SECRET" "__ZERNIO_WEBHOOK_SECRET__"
 upsert_env "ZERNIO_ALLOWED_PHONES" "__ZERNIO_ALLOWED_PHONES__"
 echo "Variables de privacidad, allowlist y Zernio verificadas en .env.local del VPS."
 '@
-$remoteEnvScript = $remoteEnvScript `
-  .Replace('__PORTAL_URL__', $portalUrl) `
-  .Replace('__ERASE_SECRET__', $eraseSecret) `
-  .Replace('__TENANT_SLUGS__', 'titanus-gym,fitzone-demo') `
-  .Replace('__ZERNIO_API_KEY__', $zernioApiKey) `
-  .Replace('__ZERNIO_ACCOUNT_ID__', $zernioAccountId) `
-  .Replace('__ZERNIO_PROFILE_ID__', $zernioProfileId) `
-  .Replace('__ZERNIO_WEBHOOK_SECRET__', $zernioWebhookSecret) `
-  .Replace('__ZERNIO_ALLOWED_PHONES__', $zernioAllowedPhones)
+$remoteEnvScript = $remoteEnvScript.Replace('__PORTAL_URL__', $portalUrl).Replace('__ERASE_SECRET__', $eraseSecret).Replace('__TENANT_SLUGS__', 'titanus-gym,fitzone-demo').Replace('__ZERNIO_API_KEY__', $zernioApiKey).Replace('__ZERNIO_ACCOUNT_ID__', $zernioAccountId).Replace('__ZERNIO_PROFILE_ID__', $zernioProfileId).Replace('__ZERNIO_WEBHOOK_SECRET__', $zernioWebhookSecret).Replace('__ZERNIO_ALLOWED_PHONES__', $zernioAllowedPhones)
 ($remoteEnvScript -replace "`r", "") | & ssh -i $keyDst -o StrictHostKeyChecking=no $vpsHost "bash -s"
 if ($LASTEXITCODE -ne 0) { throw "Fallo actualizando .env.local en el VPS." }
 
