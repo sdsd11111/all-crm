@@ -33,6 +33,7 @@ import {
   type GeminiTranscriptionResult,
 } from './audio'
 import { sendTextViaEvolution, type EvolutionSendResult } from './evolution-send'
+import { extractPhoneFromRemoteJid } from './zernio'
 import {
   PRIVACY_DECLINED_REPLY,
   PRIVACY_DELETE_CANCELLED_REPLY,
@@ -63,7 +64,7 @@ export type WorkerOptions = {
   now?: Date
   workerId?: string
   ai?: (context: BotAiContext) => Promise<BotAiResult>
-  send?: (input: { tenantId: string; instanceName: string; phone: string; text: string }) => Promise<EvolutionSendResult>
+  send?: (input: { tenantId: string; instanceName: string; phone: string; text: string; remoteJid?: string }) => Promise<EvolutionSendResult>
   transcribeAudio?: (input: {
     tenantId: string
     instanceName: string
@@ -193,7 +194,7 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
   }
 
   const storedSummary = parseConversationSummary(conversation.summary)
-  const phone = batch.remoteJid.replace(/@s\.whatsapp\.net$/i, '').replace(/[^0-9]/g, '')
+  const phone = extractPhoneFromRemoteJid(batch.remoteJid)
   if (!phone) return drop('cancelled_recipient')
 
   // Revalidar justo antes de responder: si Club tomó el turno, el bot no responde.
@@ -829,6 +830,7 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
         instanceName: batch.instanceName,
         phone,
         text: row.text,
+        remoteJid: batch.remoteJid,
       })
       if (sent.ok) {
         await db.chatbotOutbox.update({

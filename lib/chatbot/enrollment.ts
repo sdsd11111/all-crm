@@ -466,6 +466,37 @@ export function normalizeEnrollmentPersonName(raw: string): string | null {
   return collapsed
 }
 
+/**
+ * Interpreta un nombre completo enviado en un solo mensaje:
+ * "Juan Carlos Pérez Gómez", "Juan Carlos, Pérez Gómez" o "me llamo Juan Carlos Pérez Gómez".
+ * Devuelve null si no corresponde exactamente a 2 nombres + 2 apellidos.
+ */
+export function parseFullEnrollmentName(raw: string): { nombres: string; apellidos: string } | null {
+  let text = String(raw ?? '').replace(/\s+/g, ' ').trim()
+  text = text
+    .replace(
+      /^(?:hola[, ]+)?(?:me llamo|mi nombre es|mis nombres son|mis datos son|soy|ya te dije|te dije|es)\s+/i,
+      ''
+    )
+    .trim()
+  if (!text || text.length > 120) return null
+  const separated = text.match(/^([^,;]+)[,;]\s*(.+)$/)
+  if (separated) {
+    const nombres = normalizeEnrollmentPersonName(separated[1].trim())
+    const apellidos = normalizeEnrollmentPersonName(separated[2].trim())
+    if (nombres && apellidos && nombres.split(' ').length === 2 && apellidos.split(' ').length === 2) {
+      return { nombres, apellidos }
+    }
+    return null
+  }
+  if (!/^[A-Za-zÁÉÍÓÚÜÑáéíóúüñ' .-]+$/.test(text)) return null
+  const words = text.split(' ').filter(Boolean)
+  if (words.length !== 4) return null
+  const nombres = normalizeEnrollmentPersonName(words.slice(0, 2).join(' '))
+  const apellidos = normalizeEnrollmentPersonName(words.slice(2).join(' '))
+  return nombres && apellidos ? { nombres, apellidos } : null
+}
+
 export function parseEnrollmentPayment(raw: string): EnrollmentPaymentMethod | null {
   const normalized = normalizeEnrollmentText(raw)
   if (!normalized) return null
@@ -721,6 +752,15 @@ export async function processEnrollmentMessage(input: {
         historyLabel,
       }
     }
+    const fullName = parseFullEnrollmentName(message)
+    if (fullName) {
+      await saveDraft({
+        step: 'CEDULA' satisfies EnrollmentStep,
+        nombres: fullName.nombres,
+        apellidos: fullName.apellidos,
+      })
+      return { kind: 'continue', reply: buildEnrollmentCedulaPrompt(), historyLabel }
+    }
     const nombres = normalizeEnrollmentPersonName(message)
     if (!nombres) {
       if (!looksLikeNameAttempt(message)) {
@@ -754,6 +794,15 @@ export async function processEnrollmentMessage(input: {
         prompt: buildEnrollmentSurnamesPrompt(),
         historyLabel,
       }
+    }
+    const fullName = parseFullEnrollmentName(message)
+    if (fullName) {
+      await saveDraft({
+        step: 'CEDULA' satisfies EnrollmentStep,
+        nombres: fullName.nombres,
+        apellidos: fullName.apellidos,
+      })
+      return { kind: 'continue', reply: buildEnrollmentCedulaPrompt(), historyLabel }
     }
     const apellidos = normalizeEnrollmentPersonName(message)
     if (!apellidos) {
@@ -825,6 +874,15 @@ export async function processEnrollmentMessage(input: {
         historyLabel,
       }
     }
+    const fullPartnerName = parseFullEnrollmentName(message)
+    if (fullPartnerName) {
+      await saveDraft({
+        step: 'PAREJA_CEDULA' satisfies EnrollmentStep,
+        partnerNombres: fullPartnerName.nombres,
+        partnerApellidos: fullPartnerName.apellidos,
+      })
+      return { kind: 'continue', reply: buildPartnerCedulaPrompt(), historyLabel }
+    }
     const partnerNombres = normalizeEnrollmentPersonName(message)
     if (!partnerNombres) {
       if (!looksLikeNameAttempt(message)) {
@@ -853,6 +911,15 @@ export async function processEnrollmentMessage(input: {
         prompt: buildPartnerSurnamesPrompt(),
         historyLabel,
       }
+    }
+    const fullPartnerName = parseFullEnrollmentName(message)
+    if (fullPartnerName) {
+      await saveDraft({
+        step: 'PAREJA_CEDULA' satisfies EnrollmentStep,
+        partnerNombres: fullPartnerName.nombres,
+        partnerApellidos: fullPartnerName.apellidos,
+      })
+      return { kind: 'continue', reply: buildPartnerCedulaPrompt(), historyLabel }
     }
     const partnerApellidos = normalizeEnrollmentPersonName(message)
     if (!partnerApellidos) {

@@ -1,4 +1,5 @@
 import { prisma } from '@/lib/prisma'
+import { parseZernioRemoteJid, sendTextViaZernio } from './zernio'
 
 export type EvolutionSendResult = {
   ok: boolean
@@ -12,7 +13,16 @@ export async function sendTextViaEvolution(input: {
   instanceName: string
   phone: string
   text: string
+  remoteJid?: string
 }): Promise<EvolutionSendResult> {
+  const zernioTarget = parseZernioRemoteJid(input.remoteJid)
+  if (zernioTarget) {
+    return sendTextViaZernio({
+      conversationId: zernioTarget.conversationId,
+      text: input.text,
+    })
+  }
+
   const tenant = await prisma.tenant.findUnique({
     where: { id: input.tenantId },
     select: { evolutionApiUrl: true, evolutionApiKey: true },

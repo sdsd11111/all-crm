@@ -17,6 +17,7 @@ import {
 import { HUMAN_REPLY, PRIVACY_REPLY } from './tools'
 import { ENROLLMENT_CAPTURE_MARKER } from './enrollment'
 import { sendTextViaEvolution } from './evolution-send'
+import { extractPhoneFromRemoteJid } from './zernio'
 import { encodeAudioMarker } from './audio'
 import { logChatbotIncident } from './incidents'
 import { recordAudit } from '@/lib/audit'
@@ -542,7 +543,7 @@ export async function registerOutgoingHumanMessage(input: {
   now?: Date
 }): Promise<boolean> {
   if (!input.instanceName || !input.remoteJid || input.remoteJid.includes('@g.us')) return false
-  const phone = input.remoteJid.replace(/@s\.whatsapp\.net$/i, '').replace(/[^0-9]/g, '')
+  const phone = extractPhoneFromRemoteJid(input.remoteJid)
   if (!phone) return false
   let integration: { tenantId: string; enabled: boolean } | null = null
   try {
@@ -669,6 +670,7 @@ async function deliverFixedReply(
     instanceName: input.instanceName!,
     phone: input.phone,
     text: outbox.text,
+    remoteJid: input.remoteJid,
   })
   await db.chatbotOutbox.update({
     where: { id: outbox.id },

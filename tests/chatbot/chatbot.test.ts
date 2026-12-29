@@ -44,6 +44,7 @@ import {
   matchEnrollmentPlan,
   normalizeEnrollmentPersonName,
   parseEnrollmentPayment,
+  parseFullEnrollmentName,
   processEnrollmentMessage,
   resolveEnrollmentBranch,
 } from '../../lib/chatbot/enrollment'
@@ -496,6 +497,20 @@ test('pre-inscripción: flujo guiado, cédula ecuatoriana y planes UNL/UTPL solo
   assert.equal(normalizeEnrollmentPersonName('Juan Carlos'), 'Juan Carlos')
   assert.equal(normalizeEnrollmentPersonName('Juan'), null)
   assert.equal(normalizeEnrollmentPersonName('Juan 123'), null)
+  assert.deepEqual(parseFullEnrollmentName('Cristhopher Abel Reyes Pardo'), {
+    nombres: 'Cristhopher Abel',
+    apellidos: 'Reyes Pardo',
+  })
+  assert.deepEqual(parseFullEnrollmentName('Cristhopher Abel, Reyes Pardo'), {
+    nombres: 'Cristhopher Abel',
+    apellidos: 'Reyes Pardo',
+  })
+  assert.deepEqual(parseFullEnrollmentName('me llamo Cristhopher Abel Reyes Pardo'), {
+    nombres: 'Cristhopher Abel',
+    apellidos: 'Reyes Pardo',
+  })
+  assert.equal(parseFullEnrollmentName('Juan Carlos'), null)
+  assert.equal(parseFullEnrollmentName('Juan Carlos Pérez'), null)
   assert.equal(parseEnrollmentPayment('1'), 'CASH')
   assert.equal(parseEnrollmentPayment('efectivo en caja'), 'CASH')
   assert.equal(parseEnrollmentPayment('2'), 'TRANSFER')
@@ -946,10 +961,14 @@ test('pre-inscripción de plan de pareja: pide datos de las dos personas una por
 
   await run('Plan de pareja')
   assert.equal(drafts[0].step, 'NOMBRES')
-  await run('Juan Carlos')
-  assert.equal(drafts[0].step, 'APELLIDOS')
-  await run('Pérez Gómez')
+
+  // Nombre completo (2 nombres + 2 apellidos) en un solo mensaje.
+  const fullFirstPerson = await run('Cristhopher Abel Reyes Pardo')
+  assert.equal(fullFirstPerson.kind, 'continue')
+  assert.match(fullFirstPerson.reply, /cédula ecuatoriana/)
   assert.equal(drafts[0].step, 'CEDULA')
+  assert.equal(drafts[0].nombres, 'Cristhopher Abel')
+  assert.equal(drafts[0].apellidos, 'Reyes Pardo')
 
   const firstCedula = await run('1102030408')
   assert.equal(firstCedula.kind, 'continue')
@@ -957,11 +976,12 @@ test('pre-inscripción de plan de pareja: pide datos de las dos personas una por
   assert.match(firstCedula.reply, /2 nombres/)
   assert.equal(drafts[0].step, 'PAREJA_NOMBRES')
 
-  await run('María Fernanda')
-  assert.equal(drafts[0].step, 'PAREJA_APELLIDOS')
-  assert.equal(drafts[0].partnerNombres, 'María Fernanda')
-  await run('López Torres')
+  // Segunda persona: nombre completo con coma en un solo mensaje.
+  const fullPartner = await run('María Fernanda, López Torres')
+  assert.equal(fullPartner.kind, 'continue')
+  assert.match(fullPartner.reply, /segunda persona/)
   assert.equal(drafts[0].step, 'PAREJA_CEDULA')
+  assert.equal(drafts[0].partnerNombres, 'María Fernanda')
   assert.equal(drafts[0].partnerApellidos, 'López Torres')
 
   const sameCedula = await run('1102030408')
@@ -984,7 +1004,8 @@ test('pre-inscripción de plan de pareja: pide datos de las dos personas una por
     assert.equal(finished.handoffSummary.includes('1105106866'), false)
   }
   assert.equal(requests.length, 1)
-  assert.equal(requests[0].nombres, 'Juan Carlos')
+  assert.equal(requests[0].nombres, 'Cristhopher Abel')
+  assert.equal(requests[0].apellidos, 'Reyes Pardo')
   assert.equal(requests[0].partnerNombres, 'María Fernanda')
   assert.equal(requests[0].partnerApellidos, 'López Torres')
   assert.equal(requests[0].partnerCedula, '1105106866')

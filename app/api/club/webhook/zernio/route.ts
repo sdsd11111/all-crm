@@ -1,0 +1,257 @@
+import { NextResponse } from 'next/server'
+import { prisma } from '@/lib/prisma'
+import { registerOutgoingHumanMessage, routeIncomingMessageToChatbot } from '@/lib/chatbot/ingress'
+import { handleClubIncomingMessage } from '@/lib/club/whatsapp-flow'
+import {
+  buildZernioRemoteJid,
+  isZernioPhoneAllowed,
+  normalizePhoneDigits,
+  normalizeZernioInteractiveInput,
+  sendInteractiveViaZernio,
+  sendMediaViaZernio,
+  sendTextViaZernio,
+  verifyZernioWebhookSignature,
+} from '@/lib/chatbot/zernio'
+
+type UnknownRecord = Record<string, unknown>
+
+function asRecord(value: unknown): UnknownRecord | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as UnknownRecord)
+    : null
+}
+
+function firstString(...values: unknown[]): string | null {
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim()) {
+      return value.trim()
+    }
+  }
+  return null
+}
+
+function extractIncomingText(msg: UnknownRecord): string {
+  const interactive = asRecord(msg.interactive)
+  const buttonReply = asRecord(interactive?.button_reply) ?? asRecord(msg.buttonReply)
+  const listReply = asRecord(interactive?.list_reply) ?? asRecord(msg.listReply)
+  const buttonObj = asRecord(msg.button)
+  const replyObj = asRecord(msg.reply)
+
+  const raw =
+    firstString(
+      buttonReply?.id,
+      listReply?.id,
+      buttonObj?.payload,
+      replyObj?.id,
+      msg.selectedId,
+      msg.buttonId,
+      msg.listId,
+      msg.text,
+      msg.body,
+      msg.content,
+      buttonReply?.title,
+      listReply?.title,
+      buttonObj?.text
+    ) ?? ''
+
+  return normalizeZernioInteractiveInput(raw)
+}
+
+export async function POST(req: Request) {
+  let rawBody = ''
+  try {
+    rawBody = await req.text()
+  } catch {
+    return NextResponse.json({ error: 'No se pudo leer el cuerpo de la petición' }, { status: 400 })
+  }
+
+  const webhookSecret = process.env.ZERNIO_WEBHOOK_SECRET?.trim()
+  if (webhookSecret) {
+    const signature = req.headers.get('x-zernio-signature')
+    if (!verifyZernioWebhookSignature(rawBody, signature, webhookSecret)) {
+      return NextResponse.json({ error: 'Firma X-Zernio-Signature inválida' }, { status: 401 })
+    }
+  }
+
+  let body: UnknownRecord | null = null
+  try {
+    body = asRecord(JSON.parse(rawBody))
+  } catch {
+    return NextResponse.json({ error: 'JSON inválido' }, { status: 400 })
+  }
+
+  if (!body) {
+    return NextResponse.json({ status: 'ignored_empty' })
+  }
+
+  const event = firstString(body.event, body.type) ?? ''
+  if (event !== 'message.received' && event !== 'message.sent') {
+    return NextResponse.json({ status: 'ignored_event', event })
+  }
+
+  const msg = asRecord(body.message) ?? asRecord(body.data) ?? body
+  const accountObj = asRecord(body.account)
+  const conversationObj = asRecord(body.conversation)
+  const incomingAccountId = firstString(
+    body.accountId,
+    accountObj?.id,
+    accountObj?._id,
+    msg.accountId,
+    conversationObj?.accountId
+  )
+  const expectedAccountId = process.env.ZERNIO_ACCOUNT_ID?.trim()
+  if (expectedAccountId && incomingAccountId && incomingAccountId !== expectedAccountId) {
+    return NextResponse.json({ status: 'ignored_account' })
+  }
+
+  const tenantSlug = (process.env.ZERNIO_TENANT_SLUG || 'titanus-gym').trim()
+  const tenant = await prisma.tenant.findUnique({
+    where: { slug: tenantSlug },
+    select: {
+      id: true,
+      slug: true,
+      name: true,
+      evolutionInstanceName: true,
+      isActive: true,
+      referralCommPct: true,
+      storeReferralCommPct: true,
+      googleReviewUrl: true,
+    },
+  })
+  if (!tenant || !tenant.isActive) {
+    return NextResponse.json({ error: 'Tenant de Zernio no configurado o inactivo' }, { status: 400 })
+  }
+
+  const instanceName = tenant.evolutionInstanceName || 'gym_bot'
+  const conversationId = firstString(
+    msg.conversationId,
+    body.conversationId,
+    conversationObj?.id,
+    conversationObj?._id
+  )
+  const fromObj = asRecord(msg.from) ?? asRecord(msg.sender)
+  const toObj = asRecord(msg.to) ?? asRecord(msg.recipient)
+  const contactObj = asRecord(body.contact)
+
+  const isOutbound =
+    event === 'message.sent' || msg.isFromMe === true || msg.direction === 'outbound'
+
+  const rawPhone = isOutbound
+    ? firstString(
+        toObj?.phone,
+        toObj?.identifier,
+        conversationObj?.participantPhone,
+        contactObj?.phone,
+        msg.phone,
+        fromObj?.phone
+      )
+    : firstString(
+        fromObj?.phone,
+        fromObj?.identifier,
+        contactObj?.phone,
+        msg.phone,
+        conversationObj?.participantPhone
+      )
+
+  const phone = rawPhone ? normalizePhoneDigits(rawPhone) : ''
+  if (!conversationId || !phone) {
+    return NextResponse.json({ status: 'ignored_missing_target' })
+  }
+
+  if (!isZernioPhoneAllowed(phone)) {
+    return NextResponse.json({ status: 'ignored_phone_not_allowed' })
+  }
+
+  const remoteJid = buildZernioRemoteJid(phone, conversationId)
+  const messageId = firstString(msg.id, msg._id, req.headers.get('x-zernio-event-id'))
+
+  if (isOutbound) {
+    try {
+      await registerOutgoingHumanMessage({ instanceName, remoteJid, messageId })
+    } catch (error) {
+      console.error('[ZernioWebhook] Error registrando control humano:', error)
+    }
+    return NextResponse.json({ status: 'ignored_from_me' })
+  }
+
+  const text = extractIncomingText(msg)
+  const senderName = firstString(fromObj?.name, contactObj?.name, msg.senderName)
+  const attachments = Array.isArray(msg.attachments) ? msg.attachments : []
+  const attachmentMime = attachments
+    .map((item) => asRecord(item))
+    .map((item) => firstString(item?.mimeType, item?.mimetype, item?.type))
+    .find(Boolean)
+  const msgType = firstString(msg.type, msg.mediaType)
+  const isAudio = Boolean(
+    msgType?.toLowerCase().includes('audio') || attachmentMime?.toLowerCase().includes('audio')
+  )
+  const hasMedia = Boolean(
+    attachments.length > 0 ||
+      firstString(msg.attachmentUrl, msg.mediaUrl) ||
+      (msgType && msgType !== 'text' && msgType !== 'interactive')
+  )
+
+  try {
+    const routing = await routeIncomingMessageToChatbot({
+      tenantId: tenant.id,
+      tenantSlug: tenant.slug,
+      instanceName,
+      phone,
+      remoteJid,
+      messageId,
+      text,
+      hasMedia,
+      isAudio,
+      audioMimeType: isAudio ? attachmentMime ?? 'audio/ogg' : null,
+      senderName,
+    })
+    if (routing.stop) {
+      return NextResponse.json({
+        status: routing.status || 'chatbot_handled',
+      })
+    }
+
+    const clubResult = await handleClubIncomingMessage({
+      tenant,
+      phone,
+      rawText: text,
+      isTestPhone: true,
+      messenger: {
+        sendText: async (replyText) => {
+          const sent = await sendTextViaZernio({ conversationId, text: replyText })
+          if (!sent.ok) {
+            console.error('[ZernioWebhook] Error enviando texto:', sent.error)
+          }
+        },
+        sendMedia: async (mediaUrl, caption) => {
+          const sent = await sendMediaViaZernio({
+            conversationId,
+            attachmentUrl: mediaUrl,
+            caption,
+          })
+          if (!sent.ok) {
+            console.error('[ZernioWebhook] Error enviando media:', sent.error)
+          }
+        },
+        sendInteractive: async (interactive, fallbackText) => {
+          const sent = await sendInteractiveViaZernio({
+            conversationId,
+            interactive,
+            fallbackText,
+          })
+          if (!sent.ok) {
+            console.error('[ZernioWebhook] Error enviando interactivo:', sent.error)
+          }
+        },
+      },
+    })
+
+    return NextResponse.json({
+      status: clubResult.status,
+      ...(clubResult.payload ?? {}),
+    })
+  } catch (error) {
+    console.error('[ZernioWebhook] Error procesando mensaje:', error)
+    return NextResponse.json({ error: 'Error procesando webhook de Zernio' }, { status: 500 })
+  }
+}
