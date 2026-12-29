@@ -148,8 +148,9 @@ test('zernio sendInteractiveViaZernio: envía interactivo y hace fallback a text
     })
     assert.deepEqual(res, { ok: true, messageId: 'zmsg_fallback' })
     assert.equal(bodies.length, 2)
-    assert.ok(bodies[0].interactive)
-    assert.equal(bodies[1].interactive, undefined)
+    assert.ok(Array.isArray(bodies[0].buttons))
+    assert.equal(bodies[0].interactive, undefined)
+    assert.equal(bodies[1].buttons, undefined)
     assert.equal(bodies[1].message, 'Fallback texto')
   } finally {
     globalThis.fetch = originalFetch

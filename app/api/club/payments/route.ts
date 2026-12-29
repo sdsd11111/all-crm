@@ -490,10 +490,20 @@ export async function POST(req: Request) {
     const summaryBody =
       `🏋️ *${payment.tenant.name}*\n\n` +
       `💵 ${tipo.charAt(0).toUpperCase() + tipo.slice(1)}: *$${amount.toFixed(2)} USD*${prodLine}${coupleLine}${payerCashbackLine}\n` +
-      `💰 Saldo en Monedero: *$${result.newBalance.toFixed(2)} USD*${membershipDetails}`
+      `💰 Saldo en Monedero: *$${result.newBalance.toFixed(2)} USD*`
 
     const fallbackFullMessage =
-      `✅ *¡Pago Aprobado en Caja!*\n\n${summaryBody}${passesSection}\n\n¡Gracias por entrenar con nosotros! 💪🔥`
+      `✅ *¡Pago Aprobado en Caja!*\n\n${summaryBody}${membershipDetails}${passesSection}\n\n¡Gracias por entrenar con nosotros! 💪🔥`
+
+    const approvalButtons =
+      payment.type === 'MEMBERSHIP'
+        ? [
+            { id: 'club_info:membresia', title: 'Ver membresía 📅' },
+            ...(result.payerFriendPassCodes.length > 0
+              ? [{ id: 'club_info:pases', title: `Ver pases (${result.payerFriendPassCodes.length}) 🎟️` }]
+              : []),
+          ]
+        : [{ id: '/saldo', title: 'Ver mi billetera 💰' }]
 
     await sendWhatsAppInteractive(
       payment.customer.phone,
@@ -502,37 +512,11 @@ export async function POST(req: Request) {
         headerText: '✅ ¡Pago Aprobado en Caja!',
         bodyText: summaryBody,
         footerText: `${payment.tenant.name} · ¡Gracias por entrenar! 💪`,
-        buttons: [
-          { id: '/saldo', title: 'Ver mi billetera 💰' },
-          { id: 'EVAL', title: 'Calificar staff ⭐' },
-        ],
+        buttons: approvalButtons,
       },
       fallbackFullMessage,
       instanceName
     )
-
-    if (result.payerFriendPassCodes.length > 0) {
-      const count = result.payerFriendPassCodes.length
-      const passesBody =
-        `¡Invita a ${count} amigos a entrenar gratis contigo! Cada amigo debe dictar su código en recepción:\n\n` +
-        result.payerFriendPassCodes
-          .map((code, index) => `🎟️ *Pase ${index + 1}:* \`${code}\``)
-          .join('\n') +
-        `\n\n⏳ Válidos ${passExpiryLabel} · 1 uso por código`
-
-      await sendWhatsAppInteractive(
-        payment.customer.phone,
-        {
-          type: 'button',
-          headerText: `🎁 ${count} Pases de Cortesía`,
-          bodyText: passesBody,
-          footerText: 'Presenta el código en recepción',
-          buttons: [{ id: '/saldo', title: 'Ver mi billetera 💰' }],
-        },
-        `🎁 *BENEFICIO EXCLUSIVO: ${count} PASES DE CORTESÍA (1 DÍA)*\n\n${passesBody}`,
-        instanceName
-      )
-    }
 
     // WhatsApp a la pareja (segundo socio) si es plan pareja
     if (partnerCustomer && result.finalMembershipExpiry) {

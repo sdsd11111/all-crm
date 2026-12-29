@@ -322,6 +322,18 @@ export async function sendMediaViaZernio(input: {
   })
 }
 
+function formatZernioButtonMessageText(input: {
+  headerText?: string
+  bodyText: string
+  footerText?: string
+}): string {
+  const parts: string[] = []
+  if (input.headerText?.trim()) parts.push(`*${input.headerText.trim()}*`)
+  if (input.bodyText.trim()) parts.push(input.bodyText.trim())
+  if (input.footerText?.trim()) parts.push(`_${input.footerText.trim()}_`)
+  return truncateMultilineText(parts.join('\n\n'), 1024)
+}
+
 export async function sendInteractiveViaZernio(input: {
   conversationId: string
   interactive: ZernioInteractivePayload
@@ -329,15 +341,30 @@ export async function sendInteractiveViaZernio(input: {
   accountId?: string
   apiKey?: string
 }): Promise<ZernioSendResult> {
-  const interactiveObject = buildZernioInteractiveObject(input.interactive)
+  // Zernio exige `buttons` a nivel raíz para quick-reply buttons (no `interactive.type = "button"`).
+  const payload: Record<string, unknown> =
+    input.interactive.type === 'button'
+      ? {
+          message: formatZernioButtonMessageText({
+            headerText: input.interactive.headerText,
+            bodyText: input.interactive.bodyText,
+            footerText: input.interactive.footerText,
+          }),
+          buttons: input.interactive.buttons.slice(0, 3).map((btn) => ({
+            id: truncateText(btn.id, 256),
+            title: truncateText(btn.title, 20),
+          })),
+        }
+      : {
+          message: input.fallbackText,
+          interactive: buildZernioInteractiveObject(input.interactive),
+        }
+
   const sent = await postZernioInboxMessage({
     conversationId: input.conversationId,
     accountId: input.accountId,
     apiKey: input.apiKey,
-    payload: {
-      message: input.fallbackText,
-      interactive: interactiveObject,
-    },
+    payload,
   })
 
   // Si Meta/Zernio rechaza el formato interactivo (ej. >24h o validación), cae a texto plano.
@@ -366,32 +393,20 @@ export async function sendMediaButtonsViaZernio(input: {
   accountId?: string
   apiKey?: string
 }): Promise<ZernioSendResult> {
-  const interactiveObject: Record<string, unknown> = {
-    type: 'button',
-    header: {
-      type: 'image',
-      image: { link: input.imageUrl.trim() },
-    },
-    body: { text: truncateMultilineText(input.bodyText, 1024) },
-    ...(input.footerText ? { footer: { text: truncateText(input.footerText, 60) } } : {}),
-    action: {
-      buttons: input.buttons.slice(0, 3).map((btn) => ({
-        type: 'reply',
-        reply: {
-          id: truncateText(btn.id, 256),
-          title: truncateText(btn.title, 20),
-        },
-      })),
-    },
-  }
-
   const sent = await postZernioInboxMessage({
     conversationId: input.conversationId,
     accountId: input.accountId,
     apiKey: input.apiKey,
     payload: {
-      message: input.fallbackText,
-      interactive: interactiveObject,
+      attachmentUrl: input.imageUrl.trim(),
+      message: formatZernioButtonMessageText({
+        bodyText: input.bodyText,
+        footerText: input.footerText,
+      }),
+      buttons: input.buttons.slice(0, 3).map((btn) => ({
+        id: truncateText(btn.id, 256),
+        title: truncateText(btn.title, 20),
+      })),
     },
   })
 

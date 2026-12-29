@@ -42,7 +42,9 @@ function extractIncomingText(msg: UnknownRecord, metadata: UnknownRecord | null)
   const raw =
     firstString(
       metadata?.interactiveId,
+      metadata?.buttonPayload,
       msg.interactiveId,
+      msg.buttonPayload,
       buttonReply?.id,
       listReply?.id,
       buttonObj?.payload,
