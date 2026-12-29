@@ -30,7 +30,7 @@ function firstString(...values: unknown[]): string | null {
   return null
 }
 
-function extractIncomingText(msg: UnknownRecord): string {
+function extractIncomingText(msg: UnknownRecord, metadata: UnknownRecord | null): string {
   const interactive = asRecord(msg.interactive)
   const buttonReply = asRecord(interactive?.button_reply) ?? asRecord(msg.buttonReply)
   const listReply = asRecord(interactive?.list_reply) ?? asRecord(msg.listReply)
@@ -39,6 +39,8 @@ function extractIncomingText(msg: UnknownRecord): string {
 
   const raw =
     firstString(
+      metadata?.interactiveId,
+      msg.interactiveId,
       buttonReply?.id,
       listReply?.id,
       buttonObj?.payload,
@@ -178,17 +180,24 @@ export async function POST(req: Request) {
 
   const remoteJid = buildZernioRemoteJid(phone, conversationId)
   const messageId = firstString(msg.id, msg._id, req.headers.get('x-zernio-event-id'))
+  const metadataObj = asRecord(body.metadata) ?? asRecord(dataObj?.metadata)
+  const msgSource = firstString(msg.source)
+  const sentVia = firstString(msg.sentVia)
 
   if (isOutbound) {
-    try {
-      await registerOutgoingHumanMessage({ instanceName, remoteJid, messageId })
-    } catch (error) {
-      console.error('[ZernioWebhook] Error registrando control humano:', error)
+    // Los mensajes enviados por nuestra propia API (cloud_api / api) no son intervención humana.
+    const isApiEcho = msgSource === 'cloud_api' || sentVia === 'api'
+    if (!isApiEcho) {
+      try {
+        await registerOutgoingHumanMessage({ instanceName, remoteJid, messageId })
+      } catch (error) {
+        console.error('[ZernioWebhook] Error registrando control humano:', error)
+      }
     }
-    return NextResponse.json({ status: 'ignored_from_me' })
+    return NextResponse.json({ status: isApiEcho ? 'ignored_api_echo' : 'ignored_from_me' })
   }
 
-  const text = extractIncomingText(msg)
+  const text = extractIncomingText(msg, metadataObj)
   const senderName = firstString(fromObj?.name, contactObj?.name, msg.senderName)
   const attachments = Array.isArray(msg.attachments) ? msg.attachments : []
   const attachmentMime = attachments

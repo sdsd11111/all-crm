@@ -221,38 +221,28 @@ async function dispatchBranchFlow(
     }
 
     let msg = `📋 *PLANES DE MENSUALIDAD - SEDE ${branchName.toUpperCase()}*\n\n`
-    msg += `Hola *${customer.name}*! Responde con el *número* del plan que deseas abonar en caja:\n\n`
+    msg += `👋 Hola *${customer.name}*! Responde con el *número* del plan que deseas abonar en caja:\n\n`
 
     plans.forEach((p, idx) => {
-      const cashbackEst =
-        p.cashbackAmount !== undefined && p.cashbackAmount !== null
-          ? Number(p.cashbackAmount).toFixed(2)
-          : ((Number(p.price) * Number(tenant.referralCommPct || 0)) / 100).toFixed(2)
-      msg += `*${idx + 1}.* ${p.name} — *$${Number(p.price).toFixed(2)} USD*\n   └ 🎁 Ganas *$${cashbackEst} USD* de Cashback\n\n`
+      msg += `*${idx + 1}.* ${p.name} — *$${Number(p.price).toFixed(2)} USD*\n`
     })
-    msg += `_Responde con el número de tu plan (ej: *1* o *2*)._`
+    msg += `\n_Responde con el número de tu plan (ej: *1* o *2*)._`
 
     if (plans.length <= 10) {
       await deliverInteractiveOrText(
         messenger,
         {
           type: 'list',
-          headerText: `Planes · Sede ${branchName}`,
-          bodyText: `Hola ${customer.name}, elige el plan de mensualidad que deseas abonar en caja:`,
-          footerText: 'Gana cashback en tu billetera',
+          headerText: `📋 Planes · Sede ${branchName}`,
+          bodyText: `👋 Hola ${customer.name}, elige el plan de mensualidad que deseas abonar en caja:`,
+          footerText: `💪 ${tenant.name}`,
           buttonLabel: 'Ver planes',
           sectionTitle: 'Planes disponibles',
-          rows: plans.map((p, idx) => {
-            const cashbackEst =
-              p.cashbackAmount !== undefined && p.cashbackAmount !== null
-                ? Number(p.cashbackAmount).toFixed(2)
-                : ((Number(p.price) * Number(tenant.referralCommPct || 0)) / 100).toFixed(2)
-            return {
-              id: `club_choice:${idx + 1}`,
-              title: p.name,
-              description: `$${Number(p.price).toFixed(2)} USD · +$${cashbackEst} Cashback`,
-            }
-          }),
+          rows: plans.map((p, idx) => ({
+            id: `club_choice:${idx + 1}`,
+            title: p.name,
+            description: `💵 $${Number(p.price).toFixed(2)} USD`,
+          })),
         },
         msg
       )
@@ -435,7 +425,7 @@ export async function handleClubIncomingMessage(input: ClubFlowInput): Promise<C
       where: { tenantId: tenant.id, token: { startsWith: `CEDULA_${phone}|` } },
     })
 
-    await messenger.sendText(`✅ *Cédula registrada:* ${cedula}\n\nAhora continuemos con tu solicitud...`)
+    await messenger.sendText(`✅ *Cédula registrada:* ${cedula}\n\n💪 Ahora continuemos con tu solicitud...`)
     return continuePendingQrFlow(
       tenant,
       customer,
@@ -909,7 +899,7 @@ export async function handleClubIncomingMessage(input: ClubFlowInput): Promise<C
       })
 
       await messenger.sendText(
-        `✅ *Plan Seleccionado: ${chosenPlan.name}*\n\n💵 Monto a pagar en caja: *$${amount.toFixed(2)} USD*\n🎁 Cashback que ganarás: *+$${cashbackAmt.toFixed(2)} USD*\n💰 Saldo actual en tu Monedero: *$${currentBalance.toFixed(2)} USD*\n\n🔔 *Acércate a recepción para cancelar.* Una vez que el staff apruebe tu pago en el monitor, tu saldo de cashback se acreditará automáticamente.`
+        `✅ *Plan Seleccionado: ${chosenPlan.name}*\n\n💵 Monto a pagar en caja: *$${amount.toFixed(2)} USD*\n\n🔔 *Acércate a recepción para cancelar.* Una vez que el staff apruebe tu pago en el monitor, tu membresía quedará registrada. 💪`
       )
       return { status: 'plan_payment_queued', payload: { plan: chosenPlan.name } }
     }
