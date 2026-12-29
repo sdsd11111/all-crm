@@ -128,6 +128,18 @@ export function verifyZernioWebhookSignature(
 export const DEFAULT_ZERNIO_ALLOWED_PHONE = '593983776219'
 
 /**
+ * Devuelve el número oficial conectado a Zernio para el tenant configurado
+ * (ej. 593963410409 para titanus-gym) cuando ZERNIO_WHATSAPP_PHONE está definido.
+ */
+export function getZernioWhatsAppPhoneForTenant(tenantSlug?: string | null): string | null {
+  const zernioPhone = normalizePhoneDigits(process.env.ZERNIO_WHATSAPP_PHONE || '')
+  if (!zernioPhone) return null
+  const configuredSlug = (process.env.ZERNIO_TENANT_SLUG || 'titanus-gym').trim().toLowerCase()
+  if (!tenantSlug || tenantSlug.trim().toLowerCase() !== configuredSlug) return null
+  return zernioPhone
+}
+
+/**
  * Verifica si el número entrante está habilitado para responder por Zernio.
  * Por defecto restringido al número de pruebas (+593 98 377 6219).
  */

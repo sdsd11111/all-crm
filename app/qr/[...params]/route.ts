@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
+import { getZernioWhatsAppPhoneForTenant } from '@/lib/chatbot/zernio'
 import crypto from 'crypto'
 import { verifyTenantToken, TENANT_COOKIE_NAME } from '@/lib/auth'
 
@@ -130,26 +131,29 @@ export async function GET(
       },
     })
 
-    // 3. Obtener el número de WhatsApp oficial conectado en Evolution API
-    let whatsappPhone = tenant.whatsappPhone || '593986962872'
-    try {
-      const evoUrl = tenant.evolutionApiUrl || process.env.EVOLUTION_API_URL || 'http://178.238.238.158:8080'
-      const evoKey = tenant.evolutionApiKey || process.env.EVOLUTION_API_KEY || '42a447c1-3d74-4b52-9571-042c174f7621'
-      const evoInst = tenant.evolutionInstanceName || 'gym_bot'
+    // 3. Obtener el número de WhatsApp oficial (Zernio si está configurado para este tenant, si no Evolution API)
+    const zernioPhone = getZernioWhatsAppPhoneForTenant(tenant.slug)
+    let whatsappPhone = zernioPhone || tenant.whatsappPhone || '593986962872'
+    if (!zernioPhone) {
+      try {
+        const evoUrl = tenant.evolutionApiUrl || process.env.EVOLUTION_API_URL || 'http://178.238.238.158:8080'
+        const evoKey = tenant.evolutionApiKey || process.env.EVOLUTION_API_KEY || '42a447c1-3d74-4b52-9571-042c174f7621'
+        const evoInst = tenant.evolutionInstanceName || 'gym_bot'
 
-      const evoRes = await fetch(`${evoUrl}/instance/fetchInstances`, {
-        headers: { apikey: evoKey },
-        cache: 'no-store',
-      })
-      const data = await evoRes.json()
-      const list = Array.isArray(data) ? data : data?.value || []
-      const target = list.find((i: any) => i.name === evoInst)
+        const evoRes = await fetch(`${evoUrl}/instance/fetchInstances`, {
+          headers: { apikey: evoKey },
+          cache: 'no-store',
+        })
+        const data = await evoRes.json()
+        const list = Array.isArray(data) ? data : data?.value || []
+        const target = list.find((i: any) => i.name === evoInst)
 
-      if (target && target.ownerJid) {
-        whatsappPhone = target.ownerJid.split('@')[0].replace(/[^0-9]/g, '')
+        if (target && target.ownerJid) {
+          whatsappPhone = target.ownerJid.split('@')[0].replace(/[^0-9]/g, '')
+        }
+      } catch (err) {
+        console.warn('Fallback al número registrado en base de datos:', err)
       }
-    } catch (err) {
-      console.warn('Fallback al número registrado en base de datos:', err)
     }
 
     // 4. Redirección instantánea (0.1 seg) hacia WhatsApp con el token efímero preescrito

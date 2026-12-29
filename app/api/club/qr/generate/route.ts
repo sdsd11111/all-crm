@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma'
 import crypto from 'crypto'
 import { getTenantFromRequest } from '@/lib/getTenant'
 import { hasPanelModule } from '@/lib/panel-modules'
+import { getZernioWhatsAppPhoneForTenant } from '@/lib/chatbot/zernio'
 
 // Función para obtener el número real conectado actualmente a la instancia de Evolution
 async function getEvolutionLiveNumber(instanceName?: string | null): Promise<string | null> {
@@ -41,17 +42,18 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Tipo de QR inválido' }, { status: 400 })
     }
 
-    // Resolver en tiempo real el número actualmente conectado a la instancia del tenant
+    // Resolver en tiempo real el número actualmente conectado (Zernio si está activo para el tenant, si no Evolution)
     const fullTenant = await prisma.tenant.findUnique({
       where: { id: tenantId },
       select: { evolutionInstanceName: true, whatsappPhone: true }
     })
 
-    const livePhone = await getEvolutionLiveNumber(fullTenant?.evolutionInstanceName)
-    let effectivePhone = livePhone || fullTenant?.whatsappPhone || '593986962872'
+    const zernioPhone = getZernioWhatsAppPhoneForTenant(tenant?.slug)
+    const livePhone = zernioPhone ? null : await getEvolutionLiveNumber(fullTenant?.evolutionInstanceName)
+    let effectivePhone = zernioPhone || livePhone || fullTenant?.whatsappPhone || '593986962872'
 
     // Si detectamos un nuevo número en Evolution que difiere del guardado, actualizar en background
-    if (livePhone && livePhone !== fullTenant?.whatsappPhone) {
+    if (!zernioPhone && livePhone && livePhone !== fullTenant?.whatsappPhone) {
       await prisma.tenant.update({
         where: { id: tenantId },
         data: { whatsappPhone: livePhone },
