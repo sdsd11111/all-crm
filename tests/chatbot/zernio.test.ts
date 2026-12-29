@@ -4,11 +4,14 @@ import { createHmac } from 'node:crypto'
 import {
   buildZernioInteractiveObject,
   buildZernioRemoteJid,
+  clearZernioConversationCache,
   extractPhoneFromRemoteJid,
+  findZernioConversationIdByPhone,
   isZernioPhoneAllowed,
   normalizeZernioInteractiveInput,
   parseZernioRemoteJid,
   sendInteractiveViaZernio,
+  sendTextToPhoneViaZernio,
   sendTextViaZernio,
   verifyZernioWebhookSignature,
 } from '@/lib/chatbot/zernio'
@@ -148,6 +151,60 @@ test('zernio sendInteractiveViaZernio: envía interactivo y hace fallback a text
     assert.equal(bodies[1].interactive, undefined)
     assert.equal(bodies[1].message, 'Fallback texto')
   } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('zernio sendTextToPhoneViaZernio: busca conversationId por teléfono y envía mensaje', async () => {
+  clearZernioConversationCache()
+  const originalFetch = globalThis.fetch
+  const calls: Array<{ url: string; method: string }> = []
+  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    const urlStr = String(url)
+    const method = init?.method || 'GET'
+    calls.push({ url: urlStr, method })
+    if (method === 'GET') {
+      return new Response(
+        JSON.stringify({
+          data: [
+            { id: 'conv_other', participantId: '593991112233', participantUsername: '+593991112233' },
+            { id: 'conv_target', participantId: '593983776219', participantUsername: '+593983776219' },
+          ],
+          pagination: { hasMore: false },
+        }),
+        { status: 200 }
+      )
+    }
+    return new Response(JSON.stringify({ message: { id: 'zmsg_dash_1' } }), { status: 200 })
+  }) as typeof fetch
+
+  try {
+    const blocked = await sendTextToPhoneViaZernio({
+      phone: '593991112233',
+      text: 'No debería enviarse',
+      apiKey: 'sk_test',
+      accountId: 'acc_1',
+    })
+    assert.equal(blocked.ok, false)
+    assert.equal(calls.length, 0)
+
+    const convId = await findZernioConversationIdByPhone('593983776219', {
+      apiKey: 'sk_test',
+      accountId: 'acc_1',
+    })
+    assert.equal(convId, 'conv_target')
+
+    const sent = await sendTextToPhoneViaZernio({
+      phone: '+593 98 377 6219',
+      text: 'Pago aprobado, +$1.35 de cashback',
+      apiKey: 'sk_test',
+      accountId: 'acc_1',
+    })
+    assert.deepEqual(sent, { ok: true, messageId: 'zmsg_dash_1' })
+    assert.equal(calls.length, 2)
+    assert.equal(calls[1].url, 'https://zernio.com/api/v1/inbox/conversations/conv_target/messages')
+  } finally {
+    clearZernioConversationCache()
     globalThis.fetch = originalFetch
   }
 })

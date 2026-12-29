@@ -6,6 +6,13 @@ export type ClubMessenger = {
   sendText: (text: string) => Promise<void>
   sendMedia: (mediaUrl: string, caption: string) => Promise<void>
   sendInteractive?: (interactive: ZernioInteractivePayload, fallbackText: string) => Promise<void>
+  sendMediaButtons?: (input: {
+    imageUrl: string
+    bodyText: string
+    footerText?: string
+    buttons: Array<{ id: string; title: string }>
+    fallbackText: string
+  }) => Promise<void>
 }
 
 export type ClubFlowInput = {
@@ -162,7 +169,39 @@ async function dispatchBranchFlow(
     })
     msg += `\n_Ejemplo: Responde *1* para el primer colaborador._`
 
-    if (staffList.length <= 10) {
+    const staffWithPhotos = staffList.filter((c) => Boolean(c.avatarUrl && c.avatarUrl.trim()))
+    const baseAppUrl = (process.env.NEXT_PUBLIC_APP_URL || 'https://app.titanusfitness.com').replace(/\/$/, '')
+
+    if (messenger.sendMediaButtons && staffWithPhotos.length > 0 && staffList.length <= 6) {
+      await messenger.sendText(
+        `👋 *CALIFICA NUESTRO SERVICIO - SEDE ${branchName.toUpperCase()}*\n\nToca el botón *Calificar ⭐* debajo de la foto del colaborador que te atendió hoy:`
+      )
+      for (let idx = 0; idx < staffList.length; idx += 1) {
+        const c = staffList[idx]
+        const puesto = ROLE_LABELS[c.role] || c.role || 'Personal'
+        const rawAvatar = c.avatarUrl?.trim() || ''
+        const imageUrl = rawAvatar.startsWith('/') ? `${baseAppUrl}${rawAvatar}` : rawAvatar
+        if (imageUrl) {
+          await messenger.sendMediaButtons({
+            imageUrl,
+            bodyText: `👤 *${c.name}*\n🏷️ ${puesto} · Sede ${branchName}`,
+            footerText: `💪 ${tenant.name}`,
+            buttons: [{ id: `club_choice:${idx + 1}`, title: 'Calificar ⭐' }],
+            fallbackText: `*${idx + 1}.* ${c.name} (${puesto}) — Responde *${idx + 1}* para calificar`,
+          })
+        } else {
+          await deliverInteractiveOrText(
+            messenger,
+            {
+              type: 'button',
+              bodyText: `👤 *${c.name}*\n🏷️ ${puesto} · Sede ${branchName}`,
+              buttons: [{ id: `club_choice:${idx + 1}`, title: 'Calificar ⭐' }],
+            },
+            `*${idx + 1}.* ${c.name} (${puesto}) — Responde *${idx + 1}* para calificar`
+          )
+        }
+      }
+    } else if (staffList.length <= 10) {
       await deliverInteractiveOrText(
         messenger,
         {

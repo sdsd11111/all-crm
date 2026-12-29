@@ -8,6 +8,7 @@ import {
   normalizePhoneDigits,
   normalizeZernioInteractiveInput,
   sendInteractiveViaZernio,
+  sendMediaButtonsViaZernio,
   sendMediaViaZernio,
   sendTextViaZernio,
   verifyZernioWebhookSignature,
@@ -264,6 +265,15 @@ export async function POST(req: Request) {
           })
           if (!sent.ok) {
             console.error('[ZernioWebhook] Error enviando interactivo:', sent.error)
+          }
+        },
+        sendMediaButtons: async (card) => {
+          const sent = await sendMediaButtonsViaZernio({
+            conversationId,
+            ...card,
+          })
+          if (!sent.ok) {
+            console.error('[ZernioWebhook] Error enviando tarjeta con foto:', sent.error)
           }
         },
       },

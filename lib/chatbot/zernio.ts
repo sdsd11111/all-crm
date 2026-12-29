@@ -346,3 +346,190 @@ export async function sendInteractiveViaZernio(input: {
   }
   return sent
 }
+
+/**
+ * Envía una tarjeta nativa de WhatsApp con imagen en el header + botones de respuesta rápida.
+ */
+export async function sendMediaButtonsViaZernio(input: {
+  conversationId: string
+  imageUrl: string
+  bodyText: string
+  footerText?: string
+  buttons: ZernioButtonItem[]
+  fallbackText: string
+  accountId?: string
+  apiKey?: string
+}): Promise<ZernioSendResult> {
+  const interactiveObject: Record<string, unknown> = {
+    type: 'button',
+    header: {
+      type: 'image',
+      image: { link: input.imageUrl.trim() },
+    },
+    body: { text: truncateText(input.bodyText, 1024) },
+    ...(input.footerText ? { footer: { text: truncateText(input.footerText, 60) } } : {}),
+    action: {
+      buttons: input.buttons.slice(0, 3).map((btn) => ({
+        type: 'reply',
+        reply: {
+          id: truncateText(btn.id, 256),
+          title: truncateText(btn.title, 20),
+        },
+      })),
+    },
+  }
+
+  const sent = await postZernioInboxMessage({
+    conversationId: input.conversationId,
+    accountId: input.accountId,
+    apiKey: input.apiKey,
+    payload: {
+      message: input.fallbackText,
+      interactive: interactiveObject,
+    },
+  })
+
+  if (!sent.ok && !sent.uncertain) {
+    return sendMediaViaZernio({
+      conversationId: input.conversationId,
+      attachmentUrl: input.imageUrl,
+      caption: input.fallbackText,
+      accountId: input.accountId,
+      apiKey: input.apiKey,
+    })
+  }
+  return sent
+}
+
+const zernioConversationCache = new Map<string, { conversationId: string; expiresAt: number }>()
+const ZERNIO_CACHE_TTL_MS = 10 * 60 * 1000
+
+export function clearZernioConversationCache(): void {
+  zernioConversationCache.clear()
+}
+
+export async function findZernioConversationIdByPhone(
+  phone: string,
+  options?: { accountId?: string; apiKey?: string }
+): Promise<string | null> {
+  const digits = normalizePhoneDigits(phone)
+  if (!digits) return null
+
+  const cached = zernioConversationCache.get(digits)
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.conversationId
+  }
+
+  const apiKey = (options?.apiKey || process.env.ZERNIO_API_KEY || '').trim()
+  const accountId = (options?.accountId || process.env.ZERNIO_ACCOUNT_ID || '').trim()
+  const baseUrl = (process.env.ZERNIO_API_URL || DEFAULT_ZERNIO_API_URL).trim().replace(/\/$/, '')
+  if (!apiKey || !accountId) return null
+
+  let cursor: string | null = null
+  for (let page = 0; page < 4; page += 1) {
+    const params = new URLSearchParams({ accountId, limit: '50' })
+    if (cursor) params.set('cursor', cursor)
+
+    try {
+      const response = await fetch(`${baseUrl}/inbox/conversations?${params.toString()}`, {
+        method: 'GET',
+        redirect: 'error',
+        signal: AbortSignal.timeout(10000),
+        headers: { Authorization: `Bearer ${apiKey}` },
+      })
+      if (!response.ok) return null
+
+      const json = (await response.json().catch(() => null)) as {
+        data?: Array<{
+          id?: unknown
+          _id?: unknown
+          participantId?: unknown
+          participantUsername?: unknown
+        }>
+        pagination?: { hasMore?: unknown; nextCursor?: unknown }
+      } | null
+
+      const list = Array.isArray(json?.data) ? json.data : []
+      for (const conv of list) {
+        const pId = typeof conv.participantId === 'string' ? normalizePhoneDigits(conv.participantId) : ''
+        const pUser =
+          typeof conv.participantUsername === 'string' ? normalizePhoneDigits(conv.participantUsername) : ''
+        if (pId === digits || pUser === digits) {
+          const convId =
+            typeof conv.id === 'string' && conv.id.trim()
+              ? conv.id.trim()
+              : typeof conv._id === 'string' && conv._id.trim()
+                ? conv._id.trim()
+                : null
+          if (convId) {
+            zernioConversationCache.set(digits, {
+              conversationId: convId,
+              expiresAt: Date.now() + ZERNIO_CACHE_TTL_MS,
+            })
+            return convId
+          }
+        }
+      }
+
+      if (json?.pagination?.hasMore === true && typeof json.pagination.nextCursor === 'string') {
+        cursor = json.pagination.nextCursor
+      } else {
+        break
+      }
+    } catch {
+      return null
+    }
+  }
+
+  return null
+}
+
+export async function sendTextToPhoneViaZernio(input: {
+  phone: string
+  text: string
+  accountId?: string
+  apiKey?: string
+}): Promise<ZernioSendResult> {
+  if (!isZernioPhoneAllowed(input.phone)) {
+    return { ok: false, error: 'Número no permitido en modo pruebas Zernio' }
+  }
+  const conversationId = await findZernioConversationIdByPhone(input.phone, {
+    accountId: input.accountId,
+    apiKey: input.apiKey,
+  })
+  if (!conversationId) {
+    return { ok: false, error: 'No se encontró conversación activa en Zernio para este número' }
+  }
+  return sendTextViaZernio({
+    conversationId,
+    text: input.text,
+    accountId: input.accountId,
+    apiKey: input.apiKey,
+  })
+}
+
+export async function sendMediaToPhoneViaZernio(input: {
+  phone: string
+  attachmentUrl: string
+  caption?: string
+  accountId?: string
+  apiKey?: string
+}): Promise<ZernioSendResult> {
+  if (!isZernioPhoneAllowed(input.phone)) {
+    return { ok: false, error: 'Número no permitido en modo pruebas Zernio' }
+  }
+  const conversationId = await findZernioConversationIdByPhone(input.phone, {
+    accountId: input.accountId,
+    apiKey: input.apiKey,
+  })
+  if (!conversationId) {
+    return { ok: false, error: 'No se encontró conversación activa en Zernio para este número' }
+  }
+  return sendMediaViaZernio({
+    conversationId,
+    attachmentUrl: input.attachmentUrl,
+    caption: input.caption,
+    accountId: input.accountId,
+    apiKey: input.apiKey,
+  })
+}
