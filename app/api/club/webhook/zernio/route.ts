@@ -5,9 +5,9 @@ import { handleClubIncomingMessage } from '@/lib/club/whatsapp-flow'
 import {
   buildSharedLocationText,
   buildZernioRemoteJid,
+  extractZernioIncomingText,
   isZernioPhoneAllowed,
   normalizePhoneDigits,
-  normalizeZernioInteractiveInput,
   sendCarouselViaZernio,
   sendInteractiveViaZernio,
   sendMediaButtonsViaZernio,
@@ -31,37 +31,6 @@ function firstString(...values: unknown[]): string | null {
     }
   }
   return null
-}
-
-function extractIncomingText(msg: UnknownRecord, metadata: UnknownRecord | null): string {
-  const interactive = asRecord(msg.interactive)
-  const buttonReply = asRecord(interactive?.button_reply) ?? asRecord(msg.buttonReply)
-  const listReply = asRecord(interactive?.list_reply) ?? asRecord(msg.listReply)
-  const buttonObj = asRecord(msg.button)
-  const replyObj = asRecord(msg.reply)
-
-  const raw =
-    firstString(
-      metadata?.interactiveId,
-      metadata?.buttonPayload,
-      msg.interactiveId,
-      msg.buttonPayload,
-      buttonReply?.id,
-      listReply?.id,
-      buttonObj?.payload,
-      replyObj?.id,
-      msg.selectedId,
-      msg.buttonId,
-      msg.listId,
-      msg.text,
-      msg.body,
-      msg.content,
-      buttonReply?.title,
-      listReply?.title,
-      buttonObj?.text
-    ) ?? ''
-
-  return normalizeZernioInteractiveInput(raw)
 }
 
 export async function POST(req: Request) {
@@ -205,7 +174,7 @@ export async function POST(req: Request) {
   const sharedLocationText = buildSharedLocationText(
     metadataObj?.location ?? msg.location ?? dataObj?.location
   )
-  const text = sharedLocationText ?? extractIncomingText(msg, metadataObj)
+  const text = sharedLocationText ?? extractZernioIncomingText(msg, metadataObj)
   const senderName = firstString(fromObj?.name, contactObj?.name, msg.senderName)
   const attachments = Array.isArray(msg.attachments) ? msg.attachments : []
   const attachmentRecords = attachments.map((item) => asRecord(item))

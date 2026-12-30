@@ -192,6 +192,69 @@ export function normalizeZernioInteractiveInput(rawText: string): string {
   return trimmed
 }
 
+type ZernioUnknownRecord = Record<string, unknown>
+
+function zAsRecord(value: unknown): ZernioUnknownRecord | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as ZernioUnknownRecord)
+    : null
+}
+
+function zFirstString(...values: unknown[]): string | null {
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim()) return value.trim()
+  }
+  return null
+}
+
+/**
+ * Extrae el texto de un mensaje entrante de Zernio (texto normal, respuestas de lista o de botón).
+ * Zernio devuelve en `metadata.interactiveId` el id real en listas, pero en botones quick-reply
+ * puede devolver el índice ("0", "1", ...); en ese caso se usa el texto visible del botón.
+ */
+export function extractZernioIncomingText(
+  msg: ZernioUnknownRecord,
+  metadata: ZernioUnknownRecord | null
+): string {
+  const interactive = zAsRecord(msg.interactive)
+  const buttonReply = zAsRecord(interactive?.button_reply) ?? zAsRecord(msg.buttonReply)
+  const listReply = zAsRecord(interactive?.list_reply) ?? zAsRecord(msg.listReply)
+  const buttonObj = zAsRecord(msg.button)
+  const replyObj = zAsRecord(msg.reply)
+  const interactiveType =
+    zFirstString(metadata?.interactiveType, msg.interactiveType, interactive?.type)?.toLowerCase() ?? ''
+  const interactiveId = zFirstString(
+    metadata?.interactiveId,
+    metadata?.buttonPayload,
+    msg.interactiveId,
+    msg.buttonPayload,
+    buttonReply?.id,
+    listReply?.id,
+    buttonObj?.payload,
+    replyObj?.id,
+    msg.selectedId,
+    msg.buttonId,
+    msg.listId
+  )
+  const visibleText = zFirstString(
+    buttonReply?.title,
+    listReply?.title,
+    buttonObj?.text,
+    replyObj?.title,
+    msg.text,
+    msg.body,
+    msg.content,
+    typeof msg.message === 'string' ? msg.message : null
+  )
+  const isButtonReply =
+    interactiveType === 'button_reply' || Boolean(buttonReply) || Boolean(buttonObj)
+  const raw =
+    isButtonReply && interactiveId && /^\d+$/.test(interactiveId)
+      ? visibleText ?? interactiveId
+      : interactiveId ?? visibleText ?? msg.text ?? msg.body ?? msg.content ?? ''
+  return normalizeZernioInteractiveInput(String(raw ?? ''))
+}
+
 export function buildZernioInteractiveObject(payload: ZernioInteractivePayload): Record<string, unknown> {
   const base: Record<string, unknown> = {
     type: payload.type,

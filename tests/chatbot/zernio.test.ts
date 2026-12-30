@@ -5,6 +5,7 @@ import {
   buildSharedLocationText,
   buildZernioCarouselObject,
   buildZernioInteractiveObject,
+  extractZernioIncomingText,
   buildZernioRemoteJid,
   clearZernioConversationCache,
   extractPhoneFromRemoteJid,
@@ -53,6 +54,39 @@ test('zernio webhook signature: valida HMAC-SHA256 en hex y base64', () => {
   assert.equal(verifyZernioWebhookSignature(payload, base64, secret), true)
   assert.equal(verifyZernioWebhookSignature(payload, 'firma-invalida', secret), false)
   assert.equal(verifyZernioWebhookSignature(payload, null, secret), false)
+})
+
+test('zernio mensajes entrantes: texto normal, lista por id y botón por título si el id es índice', () => {
+  assert.equal(extractZernioIncomingText({ text: 'Hola' }, null), 'Hola')
+  assert.equal(
+    extractZernioIncomingText(
+      { message: 'Ver planes' },
+      { interactiveId: 'Quiero ver los planes y precios', interactiveType: 'list_reply' }
+    ),
+    'Quiero ver los planes y precios'
+  )
+  // Zernio devuelve interactiveId "0" (índice) en quick-reply buttons; vale el título visible.
+  assert.equal(
+    extractZernioIncomingText(
+      { message: 'Sede Centro' },
+      { interactiveId: '0', interactiveType: 'button_reply' }
+    ),
+    'Sede Centro'
+  )
+  assert.equal(
+    extractZernioIncomingText(
+      { message: 'Sede Centro' },
+      { interactiveId: '0', interactiveType: 'button_reply' }
+    ),
+    'Sede Centro'
+  )
+  assert.equal(
+    extractZernioIncomingText(
+      { buttonReply: { id: 'club_choice:2', title: 'Sede Sur' } },
+      { interactiveId: 'club_choice:2', interactiveType: 'button_reply' }
+    ),
+    '2'
+  )
 })
 
 test('zernio sendTextViaZernio: valida credenciales y envía al endpoint v1/inbox', async () => {
