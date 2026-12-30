@@ -72,6 +72,10 @@ import {
 } from './summary'
 
 const RESET_REPLY = 'Listo, reiniciamos la conversación. ¿En qué puedo ayudarte?'
+const TECHNICAL_AI_RETRY_REPLY =
+  'Perdón, tuve un problema técnico para responderte. ¿Me escribes tu mensaje de nuevo, por favor?'
+const TECHNICAL_AUDIO_RETRY_REPLY =
+  'No pude escuchar tu audio. ¿Me lo reenvías o me escribes lo que necesitas?'
 
 export type WorkerOptions = {
   now?: Date
@@ -345,6 +349,8 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
   let manualIncidentReason: string | null = null
   let acceptedResetToBot = false
   let interactiveOverride: ZernioInteractivePayload | null = null
+  /** Fallo técnico (IA/audio): no se deriva a HUMAN ni se bloquea el chat; se revierte el turno. */
+  let technicalFailureKind: 'AI_ERROR' | 'AUDIO_ERROR' | null = null
 
   if (!adminSkipsPrivacy && customer && clientWithCedula) {
     const notice = await db.chatbotPrivacyNotice.findUnique({
@@ -675,10 +681,10 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
   if (manualResult) {
     result = manualResult
   } else if (!message && audioFailed) {
+    technicalFailureKind = 'AUDIO_ERROR'
     result = {
-      reply: 'No pude escuchar tu audio. Te derivamos con recepción para ayudarte.',
-      handoff: true,
-      controlMode: 'HUMAN',
+      reply: TECHNICAL_AUDIO_RETRY_REPLY,
+      handoff: false,
       serverAuthored: true,
     }
   } else if (resetRequested) {
@@ -752,8 +758,40 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
     }
   }
 
+  // Fallo técnico del proveedor de IA: se reintenta una vez antes de rendirse.
+  if (!manualResult && rawAiResult?.diagnostic) {
+    try {
+      const retry = await ai(context)
+      if (!retry.diagnostic) {
+        const retryValidation = validateBotReplyDetailed(retry, context)
+        rawAiResult = retry
+        result = retryValidation.result
+        guardrailIssue = retryValidation.issue ?? null
+      }
+    } catch (retryError) {
+      console.error('No se pudo reintentar la respuesta del chatbot:', (retryError as Error).message)
+    }
+  }
+  // Si aun así falla la IA, el chat NO pasa a HUMAN: se pide al cliente reintentar y se conserva el historial anterior.
+  if (!manualResult && rawAiResult?.diagnostic) {
+    technicalFailureKind = 'AI_ERROR'
+    result = {
+      reply: TECHNICAL_AI_RETRY_REPLY,
+      handoff: false,
+      serverAuthored: true,
+    }
+    interactiveOverride = null
+  }
+
   // Si la IA inició la pre-inscripción, crear el borrador guiado para los siguientes mensajes.
-  if (!manualResult && !result.handoff && result.enrollmentStart && !resetRequested && !enrollmentDraftRow) {
+  if (
+    !technicalFailureKind &&
+    !manualResult &&
+    !result.handoff &&
+    result.enrollmentStart &&
+    !resetRequested &&
+    !enrollmentDraftRow
+  ) {
     const start = result.enrollmentStart
     const draftData = {
       step: start.step,
@@ -800,6 +838,7 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
   const hasPreviousAssistantReply =
     cleanHistory.some((turn) => turn.role === 'assistant') || Boolean(storedSummary)
   if (
+    !technicalFailureKind &&
     !hasPreviousAssistantReply &&
     !manualResult &&
     !result.handoff &&
@@ -824,6 +863,7 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
   const promotionOffer = buildActivePromotionsOffer(toolContext)
   if (
     promotionOffer &&
+    !technicalFailureKind &&
     !conversation.promotionOfferSentAt &&
     !conversation.promotionsShownAt &&
     !promotionsShown &&
@@ -847,6 +887,7 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
   // Si la IA respondió una duda dentro de la pre-inscripción, se reenvían los botones del paso
   // conservando la respuesta de la IA como texto visible del mensaje.
   if (
+    !technicalFailureKind &&
     enrollmentHelpInteractive &&
     !manualResult &&
     !result.handoff &&
@@ -993,10 +1034,11 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
   } else if (rawAiResult?.diagnostic) {
     incidentKind = 'AI_ERROR'
     incidentReason = rawAiResult.diagnostic.reason
-    incidentSummary = `${rawAiResult.diagnostic.summary} Se derivó a recepción.`
+    incidentSummary = `${rawAiResult.diagnostic.summary} Se pidió al cliente reintentar; la conversación sigue activa con el bot.`
     incidentDetails = {
       ...(rawAiResult.diagnostic.details ?? {}),
       handoffMode,
+      retried: true,
     }
   } else if (!manualResult && !message && audioFailed) {
     incidentKind = 'AUDIO_ERROR'
@@ -1005,7 +1047,7 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
       audioFailureDetail
         ? `No se pudo transcribir el audio: ${audioFailureDetail}`
         : 'No se pudo transcribir el audio.'
-    } Se derivó a recepción.`
+    } Se pidió al cliente reenviar o escribir; la conversación sigue activa con el bot.`
     incidentDetails = { handoffMode }
   } else if (handoffMode === 'HUMAN' || handoffMode === 'PRIVACY_HOLD') {
     incidentKind = handoffMode === 'PRIVACY_HOLD' ? 'HANDOFF_PRIVACY' : 'HANDOFF_HUMAN'
@@ -1113,13 +1155,16 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
     }
   }
 
+  const technicalRollback = technicalFailureKind !== null
   const nextHistory = resetApplied || privacyLocked
     ? []
-    : [
-        ...history,
-        { role: 'user' as const, content: userHistoryContent },
-        { role: 'assistant' as const, content: result.reply },
-      ].slice(-12)
+    : technicalRollback
+      ? cleanHistory
+      : [
+          ...history,
+          { role: 'user' as const, content: userHistoryContent },
+          { role: 'assistant' as const, content: result.reply },
+        ].slice(-12)
 
   // LLM2: resumen estructurado sin datos personales después de responder.
   let summaryUpdate: {
@@ -1128,7 +1173,7 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
   } = {}
   if (privacyLocked) {
     summaryUpdate = { summary: ChatbotPrisma.JsonNull, summaryUpdatedAt: null }
-  } else if (!resetApplied && !handoffMode && !manualResult && !enrollmentHelp) {
+  } else if (!resetApplied && !handoffMode && !manualResult && !enrollmentHelp && !technicalRollback) {
     const summarize = options.summarize ?? generateConversationSummary
     try {
       const updatedSummary: ConversationSummary | null = await summarize({
