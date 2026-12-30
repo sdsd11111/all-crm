@@ -88,6 +88,17 @@ export function buildPrivacyNoticeCta(url: string): ZernioInteractivePayload {
   }
 }
 
+/** Botón CTA para que un cliente en retención de privacidad vuelva a autorizar y conversar. */
+export function buildPrivacyReactivateCta(url: string): ZernioInteractivePayload {
+  return {
+    type: 'cta_url',
+    headerText: 'Aviso de privacidad',
+    bodyText: 'Para volver a conversar con el asistente, revisa y acepta el aviso de privacidad.',
+    displayText: 'Aceptar y conversar',
+    url,
+  }
+}
+
 /** Reemplaza el texto visible del mensaje interactivo (conserva botones/listas). */
 export function withInteractiveBody(
   payload: ZernioInteractivePayload,

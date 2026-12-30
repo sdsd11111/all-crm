@@ -128,7 +128,7 @@ export function runDemoSimulator(input: SimulatorInput): SimulatorResult {
     return {
       ...base,
       intent: 'privacy',
-      reply: 'Recibimos tu solicitud de privacidad. La derivamos a recepción para atenderla sin usar inteligencia artificial. No compartas documentos sensibles por este medio.',
+      reply: 'Recibimos tu solicitud de privacidad. Te derivamos con nuestro equipo de recepción para que te atiendan personalmente. Por tu seguridad, no compartas documentos sensibles por este medio.',
     }
   }
 

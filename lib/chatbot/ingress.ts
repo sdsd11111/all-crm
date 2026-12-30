@@ -1,4 +1,4 @@
-import { createHash, createHmac } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { Prisma as ChatbotPrisma } from '@/lib/generated/chatbot-client'
 import { prisma } from '@/lib/prisma'
 import { getChatbotDb } from './db'
@@ -14,10 +14,20 @@ import {
   getActiveClubStateTypesReadOnly,
   lookupCustomerReadOnly,
 } from './club-bridge'
-import { HUMAN_REPLY, PRIVACY_REPLY } from './tools'
+import { HUMAN_REPLY, PRIVACY_REACTIVATION_HINT, PRIVACY_REPLY } from './tools'
 import { ENROLLMENT_CAPTURE_MARKER } from './enrollment'
 import { sendTextViaEvolution } from './evolution-send'
-import { extractPhoneFromRemoteJid } from './zernio'
+import { buildPrivacyReactivateCta } from './interactive'
+import { issuePrivacyReactivationInvite } from './privacy-notice'
+import {
+  extractPhoneFromRemoteJid,
+  parseZernioRemoteJid,
+  sendInteractiveViaZernio,
+  type ZernioInteractivePayload,
+} from './zernio'
+import { buildConversationKey } from './conversation-key'
+
+export { buildConversationKey } from './conversation-key'
 import { encodeAudioMarker } from './audio'
 import { logChatbotIncident } from './incidents'
 import { recordAudit } from '@/lib/audit'
@@ -80,20 +90,6 @@ export function isHumanConversationExpired(
 export function buildMediaNoticeReply(isAudio: boolean, audioAllowed: boolean): string {
   if (!isAudio) return MEDIA_NOTICE_REPLY
   return audioAllowed ? AUDIO_PENDING_CLUB_REPLY : AUDIO_DISABLED_REPLY
-}
-
-function conversationSecret(): string {
-  const secret = process.env.CHATBOT_CONVERSATION_SECRET?.trim()
-  if (!secret || secret.length < 32) {
-    throw new Error('CHATBOT_CONVERSATION_SECRET no configurado (mínimo 32 caracteres)')
-  }
-  return secret
-}
-
-export function buildConversationKey(tenantId: string, instanceName: string, phone: string): string {
-  return createHmac('sha256', conversationSecret())
-    .update(JSON.stringify([tenantId, instanceName, phone]))
-    .digest('hex')
 }
 
 function clubStateFrom(types: string[], hasCustomer: boolean): ClubStateSnapshot {
@@ -452,7 +448,20 @@ async function recordHandoff(
 ): Promise<ChatbotIngressResult> {
   const status = route === 'privacy' ? 'privacy_handoff' : 'human_handoff'
   const controlMode = route === 'privacy' ? 'PRIVACY_HOLD' : 'HUMAN'
-  const replyText = route === 'privacy' ? PRIVACY_REPLY : HUMAN_REPLY
+  let replyText = route === 'privacy' ? PRIVACY_REPLY : HUMAN_REPLY
+  let replyInteractive: ZernioInteractivePayload | null = null
+  if (route === 'privacy') {
+    // Cliente con cédula en retención de privacidad: ofrecer re-autorizar para volver a conversar.
+    try {
+      const invite = await issuePrivacyReactivationInvite({ tenantId: input.tenantId, phone: input.phone })
+      if (invite) {
+        replyText = `${PRIVACY_REPLY}\n\n${PRIVACY_REACTIVATION_HINT}`
+        replyInteractive = buildPrivacyReactivateCta(invite.url)
+      }
+    } catch (error) {
+      console.error('No se pudo emitir el aviso para reactivar el chat:', (error as Error).message)
+    }
+  }
   const humanUntil = humanControlUntil(new Date())
   try {
     let newlyHandedOff = false
@@ -478,12 +487,13 @@ async function recordHandoff(
             controlMode === 'PRIVACY_HOLD'
               ? {
                   controlMode,
+                  remoteJid: input.remoteJid,
                   history: [],
                   sessionVersion: { increment: 1 },
                   lastCommercialInboundAt: null,
                   expiresAt: null,
                 }
-              : { controlMode, expiresAt: humanUntil },
+              : { controlMode, remoteJid: input.remoteJid, expiresAt: humanUntil },
         })
       } else {
         await tx.chatbotConversation.create({
@@ -520,7 +530,7 @@ async function recordHandoff(
     }
     // Acuse fijo del servidor (sin IA y sin contenido sensible) para que la persona no quede en silencio.
     try {
-      await deliverFixedReply(db, input, conversationKey, replyText, 'chatbot-handoff')
+      await deliverFixedReply(db, input, conversationKey, replyText, 'chatbot-handoff', replyInteractive)
     } catch (error) {
       console.error('No se pudo enviar acuse de derivación del chatbot:', (error as Error).message)
     }
@@ -637,7 +647,8 @@ async function deliverFixedReply(
   input: ChatbotIngressInput,
   conversationKey: string,
   text: string,
-  idempotencyPrefix: string
+  idempotencyPrefix: string,
+  interactive?: ZernioInteractivePayload | null
 ): Promise<void> {
   const idempotencyKey = createHash('sha256')
     .update(`${idempotencyPrefix}:${input.messageId}`)
@@ -666,13 +677,21 @@ async function deliverFixedReply(
   }
   if (!outbox || outbox.status !== 'PENDING' || process.env.CHATBOT_SEND_ENABLED !== 'true') return
 
-  const sent = await sendTextViaEvolution({
-    tenantId: input.tenantId,
-    instanceName: input.instanceName!,
-    phone: input.phone,
-    text: outbox.text,
-    remoteJid: input.remoteJid,
-  })
+  const zernioTarget = parseZernioRemoteJid(input.remoteJid)
+  const sent =
+    interactive && zernioTarget
+      ? await sendInteractiveViaZernio({
+          conversationId: zernioTarget.conversationId,
+          interactive,
+          fallbackText: outbox.text,
+        })
+      : await sendTextViaEvolution({
+          tenantId: input.tenantId,
+          instanceName: input.instanceName!,
+          phone: input.phone,
+          text: outbox.text,
+          remoteJid: input.remoteJid,
+        })
   await db.chatbotOutbox.update({
     where: { id: outbox.id },
     data: sent.ok

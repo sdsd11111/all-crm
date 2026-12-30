@@ -94,6 +94,7 @@ import {
   buildEnrollmentStepInteractive,
   buildMainMenuInteractive,
   buildPrivacyNoticeCta,
+  buildPrivacyReactivateCta,
   replyAsksForBranch,
   withInteractiveBody,
 } from '../../lib/chatbot/interactive'
@@ -2332,7 +2333,8 @@ test('derivar_privacidad y derivar_humano: control del servidor; reinicio solo p
   const privacy = executeBotTool('derivar_privacidad', {}, { ...toolContext, customer: null })
   assert.equal(privacy.handoff, true)
   assert.equal(privacy.controlMode, 'PRIVACY_HOLD')
-  assert.match(privacy.directReply ?? '', /sin usar inteligencia artificial/)
+  assert.match(privacy.directReply ?? '', /Te derivamos con nuestro equipo de recepción/)
+  assert.doesNotMatch(privacy.directReply ?? '', /inteligencia artificial/i)
   assert.equal(privacy.modelResult, undefined)
 
   const human = executeBotTool('derivar_humano', {}, toolContext)
@@ -3300,6 +3302,13 @@ test('botones nativos del chatbot: menú, sede, planes, pago, banco y privacidad
   if (cta.type === 'cta_url') {
     assert.equal(cta.url, 'https://www.titanusfitness.com/privacidad?t=abc')
     assert.ok(cta.displayText.length <= 20)
+  }
+  const reactivate = buildPrivacyReactivateCta('https://www.titanusfitness.com/privacidad?t=abc')
+  assert.equal(reactivate.type, 'cta_url')
+  if (reactivate.type === 'cta_url') {
+    assert.equal(reactivate.displayText, 'Aceptar y conversar')
+    assert.ok(reactivate.displayText.length <= 20)
+    assert.match(reactivate.bodyText, /volver a conversar/i)
   }
 
   // El texto visible del mensaje nativo conserva la respuesta de la IA (dudas dentro del flujo).

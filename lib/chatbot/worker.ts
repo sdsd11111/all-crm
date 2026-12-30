@@ -16,7 +16,7 @@ import {
   type GuardrailIssue,
 } from './guardrails'
 import { hasActiveClubStateReadOnly, lookupCustomerReadOnly } from './club-bridge'
-import { buildActivePromotionsOffer, type BotToolContext } from './tools'
+import { buildActivePromotionsOffer, PRIVACY_REACTIVATION_HINT, type BotToolContext } from './tools'
 import { notifyHumanHandoff } from './human-notify'
 import { MAX_CORRECTIONS_PER_TENANT, adminPhoneSkipsPrivacyGate } from './admin-commands'
 import {
@@ -44,6 +44,7 @@ import {
   buildEnrollmentStepInteractive,
   buildMainMenuInteractive,
   buildPrivacyNoticeCta,
+  buildPrivacyReactivateCta,
   replyAsksForBranch,
   withInteractiveBody,
 } from './interactive'
@@ -57,6 +58,7 @@ import {
   isPrivacyDeletionRequest,
   issuePrivacyEditLink,
   issuePrivacyNoticeLink,
+  issuePrivacyReactivationInvite,
   recordPrivacyWithdrawalAudit,
   storePendingPrivacyMessage,
   withdrawPrivacyConsent,
@@ -397,6 +399,19 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
           serverAuthored: true,
         }
         manualIncidentReason = 'baja_privacidad_confirmada'
+        // Tras la baja se conserva el Customer: se ofrece un aviso nuevo para volver a autorizar y conversar.
+        try {
+          const invite = await issuePrivacyReactivationInvite({ tenantId: batch.tenantId, phone })
+          if (invite) {
+            manualResult = {
+              ...manualResult,
+              reply: `${PRIVACY_DELETE_REGISTERED_REPLY}\n\n${PRIVACY_REACTIVATION_HINT}`,
+            }
+            interactiveOverride = buildPrivacyReactivateCta(invite.url)
+          }
+        } catch (error) {
+          console.error('No se pudo emitir el aviso para reactivar el chat tras la baja:', (error as Error).message)
+        }
       } else if (decision === 'CANCEL') {
         manualResult = {
           reply: PRIVACY_DELETE_CANCELLED_REPLY,

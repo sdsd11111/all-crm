@@ -6,7 +6,7 @@ import { getChatbotDb } from './db'
 import { CHATBOT_POLICY } from './config'
 import { ChatbotHttpError } from './errors'
 import { sendTextViaEvolution, type EvolutionSendResult } from './evolution-send'
-import { buildConversationKey } from './ingress'
+import { buildConversationKey } from './conversation-key'
 
 export type PrivacyConsentStatus = 'PENDING' | 'ACCEPTED' | 'DECLINED' | 'WITHDRAWN'
 export type PrivacyDecision = 'ACCEPTED' | 'DECLINED'
@@ -18,7 +18,7 @@ export const PRIVACY_DECLINED_REPLY =
 export const PRIVACY_DELETE_CONFIRM_PROMPT =
   '¿Estás seguro de que quieres que eliminemos tus datos? Responde SÍ para confirmar o NO para cancelar.'
 export const PRIVACY_DELETE_REGISTERED_REPLY =
-  'Listo, eliminamos tus datos de privacidad de nuestro asistente (autorización, conversación y constancias). Conservamos tus datos de socio y fidelización (nombre, cédula y teléfono) y los registros contables por obligación legal. No podrás seguir chateando con el asistente; si necesitas ayuda, recepción te atenderá.'
+  'Listo, eliminamos tus datos de privacidad de nuestro asistente (autorización, conversación y constancias). Conservamos tus datos de socio y fidelización (nombre, cédula y teléfono) y los registros contables por obligación legal. Si necesitas ayuda, recepción te atenderá.'
 export const PRIVACY_DELETE_CANCELLED_REPLY =
   'Entendido, cancelamos la solicitud. Tus datos siguen registrados como antes.'
 
@@ -174,6 +174,31 @@ export async function issuePrivacyNoticeLink(input: {
     select: { id: true },
   })
   return { ok: true, message, noticeId: created.id, url }
+}
+
+/**
+ * Emite un aviso nuevo para que un cliente con cédula que quedó en PRIVACY_HOLD
+ * (por ejemplo, tras una baja de datos) pueda volver a autorizar y conversar con el asistente.
+ * Devuelve null si no es cliente con cédula, si ya aceptó/rechazó o si falta el portal.
+ */
+export async function issuePrivacyReactivationInvite(input: {
+  tenantId: string
+  phone: string
+  env?: Record<string, string | undefined>
+}): Promise<{ url: string; noticeId: string } | null> {
+  const phone = String(input.phone || '').replace(/[^0-9]/g, '')
+  if (!phone) return null
+  const customer = await prisma.customer.findFirst({
+    where: { tenantId: input.tenantId, phone },
+    select: { id: true, cedula: true },
+  })
+  if (!customer || !isPrivacyClient(customer)) return null
+  const link = await issuePrivacyNoticeLink({
+    tenantId: input.tenantId,
+    customerId: customer.id,
+    env: input.env,
+  })
+  return link.ok ? { url: link.url, noticeId: link.noticeId } : null
 }
 
 /**
@@ -435,10 +460,20 @@ export async function applyPrivacyDecision(input: ApplyPrivacyDecisionInput): Pr
         .findUnique({ where: conversationWhere, select: { remoteJid: true } })
         .catch(() => null)
       const existingRemoteJid = existingConversation?.remoteJid?.trim() || ''
-      const remoteJid =
-        existingRemoteJid && !existingRemoteJid.startsWith('deleted:')
-          ? existingRemoteJid
-          : `${phone}@s.whatsapp.net`
+      let remoteJid =
+        existingRemoteJid && !existingRemoteJid.startsWith('deleted:') ? existingRemoteJid : ''
+      if (!remoteJid) {
+        const lastInbound = await db.chatbotInboundEvent
+          .findFirst({
+            where: conversationScope,
+            orderBy: { receivedAt: 'desc' },
+            select: { remoteJid: true },
+          })
+          .catch(() => null)
+        const lastRemoteJid = lastInbound?.remoteJid?.trim() || ''
+        if (lastRemoteJid && !lastRemoteJid.startsWith('deleted:')) remoteJid = lastRemoteJid
+      }
+      if (!remoteJid) remoteJid = `${phone}@s.whatsapp.net`
 
       if (input.decision === 'ACCEPTED') {
         const expiresAt = pendingMessage

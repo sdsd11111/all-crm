@@ -351,7 +351,9 @@ export const ADMIN_TOOL_DEFINITIONS: BotToolDefinition[] = [
 export const ADMIN_TOOL_NAMES = ADMIN_TOOL_DEFINITIONS.map((tool) => tool.function.name)
 
 export const PRIVACY_REPLY =
-  'Recibimos tu solicitud de privacidad. La derivamos a recepción para atenderla sin usar inteligencia artificial. No compartas documentos sensibles por este medio.'
+  'Recibimos tu solicitud de privacidad. Te derivamos con nuestro equipo de recepción para que te atiendan personalmente. Por tu seguridad, no compartas documentos sensibles por este medio.'
+export const PRIVACY_REACTIVATION_HINT =
+  'Si quieres volver a conversar con el asistente, toca "Aceptar y conversar" y acepta el aviso de privacidad.'
 export const HUMAN_REPLY = 'Te derivamos con recepción para que una persona te atienda.'
 export const PRIVACY_DELETE_CONFIRM_PROMPT =
   '¿Estás seguro de que quieres que eliminemos tus datos? Responde SÍ para confirmar o NO para cancelar.'
