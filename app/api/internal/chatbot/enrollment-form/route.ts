@@ -22,6 +22,7 @@ import {
   sanitizeEnrollmentFormData,
   sendEnrollmentFormFollowup,
 } from '@/lib/chatbot/enrollment-form'
+import { buildEnrollmentPaymentCta } from '@/lib/chatbot/interactive'
 import { isCedulaTakenByOther, syncEnrollmentCustomer } from '@/lib/chatbot/enrollment-sync'
 import { notifyHumanHandoff } from '@/lib/chatbot/human-notify'
 import { logChatbotIncident } from '@/lib/chatbot/incidents'
@@ -189,7 +190,12 @@ async function applyFormOutcome(input: {
   }
 
   // Envía al chat el mensaje que sigue (datos bancarios si es transferencia o confirmación).
-  await sendEnrollmentFormFollowup({ link, text: reply }).catch((error) => {
+  // En transferencia adjunta el botón nativo de pago con el link fijo de Ahorita.
+  await sendEnrollmentFormFollowup({
+    link,
+    text: reply,
+    ...(processed.kind === 'continue' ? { interactive: buildEnrollmentPaymentCta(reply) } : {}),
+  }).catch((error) => {
     console.error('No se pudo enviar la continuación de la pre-inscripción:', (error as Error).message)
   })
 

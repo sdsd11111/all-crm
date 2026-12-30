@@ -1,7 +1,13 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { getChatbotDb } from './db'
 import { sendTextViaEvolution } from './evolution-send'
-import { getZernioWhatsAppPhoneForTenant, normalizePhoneDigits } from './zernio'
+import {
+  getZernioWhatsAppPhoneForTenant,
+  normalizePhoneDigits,
+  parseZernioRemoteJid,
+  sendInteractiveViaZernio,
+  type ZernioInteractivePayload,
+} from './zernio'
 
 export const ENROLLMENT_FORM_PATH = '/preinscripcion'
 export const ENROLLMENT_FORM_BODY =
@@ -186,6 +192,7 @@ export async function sendEnrollmentFormFollowup(input: {
     phone: string
   }
   text: string
+  interactive?: ZernioInteractivePayload
   env?: Record<string, string | undefined>
 }): Promise<void> {
   const db = getChatbotDb()
@@ -225,13 +232,21 @@ export async function sendEnrollmentFormFollowup(input: {
   if (!outbox || outbox.status !== 'PENDING') return
   if (env.CHATBOT_SEND_ENABLED !== 'true') return
 
-  const sent = await sendTextViaEvolution({
-    tenantId: input.link.tenantId,
-    instanceName: input.link.instanceName,
-    phone: input.link.phone,
-    text: input.text,
-    remoteJid: input.link.remoteJid,
-  })
+  const zernioTarget = parseZernioRemoteJid(input.link.remoteJid)
+  const sent =
+    input.interactive && zernioTarget
+      ? await sendInteractiveViaZernio({
+          conversationId: zernioTarget.conversationId,
+          interactive: input.interactive,
+          fallbackText: input.text,
+        })
+      : await sendTextViaEvolution({
+          tenantId: input.link.tenantId,
+          instanceName: input.link.instanceName,
+          phone: input.link.phone,
+          text: input.text,
+          remoteJid: input.link.remoteJid,
+        })
   await db.chatbotOutbox.update({
     where: { id: outbox.id },
     data: sent.ok

@@ -1,5 +1,5 @@
 import type { OfficialCatalog } from './catalog'
-import { getEnrollmentBanks } from './enrollment'
+import { ENROLLMENT_AHORITA_PAYMENT_URL, getEnrollmentBanks } from './enrollment'
 import type { ZernioInteractivePayload } from './zernio'
 
 /**
@@ -108,6 +108,20 @@ export function buildEnrollmentFormCta(url: string): ZernioInteractivePayload {
       '📝 Completa tu pre-inscripción en este formulario rápido y toca Enviar. Al terminar podrás volver al chat.',
     displayText: '📝 Inscribirme aquí',
     url,
+  }
+}
+
+/** Botón CTA nativo para pagar la pre-inscripción con el link fijo de Ahorita (Banco de Loja). */
+export function buildEnrollmentPaymentCta(bodyText?: string): ZernioInteractivePayload {
+  const clean = String(bodyText ?? '').trim()
+  return {
+    type: 'cta_url',
+    headerText: '💳 Pago de pre-inscripción',
+    bodyText:
+      clean ||
+      '💳 Paga tu membresía con Ahorita Banco de Loja y luego envíame la captura o comprobante por aquí.',
+    displayText: '💳 Pagar ahora',
+    url: ENROLLMENT_AHORITA_PAYMENT_URL,
   }
 }
 

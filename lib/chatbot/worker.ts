@@ -53,6 +53,7 @@ import {
 import {
   buildBranchQuickChoice,
   buildEnrollmentFormCta,
+  buildEnrollmentPaymentCta,
   buildEnrollmentStepInteractive,
   buildMainMenuInteractive,
   buildPrivacyNoticeCta,
@@ -535,7 +536,11 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
         syncCustomer: syncEnrollmentCustomer,
       })
       enrollmentHistoryLabel = processed.historyLabel
-      if (processed.kind === 'continue' || processed.kind === 'invalid') {
+      if (processed.kind === 'continue') {
+        manualResult = { reply: processed.reply, handoff: false, serverAuthored: true }
+        // Transferencia desde el formulario: datos bancarios + botón nativo de pago Ahorita.
+        interactiveOverride = buildEnrollmentPaymentCta(processed.reply)
+      } else if (processed.kind === 'invalid') {
         manualResult = { reply: processed.reply, handoff: false, serverAuthored: true }
       } else if (processed.kind === 'registered') {
         manualResult = { reply: processed.reply, handoff: false, serverAuthored: true }
@@ -619,11 +624,14 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
             })
             .catch(() => null)
           if (nextDraft) {
-            interactiveOverride = buildEnrollmentStepInteractive({
-              step: nextDraft.step,
-              catalog,
-              branchId: nextDraft.branchId,
-            })
+            interactiveOverride =
+              nextDraft.step === 'CAPTURA'
+                ? buildEnrollmentPaymentCta(processed.reply)
+                : buildEnrollmentStepInteractive({
+                    step: nextDraft.step,
+                    catalog,
+                    branchId: nextDraft.branchId,
+                  })
           }
         } else if (processed.kind === 'help') {
           enrollmentHelp = {

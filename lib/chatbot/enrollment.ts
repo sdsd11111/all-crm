@@ -95,6 +95,10 @@ export function getEnrollmentBanks(branchNameOrCode?: string | null): Enrollment
 /** Marcador técnico interno cuando el cliente envía una imagen/documento como comprobante. */
 export const ENROLLMENT_CAPTURE_MARKER = '[comprobante]'
 
+/** Link fijo de pago con Ahorita (Banco de Loja) para el flujo de transferencia. */
+export const ENROLLMENT_AHORITA_PAYMENT_URL =
+  'https://ahorita.bancodeloja.fin.ec/pay?48CAC6543C3A4256A3C6DC79BBC7003CD36F0451'
+
 export type EnrollmentDraftState = {
   step: string
   branchId: string | null
@@ -409,6 +413,9 @@ export function buildEnrollmentBankDataMessage(bank: EnrollmentBank): string {
     `• Correo: ${bank.email}`,
     '',
     'Cuando hagas la transferencia, envíame por aquí la captura o comprobante.',
+    '',
+    '💳 O paga con Ahorita (Banco de Loja):',
+    ENROLLMENT_AHORITA_PAYMENT_URL,
   ].join('\n')
 }
 

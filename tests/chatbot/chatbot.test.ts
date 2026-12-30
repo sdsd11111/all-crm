@@ -34,6 +34,7 @@ import {
   validateAdminPhones,
 } from '../../lib/chatbot/admin-commands'
 import {
+  ENROLLMENT_AHORITA_PAYMENT_URL,
   ENROLLMENT_CAPTURE_MARKER,
   buildEnrollmentBankDataMessage,
   buildEnrollmentHandoffSummary,
@@ -112,6 +113,7 @@ import {
 import {
   buildBranchQuickChoice,
   buildEnrollmentFormCta,
+  buildEnrollmentPaymentCta,
   buildEnrollmentStepInteractive,
   buildMainMenuInteractive,
   buildPrivacyNoticeCta,
@@ -568,6 +570,9 @@ test('pre-inscripción: flujo guiado, cédula ecuatoriana y planes UNL/UTPL solo
     assert.match(buildEnrollmentBankDataMessage(bankBanks[0]), /LINE FIT/)
     assert.match(buildEnrollmentBankDataMessage(bankBanks[0]), /1191797407001/)
   }
+  // El mensaje de transferencia incluye el link fijo de Ahorita como respaldo de texto.
+  assert.ok(buildEnrollmentBankDataMessage(centroBanks[0]).includes(ENROLLMENT_AHORITA_PAYMENT_URL))
+  assert.ok(buildEnrollmentBankDataMessage(centroBanks[1]).includes(ENROLLMENT_AHORITA_PAYMENT_URL))
 
   const startWithSede = executeBotTool('iniciar_inscripcion', { sede: 'Centro' }, toolContext)
   assert.equal(startWithSede.ok, true)
@@ -3333,6 +3338,27 @@ test('botones nativos del chatbot: menú, sede, planes, pago, banco y privacidad
     assert.equal(reactivate.displayText, 'Aceptar y conversar')
     assert.ok(reactivate.displayText.length <= 20)
     assert.match(reactivate.bodyText, /volver a conversar/i)
+  }
+
+  // Botón nativo de pago para transferencia: CTA URL al link fijo de Ahorita (Banco de Loja).
+  assert.equal(
+    ENROLLMENT_AHORITA_PAYMENT_URL,
+    'https://ahorita.bancodeloja.fin.ec/pay?48CAC6543C3A4256A3C6DC79BBC7003CD36F0451'
+  )
+  const paymentCta = buildEnrollmentPaymentCta(buildEnrollmentBankDataMessage(getEnrollmentBanks('Centro')[0]))
+  assert.equal(paymentCta.type, 'cta_url')
+  if (paymentCta.type === 'cta_url') {
+    assert.equal(paymentCta.url, ENROLLMENT_AHORITA_PAYMENT_URL)
+    assert.ok(paymentCta.displayText.length <= 20)
+    assert.ok(paymentCta.headerText && paymentCta.headerText.length <= 60)
+    assert.match(paymentCta.bodyText, /Datos para transferir al Banco de Loja/)
+    assert.match(paymentCta.bodyText, /captura o comprobante/)
+  }
+  const paymentCtaDefault = buildEnrollmentPaymentCta()
+  assert.equal(paymentCtaDefault.type, 'cta_url')
+  if (paymentCtaDefault.type === 'cta_url') {
+    assert.equal(paymentCtaDefault.url, ENROLLMENT_AHORITA_PAYMENT_URL)
+    assert.match(paymentCtaDefault.bodyText, /Ahorita/)
   }
 
   // El texto visible del mensaje nativo conserva la respuesta de la IA (dudas dentro del flujo).
