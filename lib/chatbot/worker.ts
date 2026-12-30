@@ -23,6 +23,7 @@ import {
   ENROLLMENT_HISTORY_LABEL,
   describeEnrollmentDraft,
   isEnrollmentCancel,
+  normalizeEnrollmentText,
   processEnrollmentFlowResponse,
   processEnrollmentMessage,
 } from './enrollment'
@@ -33,6 +34,8 @@ import {
   getEnrollmentFlowConfig,
   sendEnrollmentFlowMessage,
 } from './enrollment-flow'
+import { buildEnrollmentFormText, issueEnrollmentFormLink } from './enrollment-form'
+import { isCedulaTakenByOther as isEnrollmentCedulaTakenByOther, syncEnrollmentCustomer } from './enrollment-sync'
 import { logChatbotIncident, type ChatbotIncidentKind } from './incidents'
 import {
   decodeAudioMarker,
@@ -49,6 +52,7 @@ import {
 } from './zernio'
 import {
   buildBranchQuickChoice,
+  buildEnrollmentFormCta,
   buildEnrollmentStepInteractive,
   buildMainMenuInteractive,
   buildPrivacyNoticeCta,
@@ -512,75 +516,8 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
   let enrollmentHelp: { step: string; prompt: string; collected?: string } | null = null
   let enrollmentHelpInteractive: ZernioInteractivePayload | null = null
   let staffNoticeSummary: string | null = null
-  const isCedulaTakenByOther = async (cedula: string): Promise<boolean> => {
-    try {
-      const other = await prisma.customer.findFirst({
-        where: { tenantId: batch.tenantId, cedula, NOT: { phone } },
-        select: { id: true },
-      })
-      return Boolean(other)
-    } catch {
-      return false
-    }
-  }
-  const syncEnrollmentCustomer = async ({
-    tenantId,
-    phone: customerPhone,
-    nombres,
-    apellidos,
-    cedula,
-  }: {
-    tenantId: string
-    phone: string
-    nombres: string
-    apellidos: string
-    cedula: string
-  }): Promise<{ ok: boolean }> => {
-    try {
-      const fullName = `${nombres} ${apellidos}`.replace(/\s+/g, ' ').trim().slice(0, 100)
-      const existing = await prisma.customer.findFirst({
-        where: { tenantId, phone: customerPhone },
-        select: { id: true, cedula: true },
-      })
-      if (existing) {
-        const existingCedula = String(existing.cedula || '').replace(/\D/g, '')
-        if (existingCedula && existingCedula !== cedula) return { ok: false }
-        const duplicate = await prisma.customer.findFirst({
-          where: { tenantId, cedula, NOT: { id: existing.id } },
-          select: { id: true },
-        })
-        if (duplicate) return { ok: false }
-        await prisma.customer.update({
-          where: { id: existing.id },
-          data: { name: fullName, cedula, isLead: false, leadSource: null },
-        })
-        return { ok: true }
-      }
-      const duplicate = await prisma.customer.findFirst({
-        where: { tenantId, cedula },
-        select: { id: true },
-      })
-      if (duplicate) return { ok: false }
-      await prisma.customer.create({
-        data: {
-          tenantId,
-          name: fullName,
-          phone: customerPhone,
-          cedula,
-          isLead: false,
-          leadSource: null,
-          wallets: { create: { tenantId, balance: 0 } },
-        },
-      })
-      return { ok: true }
-    } catch (error) {
-      console.error(
-        'No se pudo sincronizar el cliente de la pre-inscripción:',
-        (error as Error).message
-      )
-      return { ok: false }
-    }
-  }
+  const isCedulaTakenByOther = (cedula: string): Promise<boolean> =>
+    isEnrollmentCedulaTakenByOther(batch.tenantId, phone, cedula)
 
   if (enrollmentFlowData && !resetRequested && !manualResult) {
     // Respuesta del formulario nativo (WhatsApp Flow): se valida y procesa todo en servidor.
@@ -624,7 +561,26 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
       }
     }
   } else if (enrollmentDraftRow && message && !resetRequested && !manualResult) {
-    if (isEnrollmentCancel(message)) {
+    const reopenedFormLink =
+      normalizeEnrollmentText(message) === 'quiero inscribirme'
+        ? await issueEnrollmentFormLink({
+            tenantId: batch.tenantId,
+            instanceName: batch.instanceName,
+            conversationKey: batch.conversationKey,
+            remoteJid: batch.remoteJid,
+            phone,
+          }).catch(() => null)
+        : null
+    if (reopenedFormLink) {
+      const zernioTarget = parseZernioRemoteJid(batch.remoteJid)
+      enrollmentHistoryLabel = ENROLLMENT_HISTORY_LABEL
+      manualResult = {
+        reply: buildEnrollmentFormText(reopenedFormLink.url),
+        handoff: false,
+        serverAuthored: true,
+      }
+      if (zernioTarget) interactiveOverride = buildEnrollmentFormCta(reopenedFormLink.url)
+    } else if (isEnrollmentCancel(message)) {
       await db.chatbotEnrollmentDraft
         .deleteMany({ where: { tenantId: batch.tenantId, conversationKey: batch.conversationKey } })
         .catch(() => null)
@@ -911,7 +867,25 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
     }
     const flowConfig = getEnrollmentFlowConfig()
     const zernioTargetForFlow = parseZernioRemoteJid(batch.remoteJid)
-    if (!interactiveOverride && !result.handoff && flowConfig && zernioTargetForFlow) {
+    const formLink =
+      !interactiveOverride && !result.handoff
+        ? await issueEnrollmentFormLink({
+            tenantId: batch.tenantId,
+            instanceName: batch.instanceName,
+            conversationKey: batch.conversationKey,
+            remoteJid: batch.remoteJid,
+            phone,
+          }).catch((error) => {
+            console.error('No se pudo emitir el formulario web de pre-inscripción:', (error as Error).message)
+            return null
+          })
+        : null
+    if (formLink) {
+      // Formulario web en la landing, abierto con botón CTA dentro de WhatsApp.
+      // El texto conserva el enlace como respaldo si el canal no admite CTA.
+      result = { ...result, reply: buildEnrollmentFormText(formLink.url) }
+      if (zernioTargetForFlow) interactiveOverride = buildEnrollmentFormCta(formLink.url)
+    } else if (!interactiveOverride && !result.handoff && flowConfig && zernioTargetForFlow) {
       // Formulario nativo (WhatsApp Flow). Si falla el envío, el outbox manda el prompt de texto como respaldo.
       enrollmentFlowOverride = { body: ENROLLMENT_FLOW_BODY, cta: ENROLLMENT_FLOW_CTA }
     } else if (!interactiveOverride && !result.handoff) {

@@ -166,6 +166,7 @@ model ChatbotEnrollmentDraft {
   partnerApellidos String?  @db.VarChar(191)
   partnerCedula    String?  @db.VarChar(20)
   paymentMethod    String?  @db.VarChar(20)
+  bankName         String?  @db.VarChar(100)
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
 
@@ -194,12 +195,31 @@ model ChatbotEnrollmentRequest {
   partnerApellidos String?  @db.VarChar(191)
   partnerCedula    String?  @db.VarChar(20)
   paymentMethod    String   @db.VarChar(20)
+  bankName         String?  @db.VarChar(100)
   status           String   @default("PENDING") @db.VarChar(20)
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
 
   @@index([tenantId, createdAt])
   @@index([tenantId, cedula])
+}
+
+// Enlace personal del formulario web de pre-inscripcion abierto desde WhatsApp.
+// Guarda solo el hash del token, nunca el token en claro.
+model ChatbotEnrollmentFormLink {
+  id              String    @id @default(uuid())
+  tenantId        String    @db.VarChar(191)
+  instanceName    String    @db.VarChar(100)
+  conversationKey String    @db.VarChar(64)
+  remoteJid       String    @db.VarChar(191)
+  phone           String    @db.VarChar(20)
+  tokenHash       String    @unique @db.VarChar(64)
+  status          String    @default("OPEN") @db.VarChar(20)
+  expiresAt       DateTime
+  submittedAt     DateTime?
+  createdAt       DateTime  @default(now())
+
+  @@index([tenantId, conversationKey])
 }
 
 // Registro de incidencias del bot para diagnostico: derivaciones, guardrails y fallos de IA.

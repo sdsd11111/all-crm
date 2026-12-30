@@ -110,6 +110,7 @@ export type EnrollmentDraftState = {
   partnerApellidos?: string | null
   partnerCedula?: string | null
   paymentMethod: string | null
+  bankName?: string | null
 }
 
 export type EnrollmentStartInfo = {
@@ -757,7 +758,7 @@ export function buildEnrollmentFinalReply(input: {
   const paymentInstruction =
     input.paymentMethod === 'TRANSFER'
       ? 'Recepción validará tu comprobante de transferencia.'
-      : 'El pago en efectivo lo realizas en caja al llegar.'
+      : 'El pago en efectivo lo realizas en caja al llegar; te esperamos en recepción.'
   const peopleLines = [`• Nombre: ${input.nombres} ${input.apellidos}`]
   if (input.partnerNombres || input.partnerApellidos) {
     peopleLines.push(
@@ -788,18 +789,26 @@ export function buildEnrollmentHandoffSummary(
     planPrice: string
     nombres: string
     apellidos: string
+    cedula: string
     partnerNombres?: string | null
     partnerApellidos?: string | null
+    partnerCedula?: string | null
     paymentMethod: EnrollmentPaymentMethod
+    bankName?: string | null
   },
   options: { captureReceived?: boolean } = {}
 ): string {
-  const peopleLines = [`• ${input.nombres} ${input.apellidos}`]
+  const peopleLines = [`• ${input.nombres} ${input.apellidos} — Cédula: ${input.cedula}`]
   if (input.partnerNombres || input.partnerApellidos) {
     peopleLines.push(
-      `• Persona 2: ${[input.partnerNombres, input.partnerApellidos].filter(Boolean).join(' ')}`
+      `• Persona 2: ${[input.partnerNombres, input.partnerApellidos].filter(Boolean).join(' ')}` +
+        (input.partnerCedula ? ` — Cédula: ${input.partnerCedula}` : '')
     )
   }
+  const paymentLine =
+    input.paymentMethod === 'TRANSFER' && input.bankName
+      ? `• Pago: ${enrollmentPaymentLabel(input.paymentMethod)} · Banco: ${input.bankName}`
+      : `• Pago: ${enrollmentPaymentLabel(input.paymentMethod)}`
   return [
     options.captureReceived
       ? 'Pre-inscripción registrada desde el bot (el cliente envió captura/comprobante de transferencia):'
@@ -807,8 +816,7 @@ export function buildEnrollmentHandoffSummary(
     ...peopleLines,
     `• Sede: ${input.branchName}`,
     `• Plan: ${input.planName} (USD ${input.planPrice})`,
-    `• Pago: ${enrollmentPaymentLabel(input.paymentMethod)}`,
-    '• Cédula(s) guardada(s) en la solicitud (ver panel /club/inscripciones).',
+    paymentLine,
   ].join('\n')
 }
 
@@ -1297,6 +1305,7 @@ export async function processEnrollmentMessage(input: {
           }
         : {}),
       paymentMethod,
+      bankName: paymentMethod === 'TRANSFER' ? draft.bankName ?? null : null,
     }
     if (input.syncCustomer) {
       let synced = false
@@ -1375,7 +1384,7 @@ export async function processEnrollmentMessage(input: {
         historyLabel,
       }
     }
-    await saveDraft({ step: 'CAPTURA' satisfies EnrollmentStep })
+    await saveDraft({ step: 'CAPTURA' satisfies EnrollmentStep, bankName: bank.name })
     return { kind: 'continue', reply: buildEnrollmentBankDataMessage(bank), historyLabel }
   }
 
@@ -1532,6 +1541,7 @@ export async function processEnrollmentFlowResponse(input: {
     cedula,
     ...(couple ? { partnerNombres, partnerApellidos, partnerCedula } : {}),
     paymentMethod: paymentMethod === 'TRANSFER' ? 'TRANSFER' : null,
+    bankName: bank?.name ?? null,
   }
 
   if (paymentMethod === 'TRANSFER') {

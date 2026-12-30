@@ -99,6 +99,18 @@ export function buildPrivacyReactivateCta(url: string): ZernioInteractivePayload
   }
 }
 
+/** Botón CTA que abre el formulario web de pre-inscripción en el navegador de WhatsApp. */
+export function buildEnrollmentFormCta(url: string): ZernioInteractivePayload {
+  return {
+    type: 'cta_url',
+    headerText: '📝 Pre-inscripción',
+    bodyText:
+      '📝 Completa tu pre-inscripción en este formulario rápido y toca Enviar. Al terminar podrás volver al chat.',
+    displayText: '📝 Inscribirme aquí',
+    url,
+  }
+}
+
 /** Reemplaza el texto visible del mensaje interactivo (conserva botones/listas). */
 export function withInteractiveBody(
   payload: ZernioInteractivePayload,

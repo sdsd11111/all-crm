@@ -36,6 +36,7 @@ import {
 import {
   ENROLLMENT_CAPTURE_MARKER,
   buildEnrollmentBankDataMessage,
+  buildEnrollmentHandoffSummary,
   buildEnrollmentStart,
   describeEnrollmentDraft,
   getEnrollmentBanks,
@@ -58,6 +59,16 @@ import {
   decodeEnrollmentFlowMarker,
   encodeEnrollmentFlowMarker,
 } from '../../lib/chatbot/enrollment-flow'
+import {
+  ENROLLMENT_FORM_BODY,
+  ENROLLMENT_FORM_TOKEN_PATTERN,
+  buildEnrollmentFormPrefill,
+  buildEnrollmentFormText,
+  buildEnrollmentFormUrl,
+  hashEnrollmentFormToken,
+  resolveEnrollmentFormUrl,
+  sanitizeEnrollmentFormData,
+} from '../../lib/chatbot/enrollment-form'
 import { isValidEcuadorianCedula } from '../../lib/cedula'
 import {
   AUDIO_DISABLED_REPLY,
@@ -100,6 +111,7 @@ import {
 } from '../../lib/chatbot/audio'
 import {
   buildBranchQuickChoice,
+  buildEnrollmentFormCta,
   buildEnrollmentStepInteractive,
   buildMainMenuInteractive,
   buildPrivacyNoticeCta,
@@ -771,7 +783,8 @@ test('pre-inscripción: flujo guiado, cédula ecuatoriana y planes UNL/UTPL solo
     assert.match(captured.reply, /Muchas gracias/)
     assert.match(captured.reply, /derivamos con recepción/)
     assert.match(captured.handoffSummary, /comprobante de transferencia/)
-    assert.equal(captured.handoffSummary.includes('1102030408'), false)
+    assert.match(captured.handoffSummary, /1102030408/)
+    assert.match(captured.handoffSummary, /Banco: Banco de Loja/)
   }
   assert.equal(requests.length, 1)
   assert.equal(requests[0].cedula, '1102030408')
@@ -804,9 +817,10 @@ test('pre-inscripción: flujo guiado, cédula ecuatoriana y planes UNL/UTPL solo
   assert.equal(cashDone.kind, 'registered')
   if (cashDone.kind === 'registered') {
     assert.match(cashDone.reply, /Registramos tu solicitud de pre-inscripción/)
+    assert.match(cashDone.reply, /te esperamos en recepción/)
     assert.match(cashDone.reply, /reconocimiento facial/)
     assert.match(cashDone.handoffSummary, /Pre-inscripción registrada/)
-    assert.equal(cashDone.handoffSummary.includes('1102030408'), false)
+    assert.match(cashDone.handoffSummary, /1102030408/)
   }
   assert.equal(requests.length, 2)
   assert.equal(requests[1].paymentMethod, 'CASH')
@@ -1021,8 +1035,8 @@ test('pre-inscripción de plan de pareja: pide datos de las dos personas una por
   if (finished.kind === 'registered') {
     assert.match(finished.reply, /Persona 2: María Fernanda López Torres/)
     assert.match(finished.handoffSummary, /Persona 2: María Fernanda López Torres/)
-    assert.equal(finished.handoffSummary.includes('1102030408'), false)
-    assert.equal(finished.handoffSummary.includes('1105106866'), false)
+    assert.match(finished.handoffSummary, /1102030408/)
+    assert.match(finished.handoffSummary, /1105106866/)
   }
   assert.equal(requests.length, 1)
   assert.equal(requests[0].nombres, 'Cristhopher Abel')
@@ -3565,6 +3579,7 @@ test('WhatsApp Flow de preinscripción: respuesta validada en servidor (efectivo
   if (transfer.kind === 'continue') assert.match(transfer.reply, /Banco de Loja/)
   assert.equal(drafts[0]?.step, 'CAPTURA')
   assert.equal(drafts[0]?.paymentMethod, 'TRANSFER')
+  assert.equal(drafts[0]?.bankName, 'Banco de Loja')
 
   const badCedula = await processEnrollmentFlowResponse({
     ...baseInput,
@@ -3702,3 +3717,118 @@ test('audio por Zernio: marcador con URL, descarga autenticada y transcripción 
   assert.deepEqual(recovered, { ok: true, text: 'Texto recuperado' })
   assert.ok(lookupCalls.some((url) => url.includes('/inbox/conversations/conv2/messages?accountId=acc')))
 })
+
+test('formulario web de preinscripción: URL, token, precarga, CTA y payload', () => {
+  assert.equal(
+    resolveEnrollmentFormUrl({ CHATBOT_ENROLLMENT_FORM_URL: 'https://titanusfitness.com/preinscripcion' }),
+    'https://titanusfitness.com/preinscripcion'
+  )
+  assert.equal(
+    resolveEnrollmentFormUrl({ CHATBOT_ENROLLMENT_FORM_URL: 'http://example.com/preinscripcion' }),
+    null
+  )
+  assert.equal(
+    resolveEnrollmentFormUrl({ CHATBOT_PRIVACY_PORTAL_URL: 'https://titanusfitness.com/privacidad' }),
+    'https://titanusfitness.com/preinscripcion'
+  )
+  assert.equal(
+    resolveEnrollmentFormUrl({ CHATBOT_PRIVACY_PORTAL_URL: 'http://localhost:3001/privacidad' }),
+    'http://localhost:3001/preinscripcion'
+  )
+  assert.equal(resolveEnrollmentFormUrl({}), null)
+
+  const token = 'A'.repeat(43)
+  assert.ok(ENROLLMENT_FORM_TOKEN_PATTERN.test(token))
+  assert.equal(hashEnrollmentFormToken(token), hashEnrollmentFormToken(token))
+  assert.notEqual(hashEnrollmentFormToken(token), token)
+  const url = buildEnrollmentFormUrl('https://titanusfitness.com/preinscripcion', token)
+  assert.equal(url, `https://titanusfitness.com/preinscripcion?t=${token}`)
+  assert.match(buildEnrollmentFormText(url), /preinscripcion\?t=A/)
+
+  const prefill = buildEnrollmentFormPrefill({
+    branchId: 'b-centro',
+    planId: 'p-mensual',
+    nombres: 'Juan Carlos',
+    apellidos: 'Pérez Gómez',
+    cedula: '1102030408',
+    partnerNombres: 'María Fernanda',
+    partnerApellidos: 'López Torres',
+    partnerCedula: '1105106866',
+    paymentMethod: 'TRANSFER',
+  })
+  assert.deepEqual(prefill, {
+    sede: 'b-centro',
+    plan: 'p-mensual',
+    nombres: 'Juan Carlos',
+    apellidos: 'Pérez Gómez',
+    cedula: '1102030408',
+    partnerNombres: 'María Fernanda',
+    partnerApellidos: 'López Torres',
+    partnerCedula: '1105106866',
+    pago: 'TRANSFER',
+  })
+  assert.equal(buildEnrollmentFormPrefill({ ...prefill0(), paymentMethod: null }).pago, '')
+  assert.equal(buildEnrollmentFormPrefill({ ...prefill0(), paymentMethod: 'CASH' }).pago, 'CASH')
+
+  const sanitized = sanitizeEnrollmentFormData({
+    sede: ' b-centro ',
+    plan: 'p-mensual',
+    cedula: 1102030408,
+    pago: 'CASH',
+    extra: 'no debe pasar',
+    nombres: 'x'.repeat(400),
+  })
+  assert.deepEqual(sanitized && Object.keys(sanitized).sort(), [
+    'cedula',
+    'nombres',
+    'pago',
+    'plan',
+    'sede',
+  ])
+  assert.equal(sanitized?.sede, 'b-centro')
+  assert.equal(sanitized?.cedula, '1102030408')
+  assert.equal(sanitized?.nombres.length, 300)
+  assert.equal(sanitizeEnrollmentFormData(null), null)
+  assert.equal(sanitizeEnrollmentFormData([]), null)
+
+  const cta = buildEnrollmentFormCta(url)
+  assert.equal(cta.type, 'cta_url')
+  assert.equal(cta.url, url)
+  assert.ok(cta.displayText.length <= 20)
+  assert.match(ENROLLMENT_FORM_BODY, /pre-inscripción/i)
+
+  const fullSummary = buildEnrollmentHandoffSummary(
+    {
+      branchName: 'Centro',
+      planName: 'Plan de pareja',
+      planPrice: '55.00',
+      nombres: 'Juan Carlos',
+      apellidos: 'Pérez Gómez',
+      cedula: '1102030408',
+      partnerNombres: 'María Fernanda',
+      partnerApellidos: 'López Torres',
+      partnerCedula: '1105106866',
+      paymentMethod: 'TRANSFER',
+      bankName: 'Banco de Loja',
+    },
+    { captureReceived: true }
+  )
+  assert.match(fullSummary, /Juan Carlos Pérez Gómez — Cédula: 1102030408/)
+  assert.match(fullSummary, /Persona 2: María Fernanda López Torres — Cédula: 1105106866/)
+  assert.match(fullSummary, /Banco: Banco de Loja/)
+  assert.match(fullSummary, /Sede: Centro/)
+})
+
+function prefill0() {
+  return {
+    branchId: null,
+    planId: null,
+    nombres: null,
+    apellidos: null,
+    cedula: null,
+    partnerNombres: null,
+    partnerApellidos: null,
+    partnerCedula: null,
+    paymentMethod: null,
+  }
+}
