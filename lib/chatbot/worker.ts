@@ -1235,26 +1235,35 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
   }
 
   if (resetApplied) {
-    // /reset borra la conversación de ese número en la base:
-    // - elimina ChatbotConversation (historial, control y vencimiento),
-    // - elimina lotes y salidas anteriores,
-    // - limpia el texto de eventos de entrada conservando solo la clave técnica de deduplicación.
-    await db.$transaction([
-      db.chatbotConversation.deleteMany({ where: conversationScope }),
-      db.chatbotInboundEvent.updateMany({
+    // /reset limpia el historial previo de ese número (conversación, lotes, salidas y borrador),
+    // pero deja la conversación en BOT con el saludo de reinicio como contexto para que el
+    // siguiente mensaje no se trate otra vez como "primer mensaje" (evita re-saludo y menú repetido).
+    await db.$transaction(async (tx) => {
+      await tx.chatbotConversation.deleteMany({ where: conversationScope })
+      await tx.chatbotInboundEvent.updateMany({
         // Se conservan intactas las entradas de privacidad/humano como evidencia de recepción.
         where: { ...conversationScope, route: 'bot' },
         data: { text: null, status: 'PROCESSED', processedAt: now },
-      }),
-      db.chatbotOutbox.deleteMany({
+      })
+      await tx.chatbotOutbox.deleteMany({
         where: {
           ...conversationScope,
           ...(outboxIds.length > 0 ? { id: { notIn: outboxIds } } : {}),
         },
-      }),
-      db.chatbotBatch.deleteMany({ where: conversationScope }),
-      db.chatbotEnrollmentDraft.deleteMany({ where: conversationScope }),
-    ])
+      })
+      await tx.chatbotBatch.deleteMany({ where: conversationScope })
+      await tx.chatbotEnrollmentDraft.deleteMany({ where: conversationScope })
+      await tx.chatbotConversation.create({
+        data: {
+          ...conversationScope,
+          remoteJid: batch.remoteJid,
+          controlMode: 'BOT',
+          history: [{ role: 'assistant', content: result.reply }],
+          lastCommercialInboundAt: now,
+          expiresAt: new Date(now.getTime() + CHATBOT_POLICY.memoryMs),
+        },
+      })
+    })
   } else {
     await db.$transaction([
       db.chatbotConversation.update({

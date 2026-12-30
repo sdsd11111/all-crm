@@ -11,30 +11,30 @@ import type { ZernioInteractivePayload } from './zernio'
 export function buildMainMenuInteractive(): ZernioInteractivePayload {
   return {
     type: 'list',
-    headerText: 'Titanus Gym',
-    bodyText: '¿En qué te puedo ayudar? Elige una opción o escríbeme lo que necesites.',
-    buttonLabel: 'Ver opciones',
-    sectionTitle: 'Opciones',
+    headerText: '💪 Titanus Gym',
+    bodyText: '¿En qué te puedo ayudar? 😊 Elige una opción o escríbeme lo que necesites.',
+    buttonLabel: 'Ver opciones 👇',
+    sectionTitle: '📋 Opciones',
     rows: [
       {
         id: 'Quiero ver los planes y precios',
-        title: 'Ver planes',
-        description: 'Planes y precios oficiales',
+        title: '📋 Ver planes',
+        description: '💵 Planes y precios oficiales',
       },
       {
         id: 'Quiero ver los horarios',
-        title: 'Horarios',
-        description: 'Horarios de atención',
+        title: '🕐 Horarios',
+        description: '📅 Horarios de atención',
       },
       {
         id: 'Quiero ver las sedes y ubicación',
-        title: 'Sedes y ubicación',
-        description: 'Direcciones y sedes',
+        title: '📍 Sedes y ubicación',
+        description: '🗺️ Direcciones y sedes',
       },
       {
         id: 'Quiero inscribirme',
-        title: 'Inscribirme',
-        description: 'Pre-inscripción',
+        title: '📝 Inscribirme',
+        description: '✅ Pre-inscripción',
       },
     ],
   }
@@ -52,24 +52,24 @@ export function buildBranchQuickChoice(
   if (usable.length <= 3) {
     return {
       type: 'button',
-      headerText: 'Elige tu sede',
-      bodyText: '¿En qué sede?',
+      headerText: '📍 Elige tu sede',
+      bodyText: '¿En qué sede? 🤔',
       buttons: usable.map((branch) => ({
         id: branch.name.trim(),
-        title: `Sede ${branch.name.trim()}`,
+        title: `📍 Sede ${branch.name.trim()}`,
       })),
     }
   }
   if (usable.length <= 10) {
     return {
       type: 'list',
-      headerText: 'Elige tu sede',
-      bodyText: '¿En qué sede?',
-      buttonLabel: 'Elegir sede',
-      sectionTitle: 'Sedes disponibles',
+      headerText: '📍 Elige tu sede',
+      bodyText: '¿En qué sede? 🤔',
+      buttonLabel: 'Elegir sede 📍',
+      sectionTitle: '📍 Sedes disponibles',
       rows: usable.map((branch) => ({
         id: branch.name.trim(),
-        title: `Sede ${branch.name.trim()}`,
+        title: `📍 Sede ${branch.name.trim()}`,
       })),
     }
   }
@@ -80,10 +80,10 @@ export function buildBranchQuickChoice(
 export function buildPrivacyNoticeCta(url: string): ZernioInteractivePayload {
   return {
     type: 'cta_url',
-    headerText: 'Aviso de privacidad',
+    headerText: '🔒 Aviso de privacidad',
     bodyText:
-      'Para continuar chateando necesitamos tu autorización para tratar tus datos personales. Revisa y acepta o rechaza nuestro aviso de privacidad.',
-    displayText: 'Revisar aviso',
+      '🔐 Para continuar chateando necesitamos tu autorización para tratar tus datos personales. Revisa y acepta o rechaza nuestro aviso de privacidad.',
+    displayText: '🔐 Revisar aviso',
     url,
   }
 }
@@ -92,8 +92,8 @@ export function buildPrivacyNoticeCta(url: string): ZernioInteractivePayload {
 export function buildPrivacyReactivateCta(url: string): ZernioInteractivePayload {
   return {
     type: 'cta_url',
-    headerText: 'Aviso de privacidad',
-    bodyText: 'Para volver a conversar con el asistente, revisa y acepta el aviso de privacidad.',
+    headerText: '🔒 Aviso de privacidad',
+    bodyText: '💬 Para volver a conversar con el asistente, revisa y acepta el aviso de privacidad.',
     displayText: 'Aceptar y conversar',
     url,
   }
@@ -114,9 +114,13 @@ export function withInteractiveBody(
 export function replyAsksForBranch(reply: string): boolean {
   const text = String(reply ?? '')
   if (!text.trim()) return false
-  return /\b(?:en\s+)?(?:cu[aá]l|qu[eé])\s+(?:de\s+(?:las\s+|nuestras\s+)?)?sedes?\b/i.test(text) ||
+  return (
+    /\b(?:en\s+)?(?:cu[aá]l|qu[eé])\s+(?:(?:de\s+)?(?:las\s+|nuestras\s+)?sedes?\b|te\s+(?:interesa|queda|sirve|conviene)\b|prefieres\b|quieres\b|buscas\b)/i.test(
+      text
+    ) ||
     /\belige\s+(?:la\s+|una\s+|tu\s+)?sede\b/i.test(text) ||
     /\bselecciona\s+(?:la\s+|una\s+|tu\s+)?sede\b/i.test(text)
+  )
 }
 
 /**
@@ -135,28 +139,28 @@ export function buildEnrollmentStepInteractive(input: {
     if (branches.length <= 3) {
       return {
         type: 'button',
-        headerText: 'Pre-inscripción',
-        bodyText: '¿En qué sede quieres inscribirte?',
+        headerText: '📝 Pre-inscripción',
+        bodyText: '¿En qué sede quieres inscribirte? 📍',
         buttons: branches.map((branch) => ({
           id: branch.name.trim(),
-          title: `Sede ${branch.name.trim()}`,
+          title: `📍 Sede ${branch.name.trim()}`,
         })),
       }
     }
     if (branches.length <= 10) {
       const rows = branches.map((branch) => ({
         id: branch.name.trim(),
-        title: `Sede ${branch.name.trim()}`,
+        title: `📍 Sede ${branch.name.trim()}`,
       }))
       if (rows.length < 10) {
-        rows.push({ id: 'Cancelar', title: 'Cancelar' })
+        rows.push({ id: 'Cancelar', title: '❌ Cancelar' })
       }
       return {
         type: 'list',
-        headerText: 'Pre-inscripción',
-        bodyText: '¿En qué sede quieres inscribirte?',
-        buttonLabel: 'Elegir sede',
-        sectionTitle: 'Sedes disponibles',
+        headerText: '📝 Pre-inscripción',
+        bodyText: '¿En qué sede quieres inscribirte? 📍',
+        buttonLabel: 'Elegir sede 📍',
+        sectionTitle: '📍 Sedes disponibles',
         rows,
       }
     }
@@ -168,18 +172,18 @@ export function buildEnrollmentStepInteractive(input: {
     if (!branch || branch.plans.length === 0 || branch.plans.length > 10) return null
     const rows = branch.plans.map((plan) => ({
       id: plan.name,
-      title: plan.name,
-      description: `USD ${plan.price} · ${plan.durationDays} días`,
+      title: `📋 ${plan.name}`,
+      description: `💵 USD ${plan.price} · ${plan.durationDays} días`,
     }))
     if (rows.length < 10) {
-      rows.push({ id: 'Cancelar', title: 'Cancelar', description: 'Salir de la pre-inscripción' })
+      rows.push({ id: 'Cancelar', title: '❌ Cancelar', description: 'Salir de la pre-inscripción' })
     }
     return {
       type: 'list',
-      headerText: `Planes · ${branch.name}`,
-      bodyText: `Elige el plan que quieres en ${branch.name}:`,
-      buttonLabel: 'Ver planes',
-      sectionTitle: 'Planes disponibles',
+      headerText: `📋 Planes · ${branch.name}`,
+      bodyText: `Elige el plan que quieres en ${branch.name} 💪`,
+      buttonLabel: 'Ver planes 📋',
+      sectionTitle: '📋 Planes disponibles',
       rows,
     }
   }
@@ -187,12 +191,12 @@ export function buildEnrollmentStepInteractive(input: {
   if (step === 'PAGO') {
     return {
       type: 'button',
-      headerText: 'Forma de pago',
-      bodyText: '¿Cómo prefieres pagar?',
+      headerText: '💳 Forma de pago',
+      bodyText: '¿Cómo prefieres pagar? 💵',
       buttons: [
-        { id: 'Efectivo en caja', title: 'Efectivo en caja' },
-        { id: 'Transferencia', title: 'Transferencia' },
-        { id: 'Cancelar', title: 'Cancelar' },
+        { id: 'Efectivo en caja', title: '💵 Efectivo en caja' },
+        { id: 'Transferencia', title: '🏦 Transferencia' },
+        { id: 'Cancelar', title: '❌ Cancelar' },
       ],
     }
   }
@@ -203,11 +207,14 @@ export function buildEnrollmentStepInteractive(input: {
     if (banks.length === 0) return null
     return {
       type: 'button',
-      headerText: 'Transferencia',
-      bodyText: '¿Con qué banco quieres hacer la transferencia?',
+      headerText: '🏦 Transferencia',
+      bodyText: '¿Con qué banco quieres hacer la transferencia? 🏦',
       buttons: [
-        ...banks.slice(0, 2).map((bank) => ({ id: bank.name, title: bank.name })),
-        { id: 'Cancelar', title: 'Cancelar' },
+        ...banks.slice(0, 2).map((bank, index) => ({
+          id: bank.name,
+          title: index === 0 ? '🏦 Banco de Loja' : '🏦 Pichincha',
+        })),
+        { id: 'Cancelar', title: '❌ Cancelar' },
       ],
     }
   }
