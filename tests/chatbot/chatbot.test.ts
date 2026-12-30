@@ -42,6 +42,7 @@ import {
   describeEnrollmentDraft,
   getEnrollmentBanks,
   isEnrollmentCancel,
+  isEnrollmentStartPhrase,
   isInPersonOnlyPlan,
   matchEnrollmentBank,
   matchEnrollmentPlan,
@@ -2056,6 +2057,49 @@ test('apodos de universidades: la técnica/Marista -> UTPL y la Nacional/la Nasa
   const startByAlias = executeBotTool('iniciar_inscripcion', { sede: 'la técnica' }, toolContext)
   assert.equal(startByAlias.ok, true)
   assert.equal(startByAlias.enrollmentStart?.branchName, 'Jaguares')
+})
+
+test('sedes y planes UTPL/Jaguares: alias Jaguares/técnica/Marista y sin mezclar Plan UTPL de Centro/Sur', () => {
+  const prompt = buildSystemPrompt(makeAiContext())
+  assert.match(prompt, /Jaguares/)
+  assert.match(prompt, /matricularse/)
+  assert.match(prompt, /Plan UTPL y el Plan UNL son planes de estudiante/)
+  const startTool = BOT_TOOL_DEFINITIONS.find((tool) => tool.function.name === 'iniciar_inscripcion')
+  assert.match(startTool?.function.description ?? '', /matricularse/)
+
+  // En la base real la sede se llama "UTPL" (no "Jaguares"): el apodo debe resolverla igual.
+  const utplNamedBranches = branches.map((branch) =>
+    branch.id === 'b-jag' ? { ...branch, name: 'UTPL', code: 'UTPL' } : branch
+  )
+  const utplNamedCatalog = buildOfficialCatalog(
+    [
+      ...plans.filter((plan) => plan.id !== 'p-otra-sede'),
+      { id: 'p-utpl-est', name: 'Plan Estudiante 3 sedes', price: '35', durationDays: 30, isActive: true, branchId: null, cashbackAmount: '0' },
+      { id: 'p-utpl-base', name: 'Mensualidad Estándar', price: '25', durationDays: 30, isActive: true, branchId: 'b-jag', cashbackAmount: '0' },
+    ],
+    utplNamedBranches,
+    'USD'
+  )
+  const utplContext: BotToolContext = { ...toolContext, catalog: utplNamedCatalog }
+  for (const alias of ['Jaguares', 'UTPL', 'la técnica', 'la Marista', 'Jaguares UTPL']) {
+    const res = executeBotTool('consultar_planes', { sede: alias }, utplContext)
+    assert.equal(res.ok, true, `sede ${alias}`)
+    const model = res.modelResult as { sede: string; guia: string }
+    assert.equal(model.sede, 'UTPL')
+    assert.match(model.guia, /no existe aquí el Plan UNL ni el Plan UTPL/)
+  }
+  const startJaguares = executeBotTool('iniciar_inscripcion', { sede: 'Jaguares' }, utplContext)
+  assert.equal(startJaguares.enrollmentStart?.branchName, 'UTPL')
+  assert.equal(resolveEnrollmentBranch(utplNamedCatalog, 'Jaguares')?.name, 'UTPL')
+
+  const centro = executeBotTool('consultar_planes', { sede: 'Centro' }, utplContext)
+  assert.equal(centro.ok, true)
+  assert.match((centro.modelResult as { guia: string }).guia, /El Plan UTPL es un plan de estudiante de esta sede, no la sede UTPL\/Jaguares/)
+
+  assert.equal(isEnrollmentStartPhrase('quiero matricularme'), true)
+  assert.equal(isEnrollmentStartPhrase('me quiero matricular'), true)
+  assert.equal(isEnrollmentStartPhrase('quiero inscribirme'), true)
+  assert.equal(isEnrollmentStartPhrase('hola'), false)
 })
 
 test('calcular_distancia_sedes: geocodifica la dirección del cliente y ordena sedes por distancia', async () => {

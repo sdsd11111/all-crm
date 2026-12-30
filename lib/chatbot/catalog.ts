@@ -53,7 +53,7 @@ export type OfficialCatalog = {
 }
 
 /** Apodos locales de las universidades de Loja usados para referirse a una sede. */
-const UTPL_ALIASES = ['utpl', 'tecnica', 'marista', 'maristas', 'universidad tecnica particular de loja']
+const UTPL_ALIASES = ['utpl', 'jaguares', 'tecnica', 'marista', 'maristas', 'universidad tecnica particular de loja']
 const UNL_ALIASES = ['unl', 'nasa', 'nacional', 'universidad nacional de loja']
 
 function normalizeAliasText(value: string): string {

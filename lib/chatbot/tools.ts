@@ -89,7 +89,7 @@ export const BOT_TOOL_DEFINITIONS: BotToolDefinition[] = [
       parameters: {
         type: 'object',
         properties: {
-          sede: { type: ['string', 'null'], description: 'Nombre, código, id o apodo de la sede (ej. Centro, Sur, UTPL/Jaguares). "La técnica" o "Marista" = sede UTPL; "la Nacional" o "la Nasa" = sede Sur (frente a la UNL).' },
+          sede: { type: ['string', 'null'], description: 'Nombre, código, id o apodo de la sede (ej. Centro, Sur, UTPL/Jaguares). "La técnica", "Marista" o "Jaguares" = sede UTPL; "la Nacional" o "la Nasa" = sede Sur (frente a la UNL).' },
         },
         additionalProperties: false,
       },
@@ -104,7 +104,7 @@ export const BOT_TOOL_DEFINITIONS: BotToolDefinition[] = [
       parameters: {
         type: 'object',
         properties: {
-          sede: { type: ['string', 'null'], description: 'Nombre, código, id o apodo de la sede (ej. Centro, Sur, UTPL/Jaguares). "La técnica" o "Marista" = sede UTPL; "la Nacional" o "la Nasa" = sede Sur (frente a la UNL).' },
+          sede: { type: ['string', 'null'], description: 'Nombre, código, id o apodo de la sede (ej. Centro, Sur, UTPL/Jaguares). "La técnica", "Marista" o "Jaguares" = sede UTPL; "la Nacional" o "la Nasa" = sede Sur (frente a la UNL).' },
           fecha: { type: ['string', 'null'], description: 'Fecha opcional en formato YYYY-MM-DD para revisar excepción o día específico.' },
           disciplina: {
             type: ['string', 'null'],
@@ -123,7 +123,7 @@ export const BOT_TOOL_DEFINITIONS: BotToolDefinition[] = [
       parameters: {
         type: 'object',
         properties: {
-          sede: { type: ['string', 'null'], description: 'Nombre, código, id o apodo de la sede. Opcional para listar todas. "La técnica" o "Marista" = sede UTPL; "la Nacional" o "la Nasa" = sede Sur.' },
+          sede: { type: ['string', 'null'], description: 'Nombre, código, id o apodo de la sede. Opcional para listar todas. "La técnica", "Marista" o "Jaguares" = sede UTPL; "la Nacional" o "la Nasa" = sede Sur.' },
         },
         additionalProperties: false,
       },
@@ -240,13 +240,13 @@ export const BOT_TOOL_DEFINITIONS: BotToolDefinition[] = [
     function: {
       name: 'iniciar_inscripcion',
       description:
-        'Inicia la pre-inscripción guiada de un nuevo socio por WhatsApp. Úsala cuando el cliente diga que quiere inscribirse, pre-inscribirse, registrarse o unirse al gimnasio. Antes de llamarla revisa el historial y pasa en sus argumentos los datos que el cliente ya mencionó (sede, plan, nombres, apellidos) para no volver a preguntarlos; nunca pases cédula. El servidor guiará el flujo paso a paso.',
+        'Inicia la pre-inscripción guiada de un nuevo socio por WhatsApp. Úsala cuando el cliente diga que quiere inscribirse, pre-inscribirse, preinscribirse, matricularse, matricular, sacar su matrícula, registrarse, enrolarse o unirse al gimnasio (por ejemplo: "me quiero matricular", "quiero matricularme"). Antes de llamarla revisa el historial y pasa en sus argumentos los datos que el cliente ya mencionó (sede, plan, nombres, apellidos) para no volver a preguntarlos; nunca pases cédula. El servidor guiará el flujo paso a paso.',
       parameters: {
         type: 'object',
         properties: {
           sede: {
             type: ['string', 'null'],
-            description: 'Sede que mencionó el cliente (Centro, Sur, UTPL/Jaguares), si la dijo. "La técnica" o "Marista" = UTPL; "la Nacional" o "la Nasa" = Sur.',
+            description: 'Sede que mencionó el cliente (Centro, Sur, UTPL/Jaguares), si la dijo. "La técnica", "Marista" o "Jaguares" = UTPL; "la Nacional" o "la Nasa" = Sur.',
           },
           plan: {
             type: ['string', 'null'],
@@ -571,6 +571,11 @@ function consultarPlanes(context: BotToolContext, args: Record<string, unknown>)
   const listado = planes
     .map((plan) => `• ${plan.nombre} — ${currency} ${plan.precio}`)
     .join('\n')
+  const branchLabel = normalize(`${branch.name} ${branch.code}`)
+  const isUtplBranch = /\b(utpl|jaguares)\b/.test(branchLabel)
+  const branchGuide = isUtplBranch
+    ? ' Esta es la sede UTPL/Jaguares (también llamada Jaguares UTPL, la técnica o la Marista). Sus únicos planes oficiales son los de esta lista: el plan base es planBase y no existe aquí el Plan UNL ni el Plan UTPL (esos planes de estudiante son solo de Centro y Sur y no aparecen en esta lista); no los ofrezcas ni menciones en esta sede. Si el cliente es estudiante o trabajador de la UTPL, estos son los precios que le corresponden.'
+    : ' Esta es una sede Centro/Sur. Sus únicos planes oficiales son los de esta lista; los planes de estudiante UNL/UTPL son los que aparecen en planesEstudiante (si están en la lista, Plan UNL y Plan UTPL). El Plan UTPL es un plan de estudiante de esta sede, no la sede UTPL/Jaguares (esa es otra sede con otros precios). No mezcles precios de la sede UTPL/Jaguares.'
   return {
     ok: true,
     modelResult: {
@@ -583,7 +588,8 @@ function consultarPlanes(context: BotToolContext, args: Record<string, unknown>)
       otrosPlanes: otrosPlanes.map(toModelPlan),
       planes: planes.map(toModelPlan),
       guia:
-        'En una consulta general responde primero con planBase y, si existe, menciona brevemente planesEstudiante (UNL/UTPL). Luego pregunta si quiere conocer otras duraciones o variantes. No listes todos los planes salvo que el cliente pida la lista completa. Si pregunta por un plan para dos personas, con su pareja o acompañante y existe plan en planesPareja, responde con ese plan y su precio oficial total tal como aparece en planesPareja; no derives a recepción en ese caso. No dividas ni calcules el precio por persona ni totales: usa solo el precio oficial del plan. Al dar el nombre y precio de un plan, no agregues la duración en días (no digas "por 30 días" ni "(30 días)"); menciona la duración solo si el cliente la pregunta explícitamente.',
+        'En una consulta general responde primero con planBase y, si existe, menciona brevemente planesEstudiante (UNL/UTPL). Luego pregunta si quiere conocer otras duraciones o variantes. No listes todos los planes salvo que el cliente pida la lista completa. Si pregunta por un plan para dos personas, con su pareja o acompañante y existe plan en planesPareja, responde con ese plan y su precio oficial total tal como aparece en planesPareja; no derives a recepción en ese caso. No dividas ni calcules el precio por persona ni totales: usa solo el precio oficial del plan. Al dar el nombre y precio de un plan, no agregues la duración en días (no digas "por 30 días" ni "(30 días)"); menciona la duración solo si el cliente la pregunta explícitamente.' +
+        branchGuide,
     },
     publicSummary: `${listado}\n\nPlanes oficiales de ${branch.name} (${currency})`,
   }

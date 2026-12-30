@@ -23,7 +23,7 @@ import {
   ENROLLMENT_HISTORY_LABEL,
   describeEnrollmentDraft,
   isEnrollmentCancel,
-  normalizeEnrollmentText,
+  isEnrollmentStartPhrase,
   processEnrollmentFlowResponse,
   processEnrollmentMessage,
 } from './enrollment'
@@ -566,16 +566,15 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
       }
     }
   } else if (enrollmentDraftRow && message && !resetRequested && !manualResult) {
-    const reopenedFormLink =
-      normalizeEnrollmentText(message) === 'quiero inscribirme'
-        ? await issueEnrollmentFormLink({
-            tenantId: batch.tenantId,
-            instanceName: batch.instanceName,
-            conversationKey: batch.conversationKey,
-            remoteJid: batch.remoteJid,
-            phone,
-          }).catch(() => null)
-        : null
+    const reopenedFormLink = isEnrollmentStartPhrase(message)
+      ? await issueEnrollmentFormLink({
+          tenantId: batch.tenantId,
+          instanceName: batch.instanceName,
+          conversationKey: batch.conversationKey,
+          remoteJid: batch.remoteJid,
+          phone,
+        }).catch(() => null)
+      : null
     if (reopenedFormLink) {
       const zernioTarget = parseZernioRemoteJid(batch.remoteJid)
       enrollmentHistoryLabel = ENROLLMENT_HISTORY_LABEL

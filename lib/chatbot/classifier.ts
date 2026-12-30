@@ -24,7 +24,7 @@ export type IngressClassificationInput = {
 const QR_PATTERN = /^(?:hola[,.]?\s+mi\s+c[oó]digo\s+es\s+)?(MEM-[A-Z0-9-]+|RET-[A-Z0-9-]+|EVAL-[A-Z0-9-]+|MEM|RET|EVAL)$/i
 const CLUB_INFO_BUTTON_PATTERN = /^club_info:(?:membresia|pases)$/i
 
-const COMMERCIAL_PATTERN = /\b(precio|precios|plan|planes|cuanto cuesta|cuanto vale|costo|tarifa|mensualidad|mensual|trimestral|semestral|anual|inscripcion|matricula|horario|horarios|abren|cierran|promo|promocion|promociones|descuento|descuentos|pase diario|sede|sedes)\b/i
+const COMMERCIAL_PATTERN = /\b(precio|precios|plan|planes|cuanto cuesta|cuanto vale|costo|tarifa|mensualidad|mensual|trimestral|semestral|anual|inscrip\w*|preinscrip\w*|matricul\w*|horario|horarios|abren|cierran|promo|promocion|promociones|descuento|descuentos|pase diario|sede|sedes)\b/i
 // Solo se usa para no confundir una frase de servicio/privacidad con un nombre de socio en Club.
 const NON_NAME_PATTERN = /\b(hablar con|persona|humano|humana|asesor|recepcion|reclamo|queja|privacidad|proteccion de datos|datos personales|mis datos|retir\w*|elimin\w*|borr\w*|borrar\w*|foto|fotos|imagen|publicidad|consentimiento|dejar de recibir|no mas)\b/i
 

@@ -195,6 +195,10 @@ const NON_NAME_WORDS = new Set([
   'inscribirme',
   'inscribir',
   'inscripcion',
+  'matricular',
+  'matricularme',
+  'matricula',
+  'preinscribirme',
   'plan',
   'pagar',
   'pago',
@@ -338,6 +342,29 @@ export function normalizeEnrollmentText(value: string): string {
     .replace(/[^a-z0-9\s]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
+}
+
+/** Frases con las que el cliente pide inscribirse o matricularse (sinónimos). */
+const ENROLLMENT_START_PHRASES = new Set([
+  'quiero inscribirme',
+  'quiero preinscribirme',
+  'quiero pre inscribirme',
+  'quiero registrarme',
+  'quiero matricularme',
+  'quiero matricular',
+  'quiero enrolarme',
+  'me quiero inscribir',
+  'me quiero preinscribir',
+  'me quiero registrar',
+  'me quiero matricular',
+  'me quiero enrolar',
+  'inscribirme',
+  'preinscribirme',
+  'matricularme',
+])
+
+export function isEnrollmentStartPhrase(raw: string): boolean {
+  return ENROLLMENT_START_PHRASES.has(normalizeEnrollmentText(raw))
 }
 
 /** Los planes UNL y UTPL solo se inscriben en caja con verificación de estudiante. */
