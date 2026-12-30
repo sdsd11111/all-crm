@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
 import {
+  buildSharedLocationText,
   buildZernioCarouselObject,
   buildZernioInteractiveObject,
   buildZernioRemoteJid,
@@ -28,6 +29,17 @@ test('zernio remoteJid: codifica, decodifica y extrae teléfono sin alterar Evol
   assert.equal(extractPhoneFromRemoteJid(remoteJid), '593983776219')
   assert.equal(parseZernioRemoteJid('593983776219@s.whatsapp.net'), null)
   assert.equal(extractPhoneFromRemoteJid('593983776219@s.whatsapp.net'), '593983776219')
+})
+
+test('zernio ubicación compartida: metadata.location se convierte en enlace de Google Maps', () => {
+  assert.equal(
+    buildSharedLocationText({ latitude: -4.0007763, longitude: -79.1989731 }),
+    'Mi ubicación compartida: https://www.google.com/maps/search/?api=1&query=-4.0007763,-79.1989731'
+  )
+  assert.equal(buildSharedLocationText({ lat: -3.99, lng: -79.2 }), 'Mi ubicación compartida: https://www.google.com/maps/search/?api=1&query=-3.99,-79.2')
+  assert.equal(buildSharedLocationText({ latitude: 'abc', longitude: -79.2 }), null)
+  assert.equal(buildSharedLocationText({ latitude: 120, longitude: -79.2 }), null)
+  assert.equal(buildSharedLocationText(null), null)
 })
 
 test('zernio webhook signature: valida HMAC-SHA256 en hex y base64', () => {

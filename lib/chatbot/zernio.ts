@@ -94,6 +94,20 @@ export function parseZernioRemoteJid(remoteJid?: string | null): ZernioRemoteTar
   return { phone, conversationId }
 }
 
+/**
+ * Convierte una ubicación compartida de WhatsApp/Zernio (metadata.location con latitud/longitud)
+ * en texto con enlace de Google Maps, que la IA y la herramienta de distancias ya entienden.
+ */
+export function buildSharedLocationText(location: unknown): string | null {
+  if (!location || typeof location !== 'object' || Array.isArray(location)) return null
+  const record = location as Record<string, unknown>
+  const latitude = Number(record.latitude ?? record.lat)
+  const longitude = Number(record.longitude ?? record.lng ?? record.lon)
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return null
+  if (Math.abs(latitude) > 90 || Math.abs(longitude) > 180) return null
+  return `Mi ubicación compartida: https://www.google.com/maps/search/?api=1&query=${latitude},${longitude}`
+}
+
 export function extractPhoneFromRemoteJid(remoteJid?: string | null): string {
   if (!remoteJid) return ''
   const zernio = parseZernioRemoteJid(remoteJid)

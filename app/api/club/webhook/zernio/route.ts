@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma'
 import { registerOutgoingHumanMessage, routeIncomingMessageToChatbot } from '@/lib/chatbot/ingress'
 import { handleClubIncomingMessage } from '@/lib/club/whatsapp-flow'
 import {
+  buildSharedLocationText,
   buildZernioRemoteJid,
   isZernioPhoneAllowed,
   normalizePhoneDigits,
@@ -201,7 +202,10 @@ export async function POST(req: Request) {
     return NextResponse.json({ status: isApiEcho ? 'ignored_api_echo' : 'ignored_from_me' })
   }
 
-  const text = extractIncomingText(msg, metadataObj)
+  const sharedLocationText = buildSharedLocationText(
+    metadataObj?.location ?? msg.location ?? dataObj?.location
+  )
+  const text = sharedLocationText ?? extractIncomingText(msg, metadataObj)
   const senderName = firstString(fromObj?.name, contactObj?.name, msg.senderName)
   const attachments = Array.isArray(msg.attachments) ? msg.attachments : []
   const attachmentRecords = attachments.map((item) => asRecord(item))
