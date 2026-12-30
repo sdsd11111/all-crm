@@ -98,6 +98,7 @@ import { purgeExpiredConversations } from '../../lib/chatbot/purge'
 import { buildHumanHandoffNotification } from '../../lib/chatbot/human-notify'
 import {
   PRIVACY_DELETE_CONFIRM_PROMPT as NOTICE_DELETE_CONFIRM_PROMPT,
+  PRIVACY_DELETE_REGISTERED_REPLY,
   buildPrivacyNoticeMessage,
   buildPrivacyNoticeUrl,
   classifyPrivacyConfirmation,
@@ -1035,6 +1036,21 @@ test('aviso a humanos: mensaje de notificación para números internos', () => {
   assert.match(privacy, /Solicitud de privacidad/)
   assert.equal(privacy.includes('Retiren mi foto'), false)
   assert.equal(privacy.includes('No debe mostrarse en privacidad'), false)
+
+  const privacyDeletion = buildHumanHandoffNotification({
+    tenantName: 'Titanus Gym',
+    mode: 'PRIVACY_DELETION',
+    customerName: 'Cristhopher',
+    customerPhone: '593967491847',
+    lastMessage: 'Sí, borra todo',
+    summary: 'No debe mostrarse el resumen',
+  })
+  assert.match(privacyDeletion, /Baja de privacidad solicitada/)
+  assert.match(privacyDeletion, /eliminar todos sus datos de privacidad: fotos, videos, imagen y demás usos/i)
+  assert.match(privacyDeletion, /Se conservan su nombre, cédula, teléfono y datos de fidelización/i)
+  assert.equal(privacyDeletion.includes('No debe mostrarse el resumen'), false)
+  assert.equal(privacyDeletion.includes('*'), false)
+  assert.match(PRIVACY_DELETE_REGISTERED_REPLY, /datos de socio y fidelización \(nombre, cédula y teléfono\)/i)
 
   const withSummary = buildHumanHandoffNotification({
     tenantName: 'Titanus Gym',

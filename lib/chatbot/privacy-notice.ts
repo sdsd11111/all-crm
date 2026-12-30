@@ -18,7 +18,7 @@ export const PRIVACY_DECLINED_REPLY =
 export const PRIVACY_DELETE_CONFIRM_PROMPT =
   '¿Estás seguro de que quieres que eliminemos tus datos? Responde SÍ para confirmar o NO para cancelar.'
 export const PRIVACY_DELETE_REGISTERED_REPLY =
-  'Listo, eliminamos tus datos personales de nuestro asistente y registros asociados. Conservamos únicamente registros contables anónimos por obligación legal. No podrás seguir chateando con el asistente; si necesitas ayuda, recepción te atenderá.'
+  'Listo, eliminamos tus datos de privacidad de nuestro asistente (autorización, conversación y constancias). Conservamos tus datos de socio y fidelización (nombre, cédula y teléfono) y los registros contables por obligación legal. No podrás seguir chateando con el asistente; si necesitas ayuda, recepción te atenderá.'
 export const PRIVACY_DELETE_CANCELLED_REPLY =
   'Entendido, cancelamos la solicitud. Tus datos siguen registrados como antes.'
 
@@ -264,18 +264,14 @@ export async function recordPrivacyWithdrawalAudit(input: {
         noticeVersion: input.noticeVersion ?? null,
         completedAt: now.toISOString(),
         deleted: [
-          'customer_name',
-          'customer_phone',
-          'customer_cedula',
-          'evaluation_comments',
-          'wallet_transaction_descriptions',
           'chatbot_history',
           'chatbot_consent',
           'chatbot_outbox',
           'chatbot_inbound_texts',
           'landing_privacy_responses',
         ],
-        retainedAnonymized: ['payments', 'wallet_balance', 'membership_history', 'audit_log'],
+        retainedClub: ['customer_name', 'customer_phone', 'customer_cedula', 'membership_history', 'wallet', 'evaluations'],
+        retainedAnonymized: ['payments', 'audit_log'],
         erasure: (input.erasure ?? null) as Prisma.InputJsonValue,
       },
       createdAt: now,

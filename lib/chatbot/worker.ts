@@ -971,7 +971,9 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
         [...cleanHistory].reverse().find((turn) => turn.role === 'assistant')?.content ?? null
       const noticeMode = staffNoticeSummary
         ? ('ENROLLMENT' as const)
-        : (handoffMode as 'HUMAN' | 'PRIVACY_HOLD')
+        : handoffMode === 'PRIVACY_HOLD' && manualIncidentReason === 'baja_privacidad_confirmada'
+          ? ('PRIVACY_DELETION' as const)
+          : (handoffMode as 'HUMAN' | 'PRIVACY_HOLD')
       let handoffSummary: string | null = staffNoticeSummary ?? result.handoffSummary ?? null
       if (!staffNoticeSummary && noticeMode === 'HUMAN' && !handoffSummary) {
         const summaryInput: HandoffSummaryInput = {

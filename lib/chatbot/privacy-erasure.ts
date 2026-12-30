@@ -2,18 +2,12 @@ import { prisma } from '@/lib/prisma'
 import { getChatbotDb } from './db'
 import { resolvePrivacyPortalUrl } from './privacy-notice'
 
-export const ANONYMIZED_CUSTOMER_NAME = 'Cliente eliminado'
-
 export type LandingEraseStatus =
   | 'erased'
   | 'skipped_not_configured'
   | 'failed'
 
 export type PrivacyErasureResult = {
-  customerAnonymized: boolean
-  walletTransactionsScrubbed: number
-  evaluationsAnonymized: number
-  qrTokensDeleted: number
   chatbotNoticeDeleted: number
   conversationAnonymized: boolean
   inboundTextsCleared: number
@@ -68,11 +62,11 @@ export async function eraseLandingPrivacyResponses(input: {
 }
 
 /**
- * Fase 3B: elimina/anonimiza los datos personales del cliente tras confirmar la baja.
+ * Fase 3B: elimina los datos de privacidad del cliente tras confirmar la baja.
  * - Chatbot: borra aviso/consentimiento, outbox, textos de entradas; anonimiza la conversación (queda en PRIVACY_HOLD).
- * - ALLCRM: anonimiza Customer (nombre/teléfono/cédula), limpia comentarios de evaluaciones y descripciones de billetera;
- *   conserva pagos/movimientos contables vinculados al registro ya anónimo.
  * - Landing: solicita borrar sus constancias por endpoint interno autenticado.
+ * - Club/fidelización: NO se toca. Se conservan Customer (nombre, cédula, teléfono), membresía, billetera,
+ *   evaluaciones, QR y demás datos de fidelización para que el socio pueda seguir usándolos sin volver a registrarse.
  */
 export async function executePrivacyErasure(input: {
   tenantId: string
@@ -87,53 +81,11 @@ export async function executePrivacyErasure(input: {
 
   const customer = await prisma.customer.findFirst({
     where: { id: input.customerId, tenantId: input.tenantId },
-    select: {
-      id: true,
-      phone: true,
-      wallets: { select: { id: true } },
-    },
+    select: { id: true },
   })
   if (!customer) {
     throw new Error('Cliente no encontrado para eliminación')
   }
-  const originalPhone = String(customer.phone || '')
-  const walletIds = customer.wallets.map((wallet) => wallet.id)
-
-  const mainResult = await prisma.$transaction(async (tx) => {
-    const scrubbed = walletIds.length
-      ? await tx.walletTransaction.updateMany({
-          where: { tenantId: input.tenantId, walletId: { in: walletIds } },
-          data: { description: 'Movimiento de billetera de cliente eliminado' },
-        })
-      : { count: 0 }
-    const evaluations = await tx.evaluation.updateMany({
-      where: { tenantId: input.tenantId, customerId: input.customerId },
-      data: { comment: null },
-    })
-    const qrTokens = originalPhone
-      ? await tx.qrToken.deleteMany({
-          where: { tenantId: input.tenantId, token: { contains: originalPhone } },
-        })
-      : { count: 0 }
-    const anonymized = await tx.customer.updateMany({
-      where: { id: input.customerId, tenantId: input.tenantId },
-      data: {
-        name: ANONYMIZED_CUSTOMER_NAME,
-        phone: `deleted:${input.customerId}`,
-        cedula: null,
-        isLead: false,
-        leadSource: null,
-        membershipActive: false,
-        membershipExpiry: null,
-      },
-    })
-    return {
-      customerAnonymized: anonymized.count > 0,
-      walletTransactionsScrubbed: scrubbed.count,
-      evaluationsAnonymized: evaluations.count,
-      qrTokensDeleted: qrTokens.count,
-    }
-  })
 
   const noticeDeleted = await db.chatbotPrivacyNotice.deleteMany({
     where: { tenantId: input.tenantId, customerId: input.customerId },
@@ -169,7 +121,6 @@ export async function executePrivacyErasure(input: {
   })
 
   return {
-    ...mainResult,
     chatbotNoticeDeleted: noticeDeleted.count,
     conversationAnonymized: conversationUpdate.count > 0,
     inboundTextsCleared: inboundCleared.count,

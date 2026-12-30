@@ -9,7 +9,7 @@ Fecha: 2026-12-21. Implementado en local, sin deploy ni VPS.
 - **Reglamento General LOPDP arts. 8–11:** conservación limitada; una vez cumplida la finalidad se elimina, bloquea o anonimiza, salvo obligación legal o causa legítima.
 - **Resolución SPDP-SPD-2025-0030-R art. 20 y 23:** constancia de eliminación y notificación a encargados/terceros para que eliminen los datos.
 
-Conclusión aplicada: se elimina/anonimiza todo lo que no tiene obligación de conservación (chatbot, consentimiento, constancias de la landing, datos personales del cliente) y se conservan **anonimizados** los registros contables/financieros y la auditoría mínima.
+Conclusión aplicada (actualizada 2026-12-30): se eliminan los datos de privacidad del chatbot/landing (consentimiento, conversación, textos, constancias) y se conservan intactos los datos del socio en Club/fidelización (nombre, cédula, teléfono, membresía, billetera/evaluaciones/QR) y los registros contables/financieros y la auditoría mínima.
 
 ## 2. Matriz aplicada al confirmar la baja ("SÍ")
 
@@ -20,15 +20,10 @@ Conclusión aplicada: se elimina/anonimiza todo lo que no tiene obligación de c
 | Chatbot `ChatbotInboundEvent` | **Texto eliminado** | Se conserva la clave técnica de deduplicación (`messageId`) con `text=null`. |
 | Chatbot `ChatbotOutbox` | **Eliminado** | Se borran mensajes previos (link, confirmaciones, respuestas). Solo queda el mensaje final de confirmación de baja. |
 | Chatbot `ChatbotBatch` | **Eliminado** | Lo borra el worker al cerrar el turno. |
-| `Customer.name` | **Anonimizado** | `Cliente eliminado`. |
-| `Customer.phone` | **Anonimizado** | `deleted:<customerId>` (ya no se puede buscar por el número original). |
-| `Customer.cedula` | **Eliminada** | `NULL`. |
-| `Customer.membershipActive / membershipExpiry / isLead / leadSource` | **Limpiados** | Inactivo, sin vencimiento, no lead, sin fuente. |
-| `WalletTransaction.description` | **Anonimizado** | Se reemplaza por texto genérico (puede contener nombres). Saldos/montos se conservan en el registro anónimo. |
-| `Evaluation.comment` | **Eliminado** | Comentarios personales pasan a `NULL`. |
-| `QrToken` pendientes con el teléfono | **Eliminados** | Tokens `NAME_/CEDULA_/...` que embebían el número. |
-| `Payment`, `Wallet`, `WalletTransaction` (montos), `FriendPass`, `AuditLog` | **Conservados anonimizados** | Obligación legal/contable y defensa de reclamaciones; quedan vinculados al `Customer` anónimo. |
+| `Customer` (Club/fidelización) | **Conservado intacto** | Se conservan nombre, cédula, teléfono, membresía, lead y demás datos de fidelización para que el socio pueda volver a usar Club sin registrarse de nuevo. |
+| `WalletTransaction`, `Evaluation`, `QrToken`, `Payment`, `Wallet`, `FriendPass` | **Conservados** | No se tocan datos del módulo de fidelización. |
 | Landing `privacy_notice_responses` | **Eliminado vía API interna** | ALLCRM llama `DELETE /api/privacy-portal` con `Authorization: Bearer <PRIVACY_ERASE_SECRET>` y `{tenantId, customerId}`. |
+| Aviso al encargado | **Notificación** | Se envía a `humanNotifyPhones` el aviso `PRIVACY_DELETION` (“Baja de privacidad solicitada”) indicando que el cliente confirmó que quiere eliminar todos sus datos de privacidad (fotos, videos, imagen y demás usos) y que se conservan nombre, cédula, teléfono y datos de fidelización. |
 | Auditoría | **Evento** | `AuditLog` `PRIVACY_DELETION_COMPLETED` con fecha, referencia, categorías borradas y resumen de erasure, **sin nombre/teléfono/cédula**. |
 
 ## 3. Variables de entorno necesarias para el borrado en landing
