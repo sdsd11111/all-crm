@@ -23,8 +23,16 @@ import {
   ENROLLMENT_HISTORY_LABEL,
   describeEnrollmentDraft,
   isEnrollmentCancel,
+  processEnrollmentFlowResponse,
   processEnrollmentMessage,
 } from './enrollment'
+import {
+  decodeEnrollmentFlowMarker,
+  ENROLLMENT_FLOW_BODY,
+  ENROLLMENT_FLOW_CTA,
+  getEnrollmentFlowConfig,
+  sendEnrollmentFlowMessage,
+} from './enrollment-flow'
 import { logChatbotIncident, type ChatbotIncidentKind } from './incidents'
 import {
   decodeAudioMarker,
@@ -339,7 +347,8 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
   }
   const message = resolvedParts.join('\n').trim().slice(0, CHATBOT_POLICY.maxIncomingTextLength * 4)
   if (!message && !audioFailed) return drop('cancelled_empty_message')
-  const resetRequested = isResetCommand(message)
+  const enrollmentFlowData = decodeEnrollmentFlowMarker(message)
+  const resetRequested = !enrollmentFlowData && isResetCommand(message)
 
   // Privacidad: solo los clientes existentes con cédula requieren aceptación previa.
   // Los leads (nombre + teléfono, sin cédula) se atienden normal. El número autorizado
@@ -351,6 +360,7 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
   let manualIncidentReason: string | null = null
   let acceptedResetToBot = false
   let interactiveOverride: ZernioInteractivePayload | null = null
+  let enrollmentFlowOverride: { body: string; cta: string } | null = null
   /** Fallo técnico (IA/audio): no se deriva a HUMAN ni se bloquea el chat; se revierte el turno. */
   let technicalFailureKind: 'AI_ERROR' | 'AUDIO_ERROR' | null = null
 
@@ -501,7 +511,118 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
   let enrollmentHelp: { step: string; prompt: string; collected?: string } | null = null
   let enrollmentHelpInteractive: ZernioInteractivePayload | null = null
   let staffNoticeSummary: string | null = null
-  if (enrollmentDraftRow && message && !resetRequested && !manualResult) {
+  const isCedulaTakenByOther = async (cedula: string): Promise<boolean> => {
+    try {
+      const other = await prisma.customer.findFirst({
+        where: { tenantId: batch.tenantId, cedula, NOT: { phone } },
+        select: { id: true },
+      })
+      return Boolean(other)
+    } catch {
+      return false
+    }
+  }
+  const syncEnrollmentCustomer = async ({
+    tenantId,
+    phone: customerPhone,
+    nombres,
+    apellidos,
+    cedula,
+  }: {
+    tenantId: string
+    phone: string
+    nombres: string
+    apellidos: string
+    cedula: string
+  }): Promise<{ ok: boolean }> => {
+    try {
+      const fullName = `${nombres} ${apellidos}`.replace(/\s+/g, ' ').trim().slice(0, 100)
+      const existing = await prisma.customer.findFirst({
+        where: { tenantId, phone: customerPhone },
+        select: { id: true, cedula: true },
+      })
+      if (existing) {
+        const existingCedula = String(existing.cedula || '').replace(/\D/g, '')
+        if (existingCedula && existingCedula !== cedula) return { ok: false }
+        const duplicate = await prisma.customer.findFirst({
+          where: { tenantId, cedula, NOT: { id: existing.id } },
+          select: { id: true },
+        })
+        if (duplicate) return { ok: false }
+        await prisma.customer.update({
+          where: { id: existing.id },
+          data: { name: fullName, cedula, isLead: false, leadSource: null },
+        })
+        return { ok: true }
+      }
+      const duplicate = await prisma.customer.findFirst({
+        where: { tenantId, cedula },
+        select: { id: true },
+      })
+      if (duplicate) return { ok: false }
+      await prisma.customer.create({
+        data: {
+          tenantId,
+          name: fullName,
+          phone: customerPhone,
+          cedula,
+          isLead: false,
+          leadSource: null,
+          wallets: { create: { tenantId, balance: 0 } },
+        },
+      })
+      return { ok: true }
+    } catch (error) {
+      console.error(
+        'No se pudo sincronizar el cliente de la pre-inscripción:',
+        (error as Error).message
+      )
+      return { ok: false }
+    }
+  }
+
+  if (enrollmentFlowData && !resetRequested && !manualResult) {
+    // Respuesta del formulario nativo (WhatsApp Flow): se valida y procesa todo en servidor.
+    enrollmentHistoryLabel = ENROLLMENT_HISTORY_LABEL
+    try {
+      const processed = await processEnrollmentFlowResponse({
+        db,
+        tenantId: batch.tenantId,
+        instanceName: batch.instanceName,
+        conversationKey: batch.conversationKey,
+        phone,
+        data: enrollmentFlowData,
+        catalog,
+        isCedulaTakenByOther,
+        syncCustomer: syncEnrollmentCustomer,
+      })
+      enrollmentHistoryLabel = processed.historyLabel
+      if (processed.kind === 'continue' || processed.kind === 'invalid') {
+        manualResult = { reply: processed.reply, handoff: false, serverAuthored: true }
+      } else if (processed.kind === 'registered') {
+        manualResult = { reply: processed.reply, handoff: false, serverAuthored: true }
+        staffNoticeSummary = processed.handoffSummary
+      } else if (processed.kind === 'handoff') {
+        manualResult = {
+          reply: processed.reply,
+          handoff: true,
+          controlMode: 'HUMAN',
+          serverAuthored: true,
+          handoffReason: processed.handoffReason,
+          handoffSummary: processed.handoffSummary,
+        }
+        manualIncidentReason = processed.incidentReason
+      }
+    } catch (error) {
+      console.error('No se pudo procesar el formulario de pre-inscripción:', (error as Error).message)
+      manualResult = {
+        reply:
+          'No pude procesar tu formulario de pre-inscripción en este momento. Escríbenos en unos minutos o consulta en recepción.',
+        handoff: false,
+        serverAuthored: true,
+      }
+    }
+  } else if (enrollmentDraftRow && message && !resetRequested && !manualResult) {
     if (isEnrollmentCancel(message)) {
       await db.chatbotEnrollmentDraft
         .deleteMany({ where: { tenantId: batch.tenantId, conversationKey: batch.conversationKey } })
@@ -523,63 +644,8 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
           draft: enrollmentDraftRow,
           message,
           catalog,
-          isCedulaTakenByOther: async (cedula) => {
-            try {
-              const other = await prisma.customer.findFirst({
-                where: { tenantId: batch.tenantId, cedula, NOT: { phone } },
-                select: { id: true },
-              })
-              return Boolean(other)
-            } catch {
-              return false
-            }
-          },
-          syncCustomer: async ({ tenantId, phone: customerPhone, nombres, apellidos, cedula }) => {
-            try {
-              const fullName = `${nombres} ${apellidos}`.replace(/\s+/g, ' ').trim().slice(0, 100)
-              const existing = await prisma.customer.findFirst({
-                where: { tenantId, phone: customerPhone },
-                select: { id: true, cedula: true },
-              })
-              if (existing) {
-                const existingCedula = String(existing.cedula || '').replace(/\D/g, '')
-                if (existingCedula && existingCedula !== cedula) return { ok: false }
-                const duplicate = await prisma.customer.findFirst({
-                  where: { tenantId, cedula, NOT: { id: existing.id } },
-                  select: { id: true },
-                })
-                if (duplicate) return { ok: false }
-                await prisma.customer.update({
-                  where: { id: existing.id },
-                  data: { name: fullName, cedula, isLead: false, leadSource: null },
-                })
-                return { ok: true }
-              }
-              const duplicate = await prisma.customer.findFirst({
-                where: { tenantId, cedula },
-                select: { id: true },
-              })
-              if (duplicate) return { ok: false }
-              await prisma.customer.create({
-                data: {
-                  tenantId,
-                  name: fullName,
-                  phone: customerPhone,
-                  cedula,
-                  isLead: false,
-                  leadSource: null,
-                  wallets: { create: { tenantId, balance: 0 } },
-                },
-              })
-              return { ok: true }
-            } catch (error) {
-              console.error(
-                'No se pudo sincronizar el cliente de la pre-inscripción:',
-                (error as Error).message
-              )
-              return { ok: false }
-            }
-          },
+          isCedulaTakenByOther,
+          syncCustomer: syncEnrollmentCustomer,
         })
         enrollmentHistoryLabel = processed.historyLabel
         if (processed.kind === 'continue') {
@@ -617,6 +683,8 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
           // Se avisa a recepción, pero el bot sigue atendiendo dudas (horarios, etc.).
           manualResult = { reply: processed.reply, handoff: false, serverAuthored: true }
           staffNoticeSummary = processed.handoffSummary
+        } else if (processed.kind === 'invalid') {
+          manualResult = { reply: processed.reply, handoff: false, serverAuthored: true }
         } else {
           manualResult = {
             reply: processed.reply,
@@ -840,7 +908,12 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
     } catch (error) {
       console.error('No se pudo iniciar el borrador de pre-inscripción:', (error as Error).message)
     }
-    if (!interactiveOverride && !result.handoff) {
+    const flowConfig = getEnrollmentFlowConfig()
+    const zernioTargetForFlow = parseZernioRemoteJid(batch.remoteJid)
+    if (!interactiveOverride && !result.handoff && flowConfig && zernioTargetForFlow) {
+      // Formulario nativo (WhatsApp Flow). Si falla el envío, el outbox manda el prompt de texto como respaldo.
+      enrollmentFlowOverride = { body: ENROLLMENT_FLOW_BODY, cta: ENROLLMENT_FLOW_CTA }
+    } else if (!interactiveOverride && !result.handoff) {
       interactiveOverride = buildEnrollmentStepInteractive({
         step: start.step,
         catalog,
@@ -928,11 +1001,12 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
     if (quick) interactiveOverride = withInteractiveBody(quick, result.reply)
   }
 
-  const messageParts = interactiveOverride
+  const messageParts = interactiveOverride || enrollmentFlowOverride
     ? [result.reply]
     : splitBotReplyIntoMessages(result.reply)
   const outboxRows: Array<{ id: string; text: string; status: string }> = []
   const interactiveByOutboxId = new Map<string, ZernioInteractivePayload>()
+  const flowByOutboxId = new Map<string, { body: string; cta: string }>()
   for (let index = 0; index < messageParts.length; index += 1) {
     const idempotencyKey = createHash('sha256')
       .update(index === 0 ? `chatbot-outbox:${batch.id}` : `chatbot-outbox:${batch.id}:${index}`)
@@ -964,6 +1038,9 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
       if (index === 0 && interactiveOverride) {
         interactiveByOutboxId.set(outboxRow.id, interactiveOverride)
       }
+      if (index === 0 && enrollmentFlowOverride) {
+        flowByOutboxId.set(outboxRow.id, enrollmentFlowOverride)
+      }
     }
   }
   const outboxIds = outboxRows.map((row) => row.id)
@@ -977,20 +1054,41 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
     for (const row of outboxRows) {
       if (row.status !== 'PENDING') continue
       const interactivePayload = interactiveByOutboxId.get(row.id)
-      const sent =
-        interactivePayload && zernioTarget && !options.send
-          ? await sendInteractiveViaZernio({
-              conversationId: zernioTarget.conversationId,
-              interactive: interactivePayload,
-              fallbackText: row.text,
-            })
-          : await send({
-              tenantId: batch.tenantId,
-              instanceName: batch.instanceName,
-              phone,
-              text: row.text,
-              remoteJid: batch.remoteJid,
-            })
+      const flowPayload = flowByOutboxId.get(row.id)
+      let sent: EvolutionSendResult
+      if (flowPayload && zernioTarget && !options.send) {
+        const flowSent = await sendEnrollmentFlowMessage({
+          conversationId: zernioTarget.conversationId,
+          body: flowPayload.body,
+          cta: flowPayload.cta,
+        })
+        if (flowSent.ok || flowSent.uncertain) {
+          sent = flowSent
+        } else {
+          console.error('No se pudo enviar el formulario nativo; se envía texto de respaldo:', flowSent.error)
+          sent = await send({
+            tenantId: batch.tenantId,
+            instanceName: batch.instanceName,
+            phone,
+            text: row.text,
+            remoteJid: batch.remoteJid,
+          })
+        }
+      } else if (interactivePayload && zernioTarget && !options.send) {
+        sent = await sendInteractiveViaZernio({
+          conversationId: zernioTarget.conversationId,
+          interactive: interactivePayload,
+          fallbackText: row.text,
+        })
+      } else {
+        sent = await send({
+          tenantId: batch.tenantId,
+          instanceName: batch.instanceName,
+          phone,
+          text: row.text,
+          remoteJid: batch.remoteJid,
+        })
+      }
       if (sent.ok) {
         await db.chatbotOutbox.update({
           where: { id: row.id },

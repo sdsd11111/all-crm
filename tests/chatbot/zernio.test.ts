@@ -5,6 +5,7 @@ import {
   buildSharedLocationText,
   buildZernioCarouselObject,
   buildZernioInteractiveObject,
+  extractZernioFlowResponse,
   extractZernioIncomingText,
   buildZernioRemoteJid,
   clearZernioConversationCache,
@@ -87,6 +88,28 @@ test('zernio mensajes entrantes: texto normal, lista por id y botón por título
     ),
     '2'
   )
+})
+
+test('zernio respuesta de Flow (nfm_reply): extrae flowResponseData o response_json', () => {
+  assert.deepEqual(
+    extractZernioFlowResponse({}, { flowResponseData: { sede: 'b-centro', nombres: 'Ana María' } }),
+    { sede: 'b-centro', nombres: 'Ana María' }
+  )
+  assert.deepEqual(
+    extractZernioFlowResponse(
+      { interactive: { nfm_reply: { response_json: JSON.stringify({ sede: 'b-sur' }) } } },
+      null
+    ),
+    { sede: 'b-sur' }
+  )
+  assert.deepEqual(
+    extractZernioFlowResponse(
+      {},
+      { flowResponseJson: JSON.stringify({ data: { sede: 'b-jag', pago: 'CASH' } }) }
+    ),
+    { sede: 'b-jag', pago: 'CASH' }
+  )
+  assert.equal(extractZernioFlowResponse({ text: 'hola' }, null), null)
 })
 
 test('zernio sendTextViaZernio: valida credenciales y envía al endpoint v1/inbox', async () => {

@@ -13,6 +13,7 @@
     "test:roles": "tsx --test tests/roles/*.test.ts",
     "chatbot:worker": "tsx scripts/chatbot-worker.ts",
     "chatbot:migrate": "tsx scripts/apply-chatbot-sql.ts",
+    "enrollment-flow:setup": "tsx scripts/setup-enrollment-flow.ts",
     "roles:migrate": "tsx scripts/apply-roles-sql.ts"
   },
   "dependencies": {

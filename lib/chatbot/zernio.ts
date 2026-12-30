@@ -208,6 +208,55 @@ function zFirstString(...values: unknown[]): string | null {
 }
 
 /**
+ * Extrae la respuesta de un formulario nativo (WhatsApp Flow / nfm_reply).
+ * Zernio la manda en metadata.flowResponseData o metadata.flowResponseJson según el evento.
+ */
+export function extractZernioFlowResponse(
+  msg: ZernioUnknownRecord,
+  metadata: ZernioUnknownRecord | null
+): ZernioUnknownRecord | null {
+  const interactive = zAsRecord(msg.interactive)
+  const nfmReply =
+    zAsRecord(interactive?.nfm_reply) ??
+    zAsRecord(msg.nfm_reply) ??
+    zAsRecord(msg.nfmReply)
+  const candidates: unknown[] = [
+    metadata?.flowResponseData,
+    metadata?.flowResponseJson,
+    metadata?.flow_response_data,
+    metadata?.flow_response_json,
+    msg.flowResponseData,
+    msg.flowResponseJson,
+    msg.flow_response_data,
+    msg.flow_response_json,
+    nfmReply?.response_json,
+    nfmReply?.responseJson,
+    nfmReply?.response,
+    nfmReply?.data,
+  ]
+  for (const candidate of candidates) {
+    if (candidate === undefined || candidate === null) continue
+    let parsed: unknown = candidate
+    if (typeof candidate === 'string') {
+      try {
+        parsed = JSON.parse(candidate)
+      } catch {
+        continue
+      }
+    }
+    const record = zAsRecord(parsed)
+    if (!record) continue
+    const nestedData = zAsRecord(record.data)
+    if (nestedData) {
+      const { data: _nested, ...rest } = record
+      return { ...rest, ...nestedData }
+    }
+    return record
+  }
+  return null
+}
+
+/**
  * Extrae el texto de un mensaje entrante de Zernio (texto normal, respuestas de lista o de botón).
  * Zernio devuelve en `metadata.interactiveId` el id real en listas, pero en botones quick-reply
  * puede devolver el índice ("0", "1", ...); en ese caso se usa el texto visible del botón.

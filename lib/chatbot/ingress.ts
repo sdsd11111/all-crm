@@ -16,6 +16,7 @@ import {
 } from './club-bridge'
 import { HUMAN_REPLY, PRIVACY_REACTIVATION_HINT, PRIVACY_REPLY } from './tools'
 import { ENROLLMENT_CAPTURE_MARKER } from './enrollment'
+import { isEnrollmentFlowMarker } from './enrollment-flow'
 import { sendTextViaEvolution } from './evolution-send'
 import { buildPrivacyReactivateCta } from './interactive'
 import { issuePrivacyReactivationInvite } from './privacy-notice'
@@ -192,8 +193,12 @@ export async function routeIncomingMessageToChatbot(
   // El número autorizado se usa como número de pruebas: el texto pasa por el bot (salvo QR de Club).
   // Si pertenece a un cliente registrado con cédula, se le aplican privacidad/atención humana normalmente.
   const adminBypass = adminPhoneSkipsPrivacyGate(isAdminPhone, existingCustomer)
-  const initialRoute: IngressRoute =
-    adminBypass && !input.hasMedia && classifiedRoute !== 'club' ? 'bot' : classifiedRoute
+  const enrollmentFlowResponse = isEnrollmentFlowMarker(input.text)
+  const initialRoute: IngressRoute = enrollmentFlowResponse
+    ? 'bot'
+    : adminBypass && !input.hasMedia && classifiedRoute !== 'club'
+      ? 'bot'
+      : classifiedRoute
 
   // Comandos y respuestas esperadas de Club siguen su flujo original sin cambios.
   if (initialRoute === 'club') return { stop: false }

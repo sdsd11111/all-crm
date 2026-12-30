@@ -158,6 +158,12 @@ export type ProcessEnrollmentResult =
         | 'preinscripcion_cedula_duplicada'
         | 'preinscripcion_sync_cliente_fallida'
     }
+  | {
+      /** El formulario nativo llegó con datos inválidos/incompletos; se pide corregir/reintentar. */
+      kind: 'invalid'
+      reply: string
+      historyLabel: string
+    }
 
 export const ENROLLMENT_HISTORY_LABEL = '[pre-inscripción]'
 
@@ -495,6 +501,14 @@ export function parseFullEnrollmentName(raw: string): { nombres: string; apellid
   const nombres = normalizeEnrollmentPersonName(words.slice(0, 2).join(' '))
   const apellidos = normalizeEnrollmentPersonName(words.slice(2).join(' '))
   return nombres && apellidos ? { nombres, apellidos } : null
+}
+
+export function parseEnrollmentFlowPayment(raw: unknown): EnrollmentPaymentMethod | null {
+  const normalized = normalizeEnrollmentText(typeof raw === 'string' ? raw : '')
+  if (!normalized) return null
+  if (normalized === 'cash' || normalized.includes('efectivo') || normalized.includes('caja')) return 'CASH'
+  if (normalized.startsWith('transfer') || normalized.includes('transferencia')) return 'TRANSFER'
+  return null
 }
 
 export function parseEnrollmentPayment(raw: string): EnrollmentPaymentMethod | null {
@@ -1129,4 +1143,178 @@ export async function processEnrollmentMessage(input: {
     reply: 'No pude continuar con la pre-inscripción. Escribe "quiero inscribirme" para empezar de nuevo.',
     historyLabel,
   }
+}
+
+/**
+ * Procesa la respuesta del formulario nativo (WhatsApp Flow) de pre-inscripción.
+ * Valida todo en servidor (sede, plan oficial, nombres, cédula, pareja, pago y banco),
+ * guarda el borrador y reutiliza el mismo cierre/sincronización que el flujo de texto.
+ */
+export async function processEnrollmentFlowResponse(input: {
+  db: Pick<ChatbotDb, 'chatbotEnrollmentDraft' | 'chatbotEnrollmentRequest'>
+  tenantId: string
+  instanceName: string
+  conversationKey: string
+  phone: string
+  data: Record<string, unknown>
+  catalog: OfficialCatalog
+  isCedulaTakenByOther?: (cedula: string) => Promise<boolean>
+  syncCustomer?: (data: EnrollmentCustomerSyncInput) => Promise<{ ok: boolean }>
+}): Promise<ProcessEnrollmentResult> {
+  const { db, tenantId, conversationKey, data, catalog } = input
+  const historyLabel = ENROLLMENT_HISTORY_LABEL
+  const draftWhere = { tenantId_conversationKey: { tenantId, conversationKey } }
+  const deleteDraft = () => db.chatbotEnrollmentDraft.deleteMany({ where: { tenantId, conversationKey } })
+  const invalid = (detail: string): ProcessEnrollmentResult => ({
+    kind: 'invalid',
+    reply: `No pude guardar tu pre-inscripción: ${detail} Corrige el dato en el formulario o escríbeme para ayudarte.`,
+    historyLabel,
+  })
+  const text = (key: string): string => {
+    const value = data[key]
+    return typeof value === 'string' ? value.trim() : typeof value === 'number' ? String(value) : ''
+  }
+
+  const branch =
+    catalog.branches.find((item) => item.id === text('sede')) ??
+    resolveEnrollmentBranch(catalog, text('sede'))
+  if (!branch) return invalid('la sede no es válida.')
+
+  const planRaw = text('plan')
+  const plan =
+    branch.plans.find((item) => item.id === planRaw) ??
+    branch.plans.find((item) => normalizeEnrollmentText(item.name) === normalizeEnrollmentText(planRaw)) ??
+    null
+  if (!plan) return invalid(`el plan elegido no corresponde a la sede ${branch.name}.`)
+
+  if (isInPersonOnlyPlan(plan.name)) {
+    await deleteDraft()
+    return {
+      kind: 'handoff',
+      reply: buildInPersonOnlyPlanReply(plan, branch.name),
+      historyLabel,
+      handoffReason: `inscripción solo en caja: ${plan.name}`,
+      handoffSummary: buildInPersonOnlyPlanSummary(plan, branch.name),
+      incidentReason: 'preinscripcion_plan_caja',
+    }
+  }
+
+  const nombres = normalizeEnrollmentPersonName(text('nombres'))
+  if (!nombres) return invalid('escribe tus 2 nombres completos (solo letras).')
+  const apellidos = normalizeEnrollmentPersonName(text('apellidos'))
+  if (!apellidos) return invalid('escribe tus 2 apellidos completos (solo letras).')
+
+  const cedula = normalizeCedula(text('cedula'))
+  if (!isValidEcuadorianCedula(cedula)) {
+    return invalid('la cédula debe ser una cédula ecuatoriana válida de 10 dígitos.')
+  }
+  if (input.isCedulaTakenByOther && (await input.isCedulaTakenByOther(cedula))) {
+    await deleteDraft()
+    return {
+      kind: 'handoff',
+      reply: 'Esa cédula ya está registrada con otro número en el gimnasio. Te derivamos con recepción para ayudarte.',
+      historyLabel,
+      handoffReason: 'cédula ya registrada con otro número',
+      handoffSummary:
+        'El cliente intentó pre-inscribirse con una cédula que ya está registrada con otro número en el gimnasio. Derivado a recepción.',
+      incidentReason: 'preinscripcion_cedula_duplicada',
+    }
+  }
+
+  const couple = isCouplePlanName(plan.name)
+  let partnerNombres: string | null = null
+  let partnerApellidos: string | null = null
+  let partnerCedula: string | null = null
+  if (couple) {
+    partnerNombres = normalizeEnrollmentPersonName(text('partner_nombres'))
+    if (!partnerNombres) return invalid('falta el nombre de la segunda persona del plan de pareja (2 nombres).')
+    partnerApellidos = normalizeEnrollmentPersonName(text('partner_apellidos'))
+    if (!partnerApellidos) return invalid('faltan los apellidos de la segunda persona del plan de pareja (2 apellidos).')
+    partnerCedula = normalizeCedula(text('partner_cedula'))
+    if (!isValidEcuadorianCedula(partnerCedula)) {
+      return invalid('la cédula de la segunda persona no es una cédula ecuatoriana válida de 10 dígitos.')
+    }
+    if (partnerCedula === cedula) {
+      return invalid('la cédula de la segunda persona no puede ser la misma que la primera.')
+    }
+    if (input.isCedulaTakenByOther && (await input.isCedulaTakenByOther(partnerCedula))) {
+      await deleteDraft()
+      return {
+        kind: 'handoff',
+        reply: 'La cédula de la segunda persona ya está registrada con otro número en el gimnasio. Te derivamos con recepción para ayudarte.',
+        historyLabel,
+        handoffReason: 'cédula de segunda persona ya registrada con otro número',
+        handoffSummary:
+          'El cliente intentó pre-inscribirse con un plan de pareja y la cédula de la segunda persona ya está registrada con otro número en el gimnasio. Derivado a recepción.',
+        incidentReason: 'preinscripcion_cedula_duplicada',
+      }
+    }
+  }
+
+  const paymentMethod = parseEnrollmentFlowPayment(data.pago)
+  if (!paymentMethod) return invalid('elige la forma de pago (efectivo en caja o transferencia).')
+
+  let bank: EnrollmentBank | null = null
+  if (paymentMethod === 'TRANSFER') {
+    bank = matchEnrollmentBank(text('banco'), `${branch.name} ${branch.code}`)
+    if (!bank) return invalid('elige el banco para la transferencia (Banco de Loja o Banco de Pichincha).')
+  }
+
+  const draftData = {
+    branchId: branch.id,
+    branchName: branch.name,
+    planId: plan.id,
+    planName: plan.name,
+    planPrice: plan.price,
+    planDurationDays: plan.durationDays,
+    nombres,
+    apellidos,
+    cedula,
+    ...(couple ? { partnerNombres, partnerApellidos, partnerCedula } : {}),
+    paymentMethod: paymentMethod === 'TRANSFER' ? 'TRANSFER' : null,
+  }
+
+  if (paymentMethod === 'TRANSFER') {
+    const nextDraft: EnrollmentDraftState = { step: 'CAPTURA', ...draftData }
+    await db.chatbotEnrollmentDraft.upsert({
+      where: draftWhere,
+      create: {
+        tenantId,
+        instanceName: input.instanceName,
+        conversationKey,
+        ...nextDraft,
+      },
+      update: nextDraft,
+    })
+    return {
+      kind: 'continue',
+      reply: buildEnrollmentBankDataMessage(bank!),
+      historyLabel,
+    }
+  }
+
+  // Efectivo: se guarda el borrador completo y se reutiliza el cierre normal del flujo (crea Customer + solicitud).
+  const cashDraft: EnrollmentDraftState = { step: 'PAGO', ...draftData }
+  await db.chatbotEnrollmentDraft.upsert({
+    where: draftWhere,
+    create: {
+      tenantId,
+      instanceName: input.instanceName,
+      conversationKey,
+      ...cashDraft,
+    },
+    update: cashDraft,
+  })
+  return processEnrollmentMessage({
+    db,
+    tenantId,
+    instanceName: input.instanceName,
+    conversationKey,
+    phone: input.phone,
+    draft: cashDraft,
+    message: '1',
+    catalog,
+    isCedulaTakenByOther: input.isCedulaTakenByOther,
+    syncCustomer: input.syncCustomer,
+  })
 }

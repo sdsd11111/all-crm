@@ -46,9 +46,16 @@ import {
   normalizeEnrollmentPersonName,
   parseEnrollmentPayment,
   parseFullEnrollmentName,
+  processEnrollmentFlowResponse,
   processEnrollmentMessage,
   resolveEnrollmentBranch,
 } from '../../lib/chatbot/enrollment'
+import {
+  ENROLLMENT_FLOW_SCREEN,
+  buildEnrollmentFlowJson,
+  decodeEnrollmentFlowMarker,
+  encodeEnrollmentFlowMarker,
+} from '../../lib/chatbot/enrollment-flow'
 import { isValidEcuadorianCedula } from '../../lib/cedula'
 import {
   AUDIO_DISABLED_REPLY,
@@ -3318,6 +3325,186 @@ test('botones nativos del chatbot: menú, sede, planes, pago, banco y privacidad
     assert.match(withBody.bodyText, /La mensualidad cuesta USD 30\.00/)
     assert.equal(withBody.buttons.length, quick?.type === 'button' ? quick.buttons.length : 0)
   }
+})
+
+test('WhatsApp Flow de preinscripción: JSON con campos oficiales, pareja y marcador', () => {
+  const flowJson = buildEnrollmentFlowJson(baseCatalog) as {
+    version: string
+    screens: Array<{
+      id: string
+      terminal?: boolean
+      layout: { children: Array<Record<string, unknown>> }
+    }>
+  }
+  assert.equal(flowJson.version, '6.0')
+  assert.equal(flowJson.screens[0].id, ENROLLMENT_FLOW_SCREEN)
+  assert.equal(flowJson.screens[0].terminal, true)
+  const children = flowJson.screens[0].layout.children
+  const names = children.map((child) => child.name).filter(Boolean)
+  for (const required of ['sede', 'plan', 'nombres', 'apellidos', 'cedula', 'pago', 'banco']) {
+    assert.ok(names.includes(required), `falta campo ${required}`)
+  }
+  const planField = children.find((child) => child.name === 'plan') as {
+    'data-source': Array<{ id: string; title: string }>
+  }
+  assert.ok(planField['data-source'].some((option) => option.id === 'p-centro-mensual'))
+  const footer = children.find((child) => child.type === 'Footer') as {
+    'on-click-action': { name: string; payload: Record<string, string> }
+  }
+  assert.equal(footer['on-click-action'].name, 'complete')
+  assert.equal(footer['on-click-action'].payload.cedula, '${form.cedula}')
+
+  const coupleCatalog = buildOfficialCatalog(
+    [
+      ...plans,
+      {
+        id: 'p-pareja',
+        name: 'Plan de pareja',
+        price: '55',
+        durationDays: 30,
+        isActive: true,
+        branchId: 'b-centro',
+        cashbackAmount: '0',
+      },
+    ],
+    branches,
+    'USD'
+  )
+  const coupleJson = buildEnrollmentFlowJson(coupleCatalog) as {
+    screens: Array<{ layout: { children: Array<Record<string, unknown>> } }>
+  }
+  const coupleChildren = coupleJson.screens[0].layout.children
+  const partnerField = coupleChildren.find((child) => child.name === 'partner_nombres') as {
+    visible?: string
+  }
+  assert.ok(partnerField?.visible?.includes("${form.plan} == 'p-pareja'"))
+
+  const marker = encodeEnrollmentFlowMarker({ sede: 'b-centro', cedula: '1102030408' })
+  assert.deepEqual(decodeEnrollmentFlowMarker(marker), { sede: 'b-centro', cedula: '1102030408' })
+  assert.equal(decodeEnrollmentFlowMarker('texto normal'), null)
+  assert.equal(decodeEnrollmentFlowMarker('__chatbot_enrollment_flow__:@@@'), null)
+})
+
+test('WhatsApp Flow de preinscripción: respuesta validada en servidor (efectivo, transferencia y pareja)', async () => {
+  const drafts: Array<Record<string, any>> = []
+  const requests: Array<Record<string, any>> = []
+  const syncCalls: Array<Record<string, any>> = []
+  const fakeDb = {
+    chatbotEnrollmentDraft: {
+      upsert: async ({ where, create, update }: any) => {
+        const key = where.tenantId_conversationKey
+        const index = drafts.findIndex(
+          (item) => item.tenantId === key.tenantId && item.conversationKey === key.conversationKey
+        )
+        if (index >= 0) drafts[index] = { ...drafts[index], ...update }
+        else drafts.push({ ...create })
+        return drafts[index >= 0 ? index : drafts.length - 1]
+      },
+      update: async ({ where, data }: any) => {
+        const key = where.tenantId_conversationKey
+        const index = drafts.findIndex(
+          (item) => item.tenantId === key.tenantId && item.conversationKey === key.conversationKey
+        )
+        if (index >= 0) drafts[index] = { ...drafts[index], ...data }
+        return drafts[index]
+      },
+      deleteMany: async () => {
+        drafts.splice(0, drafts.length)
+        return { count: 1 }
+      },
+    },
+    chatbotEnrollmentRequest: {
+      create: async ({ data }: any) => {
+        const id = `req-${requests.length + 1}`
+        requests.push({ ...data, id })
+        return { id }
+      },
+    },
+  } as unknown as Parameters<typeof processEnrollmentFlowResponse>[0]['db']
+  const baseInput = {
+    db: fakeDb,
+    tenantId: 'tenant-demo',
+    instanceName: 'inst-demo',
+    conversationKey: 'ck-flow',
+    phone: '593900000000',
+    catalog: baseCatalog,
+    isCedulaTakenByOther: async () => false,
+    syncCustomer: async (data: any) => {
+      syncCalls.push(data)
+      return { ok: true }
+    },
+  }
+  const validData = {
+    sede: 'b-centro',
+    plan: 'p-centro-mensual',
+    nombres: 'Juan Carlos',
+    apellidos: 'Pérez Gómez',
+    cedula: '1102030408',
+    pago: 'CASH',
+    banco: '',
+  }
+
+  const cash = await processEnrollmentFlowResponse({ ...baseInput, data: validData })
+  assert.equal(cash.kind, 'registered')
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].planName, 'Mensual')
+  assert.equal(requests[0].paymentMethod, 'CASH')
+  assert.equal(syncCalls[0].cedula, '1102030408')
+
+  const transfer = await processEnrollmentFlowResponse({
+    ...baseInput,
+    data: { ...validData, pago: 'TRANSFER', banco: 'loja' },
+  })
+  assert.equal(transfer.kind, 'continue')
+  if (transfer.kind === 'continue') assert.match(transfer.reply, /Banco de Loja/)
+  assert.equal(drafts[0]?.step, 'CAPTURA')
+  assert.equal(drafts[0]?.paymentMethod, 'TRANSFER')
+
+  const badCedula = await processEnrollmentFlowResponse({
+    ...baseInput,
+    data: { ...validData, cedula: '123' },
+  })
+  assert.equal(badCedula.kind, 'invalid')
+  if (badCedula.kind === 'invalid') assert.match(badCedula.reply, /cédula/)
+
+  const coupleCatalog = buildOfficialCatalog(
+    [
+      ...plans,
+      {
+        id: 'p-pareja',
+        name: 'Plan de pareja',
+        price: '55',
+        durationDays: 30,
+        isActive: true,
+        branchId: 'b-centro',
+        cashbackAmount: '0',
+      },
+    ],
+    branches,
+    'USD'
+  )
+  const missingPartner = await processEnrollmentFlowResponse({
+    ...baseInput,
+    catalog: coupleCatalog,
+    data: { ...validData, plan: 'p-pareja', pago: 'CASH' },
+  })
+  assert.equal(missingPartner.kind, 'invalid')
+  if (missingPartner.kind === 'invalid') assert.match(missingPartner.reply, /segunda persona/)
+
+  const coupleOk = await processEnrollmentFlowResponse({
+    ...baseInput,
+    catalog: coupleCatalog,
+    data: {
+      ...validData,
+      plan: 'p-pareja',
+      pago: 'CASH',
+      partner_nombres: 'María Fernanda',
+      partner_apellidos: 'López Torres',
+      partner_cedula: '1105106866',
+    },
+  })
+  assert.equal(coupleOk.kind, 'registered')
+  assert.equal(requests[requests.length - 1].partnerCedula, '1105106866')
 })
 
 test('audio por Zernio: marcador con URL, descarga autenticada y transcripción Gemini', async () => {
