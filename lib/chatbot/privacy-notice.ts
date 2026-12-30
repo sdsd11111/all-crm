@@ -287,7 +287,7 @@ async function deliverOutboxTextOnce(input: {
   phone: string
   text: string
   idempotencySeed: string
-  send?: (input: { tenantId: string; instanceName: string; phone: string; text: string }) => Promise<EvolutionSendResult>
+  send?: (input: { tenantId: string; instanceName: string; phone: string; text: string; remoteJid?: string }) => Promise<EvolutionSendResult>
   env?: Record<string, string | undefined>
 }): Promise<'queued' | 'sent' | 'failed' | 'uncertain' | 'already'> {
   const db = getChatbotDb()
@@ -331,6 +331,7 @@ async function deliverOutboxTextOnce(input: {
     instanceName: input.instanceName,
     phone: input.phone,
     text: input.text,
+    remoteJid: input.remoteJid,
   })
   if (sent.ok) {
     await db.chatbotOutbox.update({
@@ -362,7 +363,7 @@ export type ApplyPrivacyDecisionInput = {
   decision: PrivacyDecision
   noticeVersion?: number | null
   now?: Date
-  send?: (input: { tenantId: string; instanceName: string; phone: string; text: string }) => Promise<EvolutionSendResult>
+  send?: (input: { tenantId: string; instanceName: string; phone: string; text: string; remoteJid?: string }) => Promise<EvolutionSendResult>
   env?: Record<string, string | undefined>
 }
 
@@ -425,11 +426,19 @@ export async function applyPrivacyDecision(input: ApplyPrivacyDecisionInput): Pr
       const phone = String(customer.phone || '').replace(/[^0-9]/g, '')
       const instanceName = integration.evolutionInstanceName
       const conversationKey = buildConversationKey(tenantId, instanceName, phone)
-      const remoteJid = `${phone}@s.whatsapp.net`
       const conversationScope = { tenantId, instanceName, conversationKey }
       const conversationWhere = {
         tenantId_instanceName_conversationKey: conversationScope,
       }
+      // Conserva el destino real de la conversación (Zernio o Evolution); si no existe, usa el JID clásico.
+      const existingConversation = await db.chatbotConversation
+        .findUnique({ where: conversationWhere, select: { remoteJid: true } })
+        .catch(() => null)
+      const existingRemoteJid = existingConversation?.remoteJid?.trim() || ''
+      const remoteJid =
+        existingRemoteJid && !existingRemoteJid.startsWith('deleted:')
+          ? existingRemoteJid
+          : `${phone}@s.whatsapp.net`
 
       if (input.decision === 'ACCEPTED') {
         const expiresAt = pendingMessage

@@ -5,6 +5,7 @@ import { ChatbotHttpError } from '@/lib/chatbot/errors'
 import { chatbotErrorResponse, chatbotJson } from '@/lib/chatbot/http'
 import { isPrivacyClient, issuePrivacyEditLink, issuePrivacyNoticeLink } from '@/lib/chatbot/privacy-notice'
 import { sendTextViaEvolution } from '@/lib/chatbot/evolution-send'
+import { findZernioConversationIdByPhone, sendTextViaZernio } from '@/lib/chatbot/zernio'
 
 export const dynamic = 'force-dynamic'
 
@@ -85,12 +86,28 @@ export async function POST(req: Request) {
     if (!message) return chatbotJson({ success: true })
 
     if (process.env.CHATBOT_SEND_ENABLED === 'true') {
-      const sent = await sendTextViaEvolution({
-        tenantId: tenant.id,
-        instanceName: integration.evolutionInstanceName,
-        phone,
-        text: message,
-      })
+      const zernioApiKey = (process.env.ZERNIO_API_KEY || '').trim()
+      const zernioAccountId = (process.env.ZERNIO_ACCOUNT_ID || '').trim()
+      const zernioConversationId =
+        zernioApiKey && zernioAccountId
+          ? await findZernioConversationIdByPhone(phone, {
+              apiKey: zernioApiKey,
+              accountId: zernioAccountId,
+            }).catch(() => null)
+          : null
+      const sent = zernioConversationId
+        ? await sendTextViaZernio({
+            conversationId: zernioConversationId,
+            text: message,
+            apiKey: zernioApiKey,
+            accountId: zernioAccountId,
+          })
+        : await sendTextViaEvolution({
+            tenantId: tenant.id,
+            instanceName: integration.evolutionInstanceName,
+            phone,
+            text: message,
+          })
       if (!sent.ok) {
         console.error('No se pudo enviar el enlace de privacidad solicitado desde la web:', sent.error)
         recentSends.delete(key)
