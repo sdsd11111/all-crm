@@ -126,7 +126,7 @@ export async function issuePrivacyNoticeLink(input: {
   /** Conserva el último mensaje pendiente cuando el cliente pide su enlace desde la web. */
   preservePendingMessage?: boolean
 }): Promise<
-  | { ok: true; message: string; noticeId: string }
+  | { ok: true; message: string; noticeId: string; url: string }
   | { ok: false; reason: 'not_configured' | 'accepted' | 'declined' }
 > {
   const env = input.env ?? process.env
@@ -160,7 +160,7 @@ export async function issuePrivacyNoticeLink(input: {
         ...(input.preservePendingMessage ? {} : { pendingMessage: null, pendingMessageAt: null }),
       },
     })
-    return { ok: true, message, noticeId: existing.id }
+    return { ok: true, message, noticeId: existing.id, url }
   }
 
   const created = await db.chatbotPrivacyNotice.create({
@@ -173,7 +173,7 @@ export async function issuePrivacyNoticeLink(input: {
     },
     select: { id: true },
   })
-  return { ok: true, message, noticeId: created.id }
+  return { ok: true, message, noticeId: created.id, url }
 }
 
 /**

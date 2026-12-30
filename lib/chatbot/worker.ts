@@ -33,7 +33,20 @@ import {
   type GeminiTranscriptionResult,
 } from './audio'
 import { sendTextViaEvolution, type EvolutionSendResult } from './evolution-send'
-import { extractPhoneFromRemoteJid } from './zernio'
+import {
+  extractPhoneFromRemoteJid,
+  parseZernioRemoteJid,
+  sendInteractiveViaZernio,
+  type ZernioInteractivePayload,
+} from './zernio'
+import {
+  buildBranchQuickChoice,
+  buildEnrollmentStepInteractive,
+  buildMainMenuInteractive,
+  buildPrivacyNoticeCta,
+  replyAsksForBranch,
+  withInteractiveBody,
+} from './interactive'
 import {
   PRIVACY_DECLINED_REPLY,
   PRIVACY_DELETE_CANCELLED_REPLY,
@@ -70,6 +83,8 @@ export type WorkerOptions = {
     instanceName: string
     messageId: string
     mimeType: string | null
+    mediaUrl?: string | null
+    remoteJid?: string | null
   }) => Promise<GeminiTranscriptionResult>
   summarize?: typeof generateConversationSummary
   summarizeHandoff?: (input: HandoffSummaryInput) => Promise<string>
@@ -298,6 +313,8 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
         instanceName: batch.instanceName,
         messageId: marker.messageId,
         mimeType: marker.mimeType,
+        mediaUrl: marker.mediaUrl ?? null,
+        remoteJid: batch.remoteJid,
       })
       if (transcription.ok && transcription.text.trim()) {
         resolvedParts.push(transcription.text.trim())
@@ -327,6 +344,7 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
   let manualResult: BotAiResult | null = null
   let manualIncidentReason: string | null = null
   let acceptedResetToBot = false
+  let interactiveOverride: ZernioInteractivePayload | null = null
 
   if (!adminSkipsPrivacy && customer && clientWithCedula) {
     const notice = await db.chatbotPrivacyNotice.findUnique({
@@ -436,6 +454,7 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
           controlMode: 'PRIVACY_PENDING',
           serverAuthored: true,
         }
+        interactiveOverride = buildPrivacyNoticeCta(link.url)
       }
     } else if (conversation.controlMode === 'PRIVACY_PENDING') {
       // Aceptó en la página mientras el lote estaba en cola: continúa normal.
@@ -459,6 +478,7 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
   // corresponde al paso, la IA responde y recuerda el paso pendiente sin perder el borrador.
   let enrollmentHistoryLabel: string | null = null
   let enrollmentHelp: { step: string; prompt: string; collected?: string } | null = null
+  let enrollmentHelpInteractive: ZernioInteractivePayload | null = null
   let staffNoticeSummary: string | null = null
   if (enrollmentDraftRow && message && !resetRequested && !manualResult) {
     if (isEnrollmentCancel(message)) {
@@ -543,12 +563,35 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
         enrollmentHistoryLabel = processed.historyLabel
         if (processed.kind === 'continue') {
           manualResult = { reply: processed.reply, handoff: false, serverAuthored: true }
+          const nextDraft = await db.chatbotEnrollmentDraft
+            .findUnique({
+              where: {
+                tenantId_conversationKey: {
+                  tenantId: batch.tenantId,
+                  conversationKey: batch.conversationKey,
+                },
+              },
+              select: { step: true, branchId: true },
+            })
+            .catch(() => null)
+          if (nextDraft) {
+            interactiveOverride = buildEnrollmentStepInteractive({
+              step: nextDraft.step,
+              catalog,
+              branchId: nextDraft.branchId,
+            })
+          }
         } else if (processed.kind === 'help') {
           enrollmentHelp = {
             step: processed.step,
             prompt: processed.prompt,
             collected: describeEnrollmentDraft(enrollmentDraftRow),
           }
+          enrollmentHelpInteractive = buildEnrollmentStepInteractive({
+            step: processed.step,
+            catalog,
+            branchId: enrollmentDraftRow.branchId,
+          })
         } else if (processed.kind === 'registered') {
           // Se avisa a recepción, pero el bot sigue atendiendo dudas (horarios, etc.).
           manualResult = { reply: processed.reply, handoff: false, serverAuthored: true }
@@ -744,6 +787,13 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
     } catch (error) {
       console.error('No se pudo iniciar el borrador de pre-inscripción:', (error as Error).message)
     }
+    if (!interactiveOverride && !result.handoff) {
+      interactiveOverride = buildEnrollmentStepInteractive({
+        step: start.step,
+        catalog,
+        branchId: start.branchId,
+      })
+    }
   }
 
   // En la primera respuesta de la conversación, garantizar que el bot se presente con el nombre del gimnasio.
@@ -758,6 +808,14 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
     !resetRequested
   ) {
     result = { ...result, reply: ensureInitialIntroduction(result.reply, tenant.name) }
+    if (!interactiveOverride && !result.enrollmentStart) {
+      interactiveOverride = buildMainMenuInteractive()
+    }
+  }
+
+  // Después de /reset se muestra el menú principal con botones nativos.
+  if (resetRequested && !manualResult && !interactiveOverride && !result.handoff) {
+    interactiveOverride = buildMainMenuInteractive()
   }
 
   // Promociones: en vez de enviarlas de golpe, se ofrece conocerlas una sola vez por conversación.
@@ -786,8 +844,39 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
   // Último filtro antes de guardar/enviar: texto plano sin asteriscos ni Markdown.
   result = { ...result, reply: normalizeWhatsAppFormatting(result.reply) }
 
-  const messageParts = splitBotReplyIntoMessages(result.reply)
+  // Si la IA respondió una duda dentro de la pre-inscripción, se reenvían los botones del paso
+  // conservando la respuesta de la IA como texto visible del mensaje.
+  if (
+    enrollmentHelpInteractive &&
+    !manualResult &&
+    !result.handoff &&
+    !result.controlMode &&
+    !result.reset &&
+    !interactiveOverride
+  ) {
+    interactiveOverride = withInteractiveBody(enrollmentHelpInteractive, result.reply)
+  }
+
+  // Si el bot pregunta por la sede (planes, horarios, sedes), ofrecer botones de sede.
+  if (
+    !manualResult &&
+    !result.handoff &&
+    !result.controlMode &&
+    !result.reset &&
+    !resetRequested &&
+    !interactiveOverride &&
+    !result.enrollmentStart &&
+    replyAsksForBranch(result.reply)
+  ) {
+    const quick = buildBranchQuickChoice(catalog.branches)
+    if (quick) interactiveOverride = withInteractiveBody(quick, result.reply)
+  }
+
+  const messageParts = interactiveOverride
+    ? [result.reply]
+    : splitBotReplyIntoMessages(result.reply)
   const outboxRows: Array<{ id: string; text: string; status: string }> = []
+  const interactiveByOutboxId = new Map<string, ZernioInteractivePayload>()
   for (let index = 0; index < messageParts.length; index += 1) {
     const idempotencyKey = createHash('sha256')
       .update(index === 0 ? `chatbot-outbox:${batch.id}` : `chatbot-outbox:${batch.id}:${index}`)
@@ -814,7 +903,12 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
         }
       }
     }
-    if (outboxRow) outboxRows.push(outboxRow)
+    if (outboxRow) {
+      outboxRows.push(outboxRow)
+      if (index === 0 && interactiveOverride) {
+        interactiveByOutboxId.set(outboxRow.id, interactiveOverride)
+      }
+    }
   }
   const outboxIds = outboxRows.map((row) => row.id)
 
@@ -822,16 +916,25 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
   // Envío real solo con interruptor explícito; por defecto queda en outbox para conciliación.
   if (process.env.CHATBOT_SEND_ENABLED === 'true') {
     const send = options.send ?? sendTextViaEvolution
+    const zernioTarget = parseZernioRemoteJid(batch.remoteJid)
     let sentAny = false
     for (const row of outboxRows) {
       if (row.status !== 'PENDING') continue
-      const sent = await send({
-        tenantId: batch.tenantId,
-        instanceName: batch.instanceName,
-        phone,
-        text: row.text,
-        remoteJid: batch.remoteJid,
-      })
+      const interactivePayload = interactiveByOutboxId.get(row.id)
+      const sent =
+        interactivePayload && zernioTarget && !options.send
+          ? await sendInteractiveViaZernio({
+              conversationId: zernioTarget.conversationId,
+              interactive: interactivePayload,
+              fallbackText: row.text,
+            })
+          : await send({
+              tenantId: batch.tenantId,
+              instanceName: batch.instanceName,
+              phone,
+              text: row.text,
+              remoteJid: batch.remoteJid,
+            })
       if (sent.ok) {
         await db.chatbotOutbox.update({
           where: { id: row.id },

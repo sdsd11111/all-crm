@@ -40,6 +40,7 @@ export type ChatbotIngressInput = {
   hasMedia: boolean
   isAudio?: boolean
   audioMimeType?: string | null
+  audioMediaUrl?: string | null
   senderName?: string | null
 }
 
@@ -710,6 +711,7 @@ async function enqueueBotMessage(
     ? encodeAudioMarker({
         messageId: input.messageId!,
         mimeType: input.audioMimeType?.slice(0, 100) ?? null,
+        ...(input.audioMediaUrl ? { mediaUrl: input.audioMediaUrl.slice(0, 1000) } : {}),
       })
     : asEnrollmentCapture
       ? ENROLLMENT_CAPTURE_MARKER

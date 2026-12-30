@@ -204,10 +204,22 @@ export async function POST(req: Request) {
   const text = extractIncomingText(msg, metadataObj)
   const senderName = firstString(fromObj?.name, contactObj?.name, msg.senderName)
   const attachments = Array.isArray(msg.attachments) ? msg.attachments : []
-  const attachmentMime = attachments
-    .map((item) => asRecord(item))
+  const attachmentRecords = attachments.map((item) => asRecord(item))
+  const attachmentMime = attachmentRecords
     .map((item) => firstString(item?.mimeType, item?.mimetype, item?.type))
     .find(Boolean)
+  const audioAttachment = attachmentRecords.find((item) => {
+    const type = firstString(item?.type, item?.mimeType, item?.mimetype)?.toLowerCase() ?? ''
+    return type.includes('audio')
+  })
+  const audioMediaUrl =
+    firstString(
+      audioAttachment?.url,
+      audioAttachment?.mediaUrl,
+      audioAttachment?.attachmentUrl,
+      msg.attachmentUrl,
+      msg.mediaUrl
+    ) ?? null
   const msgType = firstString(msg.type, msg.mediaType)
   const isAudio = Boolean(
     msgType?.toLowerCase().includes('audio') || attachmentMime?.toLowerCase().includes('audio')
@@ -230,6 +242,7 @@ export async function POST(req: Request) {
       hasMedia,
       isAudio,
       audioMimeType: isAudio ? attachmentMime ?? 'audio/ogg' : null,
+      audioMediaUrl: isAudio ? audioMediaUrl : null,
       senderName,
     })
     if (routing.stop) {

@@ -1,13 +1,17 @@
 import { prisma } from '@/lib/prisma'
+import { parseZernioRemoteJid } from './zernio'
 
 export type AudioMarkerData = {
   messageId: string
   mimeType: string | null
+  /** URL del adjunto de audio (Zernio). Si falta, se intenta buscar por messageId o usar Evolution. */
+  mediaUrl?: string | null
 }
 
 const AUDIO_MARKER_PREFIX = '__chatbot_audio__:'
 const MAX_AUDIO_BASE64_CHARS = 18 * 1024 * 1024
 const MAX_TRANSCRIPT_CHARS = 4000
+const DEFAULT_ZERNIO_API_URL = 'https://zernio.com/api/v1'
 
 export function encodeAudioMarker(input: AudioMarkerData): string {
   return AUDIO_MARKER_PREFIX + Buffer.from(JSON.stringify(input), 'utf8').toString('base64url')
@@ -25,6 +29,7 @@ export function decodeAudioMarker(value: string): AudioMarkerData | null {
     return {
       messageId: parsed.messageId.trim(),
       mimeType: typeof parsed.mimeType === 'string' && parsed.mimeType.trim() ? parsed.mimeType.trim() : null,
+      ...(typeof parsed.mediaUrl === 'string' && parsed.mediaUrl.trim() ? { mediaUrl: parsed.mediaUrl.trim() } : {}),
     }
   } catch {
     return null
@@ -150,14 +155,133 @@ export async function transcribeAudioWithGemini(
   }
 }
 
+function resolveZernioUrl(rawUrl: string, env: Record<string, string | undefined>): string {
+  const base = (env.ZERNIO_API_URL || DEFAULT_ZERNIO_API_URL).trim().replace(/\/$/, '')
+  return new URL(rawUrl, `${new URL(base).origin}/`).toString()
+}
+
+async function fetchZernioMediaBase64(
+  input: { url: string; apiKey?: string },
+  fetchImpl: typeof fetch,
+  env: Record<string, string | undefined>
+): Promise<EvolutionMediaResult> {
+  const apiKey = (input.apiKey || env.ZERNIO_API_KEY || '').trim()
+  try {
+    const response = await fetchImpl(resolveZernioUrl(input.url, env), {
+      method: 'GET',
+      redirect: 'error',
+      signal: AbortSignal.timeout(20000),
+      headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : undefined,
+    })
+    if (!response.ok) {
+      return { ok: false, error: `Zernio media respondió ${response.status}` }
+    }
+    const buffer = Buffer.from(await response.arrayBuffer())
+    if (!buffer.length) return { ok: false, error: 'Zernio devolvió el audio vacío' }
+    const base64 = buffer.toString('base64')
+    if (base64.length > MAX_AUDIO_BASE64_CHARS) {
+      return { ok: false, error: 'Audio demasiado grande para transcribir' }
+    }
+    return {
+      ok: true,
+      base64,
+      mimeType: response.headers.get('content-type'),
+    }
+  } catch (error) {
+    return { ok: false, error: (error as Error).message }
+  }
+}
+
+async function findZernioAudioUrlByMessageId(
+  input: { conversationId: string; messageId: string; accountId?: string; apiKey?: string },
+  fetchImpl: typeof fetch,
+  env: Record<string, string | undefined>
+): Promise<string | null> {
+  const apiKey = (input.apiKey || env.ZERNIO_API_KEY || '').trim()
+  const accountId = (input.accountId || env.ZERNIO_ACCOUNT_ID || '').trim()
+  if (!apiKey || !accountId) return null
+  const base = (env.ZERNIO_API_URL || DEFAULT_ZERNIO_API_URL).trim().replace(/\/$/, '')
+  const params = new URLSearchParams({ accountId, limit: '50', sortOrder: 'desc' })
+  try {
+    const response = await fetchImpl(
+      `${base}/inbox/conversations/${encodeURIComponent(input.conversationId)}/messages?${params.toString()}`,
+      {
+        method: 'GET',
+        redirect: 'error',
+        signal: AbortSignal.timeout(10000),
+        headers: { Authorization: `Bearer ${apiKey}` },
+      }
+    )
+    if (!response.ok) return null
+    const data = (await response.json().catch(() => null)) as {
+      messages?: Array<Record<string, unknown>>
+      data?: Array<Record<string, unknown>>
+    } | null
+    const messages = Array.isArray(data?.messages) ? data.messages : Array.isArray(data?.data) ? data.data : []
+    for (const msg of messages) {
+      const id = typeof msg.id === 'string' ? msg.id : typeof msg._id === 'string' ? msg._id : ''
+      if (id !== input.messageId) continue
+      const attachments = Array.isArray(msg.attachments) ? msg.attachments : []
+      for (const item of attachments) {
+        if (!item || typeof item !== 'object') continue
+        const attachment = item as Record<string, unknown>
+        const type = typeof attachment.type === 'string' ? attachment.type.toLowerCase() : ''
+        const mime = typeof attachment.mimeType === 'string' ? attachment.mimeType.toLowerCase() : ''
+        if (type.includes('audio') || mime.includes('audio')) {
+          const url = attachment.url ?? attachment.mediaUrl ?? attachment.attachmentUrl
+          if (typeof url === 'string' && url.trim()) return url.trim()
+        }
+      }
+      const direct = msg.attachmentUrl ?? msg.mediaUrl
+      if (typeof direct === 'string' && direct.trim()) return direct.trim()
+    }
+  } catch {
+    return null
+  }
+  return null
+}
+
 export async function transcribeWhatsAppAudio(
-  input: { tenantId: string; instanceName: string; messageId: string; mimeType: string | null },
-  fetchImpl: typeof fetch = fetch
+  input: {
+    tenantId: string
+    instanceName: string
+    messageId: string
+    mimeType: string | null
+    mediaUrl?: string | null
+    remoteJid?: string | null
+  },
+  fetchImpl: typeof fetch = fetch,
+  env: Record<string, string | undefined> = process.env
 ): Promise<GeminiTranscriptionResult> {
+  // Zernio (WhatsApp oficial): el audio se descarga con la URL del adjunto o consultando el mensaje.
+  const zernioTarget = input.remoteJid ? parseZernioRemoteJid(input.remoteJid) : null
+  let mediaUrl = input.mediaUrl?.trim() || null
+  if (!mediaUrl && zernioTarget) {
+    mediaUrl = await findZernioAudioUrlByMessageId(
+      {
+        conversationId: zernioTarget.conversationId,
+        messageId: input.messageId,
+        apiKey: env.ZERNIO_API_KEY,
+        accountId: env.ZERNIO_ACCOUNT_ID,
+      },
+      fetchImpl,
+      env
+    )
+  }
+  if (mediaUrl) {
+    const media = await fetchZernioMediaBase64({ url: mediaUrl, apiKey: env.ZERNIO_API_KEY }, fetchImpl, env)
+    if (!media.ok) return media
+    return transcribeAudioWithGemini(
+      { base64: media.base64, mimeType: media.mimeType || input.mimeType },
+      fetchImpl,
+      env
+    )
+  }
   const media = await fetchEvolutionMediaBase64(input, fetchImpl)
   if (!media.ok) return media
   return transcribeAudioWithGemini(
     { base64: media.base64, mimeType: media.mimeType || input.mimeType },
-    fetchImpl
+    fetchImpl,
+    env
   )
 }

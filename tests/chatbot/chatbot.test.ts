@@ -39,6 +39,7 @@ import {
   buildEnrollmentStart,
   describeEnrollmentDraft,
   getEnrollmentBanks,
+  isEnrollmentCancel,
   isInPersonOnlyPlan,
   matchEnrollmentBank,
   matchEnrollmentPlan,
@@ -86,7 +87,16 @@ import {
   encodeAudioMarker,
   isAudioMarker,
   transcribeAudioWithGemini,
+  transcribeWhatsAppAudio,
 } from '../../lib/chatbot/audio'
+import {
+  buildBranchQuickChoice,
+  buildEnrollmentStepInteractive,
+  buildMainMenuInteractive,
+  buildPrivacyNoticeCta,
+  replyAsksForBranch,
+  withInteractiveBody,
+} from '../../lib/chatbot/interactive'
 import { eraseLandingPrivacyResponses } from '../../lib/chatbot/privacy-erasure'
 import {
   buildHandoffSummaryFallback,
@@ -3231,4 +3241,162 @@ test('credencial de chatbot: hash, prefijo y lectura Bearer', () => {
   assert.equal(readBearerToken(req), key.raw)
   assert.equal(readBearerToken(new Request('http://localhost')), null)
   assert.equal(readBearerToken(new Request('http://localhost', { headers: { authorization: 'Basic x' } })), null)
+})
+
+test('botones nativos del chatbot: menú, sede, planes, pago, banco y privacidad (ids = texto natural)', () => {
+  const menu = buildMainMenuInteractive()
+  assert.equal(menu.type, 'list')
+  if (menu.type !== 'list') throw new Error('menú debe ser lista')
+  assert.ok(menu.rows.length <= 10)
+  assert.ok(menu.rows.some((row) => row.id === 'Quiero inscribirme'))
+
+  const sede = buildEnrollmentStepInteractive({ step: 'SEDE', catalog: baseCatalog })
+  assert.equal(sede?.type, 'button')
+  if (sede?.type !== 'button') throw new Error('sede debe ser botones')
+  assert.deepEqual(
+    sede.buttons.map((btn) => btn.id),
+    baseCatalog.branches.slice(0, 3).map((branch) => branch.name)
+  )
+  assert.equal(resolveEnrollmentBranch(baseCatalog, sede.buttons[0].id)?.id, 'b-centro')
+  assert.ok(sede.buttons.every((btn) => btn.title.length <= 20))
+
+  const plan = buildEnrollmentStepInteractive({ step: 'PLAN', catalog: baseCatalog, branchId: 'b-centro' })
+  assert.equal(plan?.type, 'list')
+  if (plan?.type !== 'list') throw new Error('plan debe ser lista')
+  const firstPlanRow = plan.rows[0]
+  assert.equal(matchEnrollmentPlan(baseCatalog.branches.find((b) => b.id === 'b-centro')!, firstPlanRow.id)?.id, 'p-centro-mensual')
+  assert.match(firstPlanRow.description ?? '', /USD 30\.00 · 30 días/)
+  assert.ok(plan.rows.some((row) => isEnrollmentCancel(row.id)))
+  assert.ok(plan.rows.every((row) => row.title.length <= 24))
+
+  const pago = buildEnrollmentStepInteractive({ step: 'PAGO', catalog: baseCatalog })
+  assert.equal(pago?.type, 'button')
+  if (pago?.type !== 'button') throw new Error('pago debe ser botones')
+  assert.equal(parseEnrollmentPayment(pago.buttons[0].id), 'CASH')
+  assert.equal(parseEnrollmentPayment(pago.buttons[1].id), 'TRANSFER')
+  assert.equal(isEnrollmentCancel(pago.buttons[2].id), true)
+
+  const banco = buildEnrollmentStepInteractive({ step: 'BANCO', catalog: baseCatalog, branchId: 'b-centro' })
+  assert.equal(banco?.type, 'button')
+  if (banco?.type !== 'button') throw new Error('banco debe ser botones')
+  assert.equal(matchEnrollmentBank(banco.buttons[0].id, 'Centro')?.name, 'Banco de Loja')
+  assert.equal(matchEnrollmentBank(banco.buttons[1].id, 'Centro')?.name, 'Banco de Pichincha')
+  assert.equal(isEnrollmentCancel(banco.buttons[2].id), true)
+
+  // Pasos de datos libres no llevan botones; se sigue escribiendo normal.
+  assert.equal(buildEnrollmentStepInteractive({ step: 'NOMBRES', catalog: baseCatalog }), null)
+  assert.equal(buildEnrollmentStepInteractive({ step: 'CEDULA', catalog: baseCatalog }), null)
+  assert.equal(buildEnrollmentStepInteractive({ step: 'CAPTURA', catalog: baseCatalog }), null)
+
+  assert.equal(replyAsksForBranch('¿En cuál sede quieres consultar? Tenemos Centro, Sur y UTPL'), true)
+  assert.equal(replyAsksForBranch('Hola, soy el asistente de Titanus Gym'), false)
+  const quick = buildBranchQuickChoice(baseCatalog.branches)
+  assert.equal(quick?.type, 'button')
+  const quickList = buildBranchQuickChoice([...baseCatalog.branches, { name: 'Cuarta' }])
+  assert.equal(quickList?.type, 'list')
+
+  const cta = buildPrivacyNoticeCta('https://www.titanusfitness.com/privacidad?t=abc')
+  assert.equal(cta.type, 'cta_url')
+  if (cta.type === 'cta_url') {
+    assert.equal(cta.url, 'https://www.titanusfitness.com/privacidad?t=abc')
+    assert.ok(cta.displayText.length <= 20)
+  }
+
+  // El texto visible del mensaje nativo conserva la respuesta de la IA (dudas dentro del flujo).
+  const withBody = withInteractiveBody(quick!, 'La mensualidad cuesta USD 30.00. ¿En qué sede?')
+  assert.equal(withBody.type, 'button')
+  if (withBody.type === 'button') {
+    assert.match(withBody.bodyText, /La mensualidad cuesta USD 30\.00/)
+    assert.equal(withBody.buttons.length, quick?.type === 'button' ? quick.buttons.length : 0)
+  }
+})
+
+test('audio por Zernio: marcador con URL, descarga autenticada y transcripción Gemini', async () => {
+  const marker = encodeAudioMarker({
+    messageId: 'AUDIO-Z1',
+    mimeType: 'audio/ogg; codecs=opus',
+    mediaUrl: '/api/v1/whatsapp/media/123?accountId=acc',
+  })
+  assert.deepEqual(decodeAudioMarker(marker), {
+    messageId: 'AUDIO-Z1',
+    mimeType: 'audio/ogg; codecs=opus',
+    mediaUrl: '/api/v1/whatsapp/media/123?accountId=acc',
+  })
+
+  const calls: Array<{ url: string; headers: Record<string, string> }> = []
+  const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    calls.push({ url, headers: (init?.headers as Record<string, string>) ?? {} })
+    if (url.includes('/whatsapp/media/')) {
+      return new Response(new Uint8Array(Buffer.from('OGGDATA')), {
+        status: 200,
+        headers: { 'content-type': 'audio/ogg' },
+      })
+    }
+    return new Response(
+      JSON.stringify({ candidates: [{ content: { parts: [{ text: 'Hola desde audio Zernio' }] } }] }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    )
+  }) as typeof fetch
+
+  const result = await transcribeWhatsAppAudio(
+    {
+      tenantId: 't1',
+      instanceName: 'gym_bot',
+      messageId: 'AUDIO-Z1',
+      mimeType: 'audio/ogg; codecs=opus',
+      mediaUrl: '/api/v1/whatsapp/media/123?accountId=acc',
+      remoteJid: 'zernio:593983776219:conv1',
+    },
+    fakeFetch,
+    { ZERNIO_API_KEY: 'zk-test', GEMINI_API_KEY: 'gk-test' }
+  )
+  assert.deepEqual(result, { ok: true, text: 'Hola desde audio Zernio' })
+  assert.equal(calls[0].url, 'https://zernio.com/api/v1/whatsapp/media/123?accountId=acc')
+  assert.equal(calls[0].headers.Authorization, 'Bearer zk-test')
+  assert.match(calls[1].url, /gemini-3\.5-flash-lite:generateContent$/)
+  assert.equal(calls[1].headers['x-goog-api-key'], 'gk-test')
+
+  // Si el webhook no trae URL, se busca el audio del mensaje en la conversación de Zernio.
+  const lookupCalls: string[] = []
+  const lookupFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    lookupCalls.push(url)
+    if (url.includes('/inbox/conversations/conv2/messages')) {
+      return new Response(
+        JSON.stringify({
+          messages: [
+            {
+              id: 'AUDIO-Z2',
+              attachments: [{ type: 'audio', mimeType: 'audio/ogg', url: '/api/v1/whatsapp/media/999?accountId=acc' }],
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    }
+    if (url.includes('/whatsapp/media/999')) {
+      return new Response(new Uint8Array(Buffer.from('OGGDATA2')), {
+        status: 200,
+        headers: { 'content-type': 'audio/ogg' },
+      })
+    }
+    return new Response(
+      JSON.stringify({ candidates: [{ content: { parts: [{ text: 'Texto recuperado' }] } }] }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    )
+  }) as typeof fetch
+  const recovered = await transcribeWhatsAppAudio(
+    {
+      tenantId: 't1',
+      instanceName: 'gym_bot',
+      messageId: 'AUDIO-Z2',
+      mimeType: 'audio/ogg',
+      remoteJid: 'zernio:593983776219:conv2',
+    },
+    lookupFetch,
+    { ZERNIO_API_KEY: 'zk-test', ZERNIO_ACCOUNT_ID: 'acc', GEMINI_API_KEY: 'gk-test' }
+  )
+  assert.deepEqual(recovered, { ok: true, text: 'Texto recuperado' })
+  assert.ok(lookupCalls.some((url) => url.includes('/inbox/conversations/conv2/messages?accountId=acc')))
 })
