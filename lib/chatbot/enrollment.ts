@@ -167,6 +167,146 @@ export type ProcessEnrollmentResult =
 
 export const ENROLLMENT_HISTORY_LABEL = '[pre-inscripción]'
 
+/** Palabras que nunca forman parte de un nombre/apellido real (vienen de instrucciones o metadatos). */
+const NON_NAME_WORDS = new Set([
+  'apellido',
+  'apellidos',
+  'nombre',
+  'nombres',
+  'cedula',
+  'ruc',
+  'documento',
+  'identificacion',
+  'datos',
+  'hola',
+  'buenas',
+  'buenos',
+  'dias',
+  'dia',
+  'tardes',
+  'noches',
+  'gracias',
+  'quiero',
+  'inscribirme',
+  'inscribir',
+  'inscripcion',
+  'plan',
+  'pagar',
+  'pago',
+  'numero',
+  'telefono',
+  'celular',
+  'correo',
+  'favor',
+  'porfa',
+  'por',
+  'para',
+  'ok',
+  'okey',
+  'listo',
+  'entonces',
+  'bueno',
+])
+
+/** Palabras de relleno que se ignoran al extraer nombres de una frase/audio largo. */
+const NAME_FILLER_WORDS = new Set([
+  ...NON_NAME_WORDS,
+  'el',
+  'la',
+  'los',
+  'las',
+  'un',
+  'una',
+  'de',
+  'del',
+  'con',
+  'y',
+  'e',
+  'soy',
+  'me',
+  'llamo',
+  'mi',
+  'mis',
+  'su',
+  'sus',
+  'son',
+  'es',
+  'que',
+  'aqui',
+  'estoy',
+  'saludos',
+  'tengo',
+  'quiero',
+  'de',
+  'del',
+  'al',
+  'se',
+  'lo',
+  'le',
+  'porfa',
+  'gracias',
+  'inscribirme',
+  'inscripcion',
+  'registrar',
+  'registrarme',
+  'alta',
+])
+
+function hasNonNameWord(words: string[]): boolean {
+  return words.some((word) => NON_NAME_WORDS.has(normalizeEnrollmentText(word)))
+}
+
+/**
+ * Extrae una cédula ecuatoriana válida aunque el mensaje traiga texto alrededor
+ * o el número venga como RUC de persona natural (cédula + 001, 13 dígitos).
+ */
+export function extractEcuadorianCedula(raw: string): string | null {
+  const text = String(raw ?? '')
+  const digitGroups = text.match(/\d+/g) ?? []
+  // Primero RUC de 13 dígitos (cédula + 001 u otro establecimiento): usar los primeros 10.
+  for (const digits of digitGroups) {
+    if (digits.length === 13) {
+      const candidate = digits.slice(0, 10)
+      if (isValidEcuadorianCedula(candidate)) return candidate
+    }
+  }
+  // Luego cédula de 10 dígitos (aunque el mensaje diga "con RUC 001" aparte).
+  for (const digits of digitGroups) {
+    if (digits.length === 10 && isValidEcuadorianCedula(digits)) return digits
+  }
+  return null
+}
+
+export type EnrollmentIdentityExtraction = {
+  nombres: string | null
+  apellidos: string | null
+  cedula: string | null
+  tokens: string[]
+}
+
+/**
+ * Interpreta un mensaje/audio que puede traer varios datos juntos:
+ * "Me llamo César Augusto Reyes Jaramillo, cédula 1103421531 con RUC 001".
+ * Ignora muletillas y números; devuelve nombres/apellidos/cédula cuando los reconoce.
+ */
+export function parseEnrollmentIdentityFromMessage(raw: string): EnrollmentIdentityExtraction {
+  const text = String(raw ?? '')
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ]+/g, ' ')
+    .trim()
+  const tokens = text
+    .split(/\s+/)
+    .filter(Boolean)
+    .filter((word) => !NAME_FILLER_WORDS.has(normalizeEnrollmentText(word)) && word.length >= 2)
+  const cedula = extractEcuadorianCedula(raw)
+  if (tokens.length >= 4) {
+    const nombres = normalizeEnrollmentPersonName(tokens.slice(0, 2).join(' '))
+    const apellidos = normalizeEnrollmentPersonName(tokens.slice(2, 4).join(' '))
+    if (nombres && apellidos) return { nombres, apellidos, cedula, tokens }
+  }
+  return { nombres: null, apellidos: null, cedula, tokens }
+}
+
 const ORDINALS: Record<string, number> = {
   primero: 1,
   primera: 1,
@@ -469,6 +609,10 @@ export function normalizeEnrollmentPersonName(raw: string): string | null {
   if (!/^[A-Za-zÁÉÍÓÚÜÑáéíóúüñ' .-]+$/.test(collapsed)) return null
   const words = collapsed.split(' ').filter(Boolean)
   if (words.length < 2 || words.length > 4) return null
+  if (hasNonNameWord(words)) return null
+  if (['el', 'la', 'los', 'las', 'mi', 'mis', 'su', 'sus'].includes(normalizeEnrollmentText(words[0]))) {
+    return null
+  }
   return collapsed
 }
 
@@ -498,6 +642,10 @@ export function parseFullEnrollmentName(raw: string): { nombres: string; apellid
   if (!/^[A-Za-zÁÉÍÓÚÜÑáéíóúüñ' .-]+$/.test(text)) return null
   const words = text.split(' ').filter(Boolean)
   if (words.length !== 4) return null
+  if (hasNonNameWord(words)) return null
+  if (['el', 'la', 'los', 'las', 'mi', 'mis', 'su', 'sus'].includes(normalizeEnrollmentText(words[0]))) {
+    return null
+  }
   const nombres = normalizeEnrollmentPersonName(words.slice(0, 2).join(' '))
   const apellidos = normalizeEnrollmentPersonName(words.slice(2).join(' '))
   return nombres && apellidos ? { nombres, apellidos } : null
@@ -693,6 +841,36 @@ export async function processEnrollmentMessage(input: {
     db.chatbotEnrollmentDraft.update({ where: draftWhere, data })
   const deleteDraft = () =>
     db.chatbotEnrollmentDraft.deleteMany({ where: { tenantId, conversationKey } })
+  const branchForPrompt = () => catalog.branches.find((item) => item.id === draft.branchId) ?? null
+  const stepAfterPrimaryCedula = (): EnrollmentStep =>
+    isCouplePlanName(draft.planName) ? 'PAREJA_NOMBRES' : 'PAGO'
+  const duplicateCedulaHandoff = async (
+    cedula: string,
+    secondPerson = false
+  ): Promise<ProcessEnrollmentResult | null> => {
+    if (!input.isCedulaTakenByOther || !(await input.isCedulaTakenByOther(cedula))) return null
+    await deleteDraft()
+    if (secondPerson) {
+      return {
+        kind: 'handoff',
+        reply: 'La cédula de la segunda persona ya está registrada con otro número en el gimnasio. Te derivamos con recepción para ayudarte.',
+        historyLabel,
+        handoffReason: 'cédula de segunda persona ya registrada con otro número',
+        handoffSummary:
+          'El cliente intentó pre-inscribirse con un plan de pareja y la cédula de la segunda persona ya está registrada con otro número en el gimnasio. Derivado a recepción.',
+        incidentReason: 'preinscripcion_cedula_duplicada',
+      }
+    }
+    return {
+      kind: 'handoff',
+      reply: 'Esa cédula ya está registrada con otro número en el gimnasio. Te derivamos con recepción para ayudarte.',
+      historyLabel,
+      handoffReason: 'cédula ya registrada con otro número',
+      handoffSummary:
+        'El cliente intentó pre-inscribirse con una cédula que ya está registrada con otro número en el gimnasio. Derivado a recepción.',
+      incidentReason: 'preinscripcion_cedula_duplicada',
+    }
+  }
 
   if (draft.step === 'SEDE') {
     const branch = resolveEnrollmentBranch(catalog, message)
@@ -758,7 +936,8 @@ export async function processEnrollmentMessage(input: {
   }
 
   if (draft.step === 'NOMBRES') {
-    if (looksLikeHelpOrQuestion(message)) {
+    const identity = parseEnrollmentIdentityFromMessage(message)
+    if (!identity.cedula && identity.tokens.length < 4 && looksLikeHelpOrQuestion(message)) {
       return {
         kind: 'help',
         step: 'NOMBRES',
@@ -767,15 +946,21 @@ export async function processEnrollmentMessage(input: {
       }
     }
     const fullName = parseFullEnrollmentName(message)
-    if (fullName) {
-      await saveDraft({
-        step: 'CEDULA' satisfies EnrollmentStep,
-        nombres: fullName.nombres,
-        apellidos: fullName.apellidos,
-      })
-      return { kind: 'continue', reply: buildEnrollmentCedulaPrompt(), historyLabel }
+    let nombres = draft.nombres
+    let apellidos = draft.apellidos
+    const cedula = identity.cedula
+    if (!nombres) {
+      if (identity.nombres && identity.apellidos) {
+        nombres = identity.nombres
+        apellidos = apellidos ?? identity.apellidos
+      } else if (fullName) {
+        nombres = fullName.nombres
+        apellidos = apellidos ?? fullName.apellidos
+      } else {
+        const single = normalizeEnrollmentPersonName(message)
+        if (single) nombres = single
+      }
     }
-    const nombres = normalizeEnrollmentPersonName(message)
     if (!nombres) {
       if (!looksLikeNameAttempt(message)) {
         return {
@@ -791,17 +976,30 @@ export async function processEnrollmentMessage(input: {
         historyLabel,
       }
     }
-    const nextStep: EnrollmentStep = draft.apellidos ? 'CEDULA' : 'APELLIDOS'
-    await saveDraft({ step: nextStep, nombres })
+    if (cedula) {
+      const duplicate = await duplicateCedulaHandoff(cedula)
+      if (duplicate) return duplicate
+    }
+    let nextStep: EnrollmentStep
+    if (!apellidos) nextStep = 'APELLIDOS'
+    else if (!cedula) nextStep = 'CEDULA'
+    else nextStep = stepAfterPrimaryCedula()
+    await saveDraft({
+      step: nextStep,
+      nombres,
+      ...(apellidos ? { apellidos } : {}),
+      ...(cedula ? { cedula } : {}),
+    })
     return {
       kind: 'continue',
-      reply: nextStep === 'CEDULA' ? buildEnrollmentCedulaPrompt() : buildEnrollmentSurnamesPrompt(),
+      reply: promptForEnrollmentStep(nextStep, catalog, branchForPrompt()),
       historyLabel,
     }
   }
 
   if (draft.step === 'APELLIDOS') {
-    if (looksLikeHelpOrQuestion(message)) {
+    const identity = parseEnrollmentIdentityFromMessage(message)
+    if (!identity.cedula && identity.tokens.length < 4 && looksLikeHelpOrQuestion(message)) {
       return {
         kind: 'help',
         step: 'APELLIDOS',
@@ -810,15 +1008,20 @@ export async function processEnrollmentMessage(input: {
       }
     }
     const fullName = parseFullEnrollmentName(message)
+    let nombres = draft.nombres
+    let apellidos = draft.apellidos
+    const cedula = identity.cedula
     if (fullName) {
-      await saveDraft({
-        step: 'CEDULA' satisfies EnrollmentStep,
-        nombres: fullName.nombres,
-        apellidos: fullName.apellidos,
-      })
-      return { kind: 'continue', reply: buildEnrollmentCedulaPrompt(), historyLabel }
+      if (!nombres) nombres = fullName.nombres
+      apellidos = apellidos ?? fullName.apellidos
+    } else {
+      const fromTokens =
+        identity.tokens.length >= 2 && identity.tokens.length <= 4
+          ? normalizeEnrollmentPersonName(identity.tokens.join(' '))
+          : null
+      const single = fromTokens ?? normalizeEnrollmentPersonName(message)
+      if (single) apellidos = apellidos ?? single
     }
-    const apellidos = normalizeEnrollmentPersonName(message)
     if (!apellidos) {
       if (!looksLikeNameAttempt(message)) {
         return {
@@ -834,41 +1037,47 @@ export async function processEnrollmentMessage(input: {
         historyLabel,
       }
     }
-    await saveDraft({ step: 'CEDULA' satisfies EnrollmentStep, apellidos })
-    return { kind: 'continue', reply: buildEnrollmentCedulaPrompt(), historyLabel }
+    if (cedula) {
+      const duplicate = await duplicateCedulaHandoff(cedula)
+      if (duplicate) return duplicate
+    }
+    const nextStep: EnrollmentStep = cedula ? stepAfterPrimaryCedula() : 'CEDULA'
+    await saveDraft({
+      step: nextStep,
+      ...(nombres ? { nombres } : {}),
+      apellidos,
+      ...(cedula ? { cedula } : {}),
+    })
+    return {
+      kind: 'continue',
+      reply: promptForEnrollmentStep(nextStep, catalog, branchForPrompt()),
+      historyLabel,
+    }
   }
 
 
   if (draft.step === 'CEDULA') {
-    const cedula = normalizeCedula(message)
+    const cedula = extractEcuadorianCedula(message)
     // Si el mensaje trae un número de 5+ dígitos se trata como intento de cédula
     // y NUNCA se envía a la IA (aunque el formato sea inválido).
-    if (cedula.length >= 5) {
-      if (!isValidEcuadorianCedula(cedula)) {
-        return {
-          kind: 'continue',
-          reply: 'La cédula no es válida. Escribe los 10 dígitos de tu cédula ecuatoriana (solo números).',
-          historyLabel,
-        }
+    if (cedula) {
+      const duplicate = await duplicateCedulaHandoff(cedula)
+      if (duplicate) return duplicate
+      const nextStep = stepAfterPrimaryCedula()
+      await saveDraft({ step: nextStep, cedula })
+      return {
+        kind: 'continue',
+        reply: promptForEnrollmentStep(nextStep, catalog, branchForPrompt()),
+        historyLabel,
       }
-      if (input.isCedulaTakenByOther && (await input.isCedulaTakenByOther(cedula))) {
-        await deleteDraft()
-        return {
-          kind: 'handoff',
-          reply: 'Esa cédula ya está registrada con otro número en el gimnasio. Te derivamos con recepción para ayudarte.',
-          historyLabel,
-          handoffReason: 'cédula ya registrada con otro número',
-          handoffSummary:
-            'El cliente intentó pre-inscribirse con una cédula que ya está registrada con otro número en el gimnasio. Derivado a recepción.',
-          incidentReason: 'preinscripcion_cedula_duplicada',
-        }
+    }
+    const rawDigits = normalizeCedula(message)
+    if (rawDigits.length >= 5) {
+      return {
+        kind: 'continue',
+        reply: 'La cédula no es válida. Escribe los 10 dígitos de tu cédula ecuatoriana (solo números).',
+        historyLabel,
       }
-      if (isCouplePlanName(draft.planName)) {
-        await saveDraft({ step: 'PAREJA_NOMBRES' satisfies EnrollmentStep, cedula })
-        return { kind: 'continue', reply: buildPartnerNamesPrompt(), historyLabel }
-      }
-      await saveDraft({ step: 'PAGO' satisfies EnrollmentStep, cedula })
-      return { kind: 'continue', reply: buildEnrollmentPaymentPrompt(), historyLabel }
     }
     // Duda o comentario que no es un intento de cédula: la IA responde y re-afirma el paso.
     return {
@@ -880,7 +1089,8 @@ export async function processEnrollmentMessage(input: {
   }
 
   if (draft.step === 'PAREJA_NOMBRES') {
-    if (looksLikeHelpOrQuestion(message)) {
+    const identity = parseEnrollmentIdentityFromMessage(message)
+    if (!identity.cedula && identity.tokens.length < 4 && looksLikeHelpOrQuestion(message)) {
       return {
         kind: 'help',
         step: 'PAREJA_NOMBRES',
@@ -889,15 +1099,21 @@ export async function processEnrollmentMessage(input: {
       }
     }
     const fullPartnerName = parseFullEnrollmentName(message)
-    if (fullPartnerName) {
-      await saveDraft({
-        step: 'PAREJA_CEDULA' satisfies EnrollmentStep,
-        partnerNombres: fullPartnerName.nombres,
-        partnerApellidos: fullPartnerName.apellidos,
-      })
-      return { kind: 'continue', reply: buildPartnerCedulaPrompt(), historyLabel }
+    let partnerNombres = draft.partnerNombres ?? null
+    let partnerApellidos = draft.partnerApellidos ?? null
+    const partnerCedula = identity.cedula
+    if (!partnerNombres) {
+      if (identity.nombres && identity.apellidos) {
+        partnerNombres = identity.nombres
+        partnerApellidos = partnerApellidos ?? identity.apellidos
+      } else if (fullPartnerName) {
+        partnerNombres = fullPartnerName.nombres
+        partnerApellidos = partnerApellidos ?? fullPartnerName.apellidos
+      } else {
+        const single = normalizeEnrollmentPersonName(message)
+        if (single) partnerNombres = single
+      }
     }
-    const partnerNombres = normalizeEnrollmentPersonName(message)
     if (!partnerNombres) {
       if (!looksLikeNameAttempt(message)) {
         return {
@@ -913,12 +1129,37 @@ export async function processEnrollmentMessage(input: {
         historyLabel,
       }
     }
-    await saveDraft({ step: 'PAREJA_APELLIDOS' satisfies EnrollmentStep, partnerNombres })
-    return { kind: 'continue', reply: buildPartnerSurnamesPrompt(), historyLabel }
+    if (partnerCedula) {
+      if (draft.cedula && partnerCedula === draft.cedula) {
+        return {
+          kind: 'continue',
+          reply: 'La cédula de la segunda persona no puede ser la misma que la primera. Escribe la cédula de la segunda persona.',
+          historyLabel,
+        }
+      }
+      const duplicate = await duplicateCedulaHandoff(partnerCedula, true)
+      if (duplicate) return duplicate
+    }
+    let nextStep: EnrollmentStep
+    if (!partnerApellidos) nextStep = 'PAREJA_APELLIDOS'
+    else if (!partnerCedula) nextStep = 'PAREJA_CEDULA'
+    else nextStep = 'PAGO'
+    await saveDraft({
+      step: nextStep,
+      partnerNombres,
+      ...(partnerApellidos ? { partnerApellidos } : {}),
+      ...(partnerCedula ? { partnerCedula } : {}),
+    })
+    return {
+      kind: 'continue',
+      reply: promptForEnrollmentStep(nextStep, catalog, branchForPrompt()),
+      historyLabel,
+    }
   }
 
   if (draft.step === 'PAREJA_APELLIDOS') {
-    if (looksLikeHelpOrQuestion(message)) {
+    const identity = parseEnrollmentIdentityFromMessage(message)
+    if (!identity.cedula && identity.tokens.length < 4 && looksLikeHelpOrQuestion(message)) {
       return {
         kind: 'help',
         step: 'PAREJA_APELLIDOS',
@@ -927,15 +1168,20 @@ export async function processEnrollmentMessage(input: {
       }
     }
     const fullPartnerName = parseFullEnrollmentName(message)
+    let partnerNombres = draft.partnerNombres ?? null
+    let partnerApellidos = draft.partnerApellidos ?? null
+    const partnerCedula = identity.cedula
     if (fullPartnerName) {
-      await saveDraft({
-        step: 'PAREJA_CEDULA' satisfies EnrollmentStep,
-        partnerNombres: fullPartnerName.nombres,
-        partnerApellidos: fullPartnerName.apellidos,
-      })
-      return { kind: 'continue', reply: buildPartnerCedulaPrompt(), historyLabel }
+      if (!partnerNombres) partnerNombres = fullPartnerName.nombres
+      partnerApellidos = partnerApellidos ?? fullPartnerName.apellidos
+    } else {
+      const fromTokens =
+        identity.tokens.length >= 2 && identity.tokens.length <= 4
+          ? normalizeEnrollmentPersonName(identity.tokens.join(' '))
+          : null
+      const single = fromTokens ?? normalizeEnrollmentPersonName(message)
+      if (single) partnerApellidos = partnerApellidos ?? single
     }
-    const partnerApellidos = normalizeEnrollmentPersonName(message)
     if (!partnerApellidos) {
       if (!looksLikeNameAttempt(message)) {
         return {
@@ -951,20 +1197,7 @@ export async function processEnrollmentMessage(input: {
         historyLabel,
       }
     }
-    await saveDraft({ step: 'PAREJA_CEDULA' satisfies EnrollmentStep, partnerApellidos })
-    return { kind: 'continue', reply: buildPartnerCedulaPrompt(), historyLabel }
-  }
-
-  if (draft.step === 'PAREJA_CEDULA') {
-    const partnerCedula = normalizeCedula(message)
-    if (partnerCedula.length >= 5) {
-      if (!isValidEcuadorianCedula(partnerCedula)) {
-        return {
-          kind: 'continue',
-          reply: 'La cédula de la segunda persona no es válida. Escribe los 10 dígitos de su cédula ecuatoriana (solo números).',
-          historyLabel,
-        }
-      }
+    if (partnerCedula) {
       if (draft.cedula && partnerCedula === draft.cedula) {
         return {
           kind: 'continue',
@@ -972,20 +1205,44 @@ export async function processEnrollmentMessage(input: {
           historyLabel,
         }
       }
-      if (input.isCedulaTakenByOther && (await input.isCedulaTakenByOther(partnerCedula))) {
-        await deleteDraft()
+      const duplicate = await duplicateCedulaHandoff(partnerCedula, true)
+      if (duplicate) return duplicate
+    }
+    const nextStep: EnrollmentStep = partnerCedula ? 'PAGO' : 'PAREJA_CEDULA'
+    await saveDraft({
+      step: nextStep,
+      ...(partnerNombres ? { partnerNombres } : {}),
+      partnerApellidos,
+      ...(partnerCedula ? { partnerCedula } : {}),
+    })
+    return {
+      kind: 'continue',
+      reply: promptForEnrollmentStep(nextStep, catalog, branchForPrompt()),
+      historyLabel,
+    }
+  }
+
+  if (draft.step === 'PAREJA_CEDULA') {
+    const partnerCedula = extractEcuadorianCedula(message)
+    if (partnerCedula) {
+      if (draft.cedula && partnerCedula === draft.cedula) {
         return {
-          kind: 'handoff',
-          reply: 'La cédula de la segunda persona ya está registrada con otro número en el gimnasio. Te derivamos con recepción para ayudarte.',
+          kind: 'continue',
+          reply: 'La cédula de la segunda persona no puede ser la misma que la primera. Escribe la cédula de la segunda persona.',
           historyLabel,
-          handoffReason: 'cédula de segunda persona ya registrada con otro número',
-          handoffSummary:
-            'El cliente intentó pre-inscribirse con un plan de pareja y la cédula de la segunda persona ya está registrada con otro número en el gimnasio. Derivado a recepción.',
-          incidentReason: 'preinscripcion_cedula_duplicada',
         }
       }
+      const duplicate = await duplicateCedulaHandoff(partnerCedula, true)
+      if (duplicate) return duplicate
       await saveDraft({ step: 'PAGO' satisfies EnrollmentStep, partnerCedula })
       return { kind: 'continue', reply: buildEnrollmentPaymentPrompt(), historyLabel }
+    }
+    if (normalizeCedula(message).length >= 5) {
+      return {
+        kind: 'continue',
+        reply: 'La cédula de la segunda persona no es válida. Escribe los 10 dígitos de su cédula ecuatoriana (solo números).',
+        historyLabel,
+      }
     }
     return {
       kind: 'help',
@@ -1204,9 +1461,9 @@ export async function processEnrollmentFlowResponse(input: {
   const apellidos = normalizeEnrollmentPersonName(text('apellidos'))
   if (!apellidos) return invalid('escribe tus 2 apellidos completos (solo letras).')
 
-  const cedula = normalizeCedula(text('cedula'))
+  const cedula = extractEcuadorianCedula(text('cedula')) ?? normalizeCedula(text('cedula'))
   if (!isValidEcuadorianCedula(cedula)) {
-    return invalid('la cédula debe ser una cédula ecuatoriana válida de 10 dígitos.')
+    return invalid('la cédula debe ser una cédula ecuatoriana válida de 10 dígitos (o RUC con 001).')
   }
   if (input.isCedulaTakenByOther && (await input.isCedulaTakenByOther(cedula))) {
     await deleteDraft()
@@ -1230,9 +1487,12 @@ export async function processEnrollmentFlowResponse(input: {
     if (!partnerNombres) return invalid('falta el nombre de la segunda persona del plan de pareja (2 nombres).')
     partnerApellidos = normalizeEnrollmentPersonName(text('partner_apellidos'))
     if (!partnerApellidos) return invalid('faltan los apellidos de la segunda persona del plan de pareja (2 apellidos).')
-    partnerCedula = normalizeCedula(text('partner_cedula'))
+    partnerCedula =
+      extractEcuadorianCedula(text('partner_cedula')) ?? normalizeCedula(text('partner_cedula'))
     if (!isValidEcuadorianCedula(partnerCedula)) {
-      return invalid('la cédula de la segunda persona no es una cédula ecuatoriana válida de 10 dígitos.')
+      return invalid(
+        'la cédula de la segunda persona no es una cédula ecuatoriana válida de 10 dígitos (o RUC con 001).'
+      )
     }
     if (partnerCedula === cedula) {
       return invalid('la cédula de la segunda persona no puede ser la misma que la primera.')

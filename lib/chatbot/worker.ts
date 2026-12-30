@@ -246,6 +246,7 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
         phone: true,
         latitude: true,
         longitude: true,
+        mapUrl: true,
       },
     }),
     prisma.membershipPlan.findMany({

@@ -100,7 +100,7 @@ export function buildSystemPrompt(context: BotAiContext): string {
           ...(context.enrollmentHelp.collected
             ? [`Datos ya capturados en el borrador: ${context.enrollmentHelp.collected}. No vuelvas a pedir esos datos.`]
             : []),
-          'Responde breve y claramente la duda o comentario del cliente (puedes usar herramientas comerciales oficiales si hace falta) y al final recuérdale amablemente que complete ese paso para continuar. No cambies de paso, no pidas ni registres cédula por tu cuenta y no llames a iniciar_inscripcion.',
+          'Responde breve y claramente la duda o comentario del cliente (puedes usar herramientas comerciales oficiales si hace falta) y al final recuérdale amablemente que complete ese paso para continuar. No cambies de paso, no pidas ni registres cédula por tu cuenta y no llames a iniciar_inscripcion. Nunca digas que ya guardaste o anotaste datos: el servidor solo guarda cuando el dato es válido; si no se guardó, pídele que lo escriba de nuevo de forma clara (2 nombres, 2 apellidos, cédula de 10 dígitos o RUC).',
         ]
       : []),
     'Antes de preguntar por un dato, revisa el historial y el resumen: no vuelvas a pedir sede, plan, nombre u otro dato que el cliente ya haya dado en la conversación.',

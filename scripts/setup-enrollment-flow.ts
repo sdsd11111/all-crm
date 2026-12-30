@@ -50,7 +50,7 @@ async function main() {
     prisma.branch.findMany({
       where: { tenantId: tenant.id, isActive: true },
       orderBy: [{ isMain: 'desc' }, { createdAt: 'asc' }],
-      select: { id: true, name: true, code: true, isMain: true, isActive: true, address: true, phone: true, latitude: true, longitude: true },
+      select: { id: true, name: true, code: true, isMain: true, isActive: true, address: true, phone: true, latitude: true, longitude: true, mapUrl: true },
     }),
     prisma.membershipPlan.findMany({
       where: { tenantId: tenant.id, isActive: true },

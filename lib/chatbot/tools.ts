@@ -1003,11 +1003,13 @@ async function consultarDistanciasSedes(
       sedes: calculation.branches.map((item) => ({
         nombre: item.branchName,
         direccion: item.address,
+        enlaceMapa:
+          context.catalog.branches.find((branch) => branch.id === item.branchId)?.mapUrl ?? null,
         distanciaKm: item.distanceKm,
         tiempoAproxMin: item.durationMin,
         esMasCercana: item.isNearest,
       })),
-      nota: 'Datos aproximados de distancia y tiempo. Redacta una respuesta natural, cercana y conversacional en español recomendando la sede más cercana según estos datos; no menciones coordenadas ni servicios técnicos ni copies esta estructura. No inventes distancias ni tiempos.',
+      nota: 'Datos aproximados de distancia y tiempo. Redacta una respuesta natural, cercana y conversacional en español recomendando la sede más cercana según estos datos; comparte también el enlace de mapa de la sede recomendada tal como viene en enlaceMapa. No menciones coordenadas ni servicios técnicos ni copies esta estructura. No inventes distancias, tiempos ni enlaces.',
     },
     publicSummary,
   }

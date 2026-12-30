@@ -44,6 +44,8 @@ import {
   matchEnrollmentBank,
   matchEnrollmentPlan,
   normalizeEnrollmentPersonName,
+  extractEcuadorianCedula,
+  parseEnrollmentIdentityFromMessage,
   parseEnrollmentPayment,
   parseFullEnrollmentName,
   processEnrollmentFlowResponse,
@@ -2108,6 +2110,7 @@ test('calcular_distancia_sedes: geocodifica la dirección del cliente y ordena s
   assert.deepEqual(data.sedes[0], {
     nombre: 'Centro',
     direccion: 'Av. Orillas del Zamora y Segundo Puertas Moreno, Loja',
+    enlaceMapa: 'https://www.google.com/maps/search/?api=1&query=Av.%20Orillas%20del%20Zamora%20y%20Segundo%20Puertas%20Moreno%2C%20Loja',
     distanciaKm: 0.9,
     tiempoAproxMin: 2,
     esMasCercana: true,
@@ -3325,6 +3328,109 @@ test('botones nativos del chatbot: menú, sede, planes, pago, banco y privacidad
     assert.match(withBody.bodyText, /La mensualidad cuesta USD 30\.00/)
     assert.equal(withBody.buttons.length, quick?.type === 'button' ? quick.buttons.length : 0)
   }
+})
+
+test('preinscripción: audio/mensaje con todos los datos, cédula con RUC y nombres basura', async () => {
+  assert.equal(extractEcuadorianCedula('1103421531001'), '1103421531')
+  assert.equal(extractEcuadorianCedula('1103421531 con RUC 001'), '1103421531')
+  assert.equal(extractEcuadorianCedula('1103421531\nPero RUC 001'), '1103421531')
+  assert.equal(extractEcuadorianCedula('123'), null)
+
+  const identity = parseEnrollmentIdentityFromMessage(
+    'Hola, me llamo César Augusto Reyes Jaramillo, cédula 1103421531 con RUC 001'
+  )
+  assert.equal(identity.nombres, 'César Augusto')
+  assert.equal(identity.apellidos, 'Reyes Jaramillo')
+  assert.equal(identity.cedula, '1103421531')
+  assert.equal(parseFullEnrollmentName('el apellido Reyes Jaramillo'), null)
+  assert.equal(normalizeEnrollmentPersonName('el apellido'), null)
+
+  const drafts: Array<Record<string, any>> = [
+    {
+      tenantId: 'tenant-demo',
+      instanceName: 'inst-demo',
+      conversationKey: 'ck-audio',
+      step: 'NOMBRES',
+      branchId: 'b-centro',
+      branchName: 'Centro',
+      planId: 'p-centro-mensual',
+      planName: 'Mensual',
+      planPrice: '30.00',
+      planDurationDays: 30,
+      nombres: null,
+      apellidos: null,
+      cedula: null,
+      paymentMethod: null,
+    },
+  ]
+  const fakeDb = {
+    chatbotEnrollmentDraft: {
+      update: async ({ data }: any) => {
+        drafts[0] = { ...drafts[0], ...data }
+        return drafts[0]
+      },
+      deleteMany: async () => {
+        drafts.splice(0, drafts.length)
+        return { count: 1 }
+      },
+    },
+    chatbotEnrollmentRequest: {
+      create: async ({ data }: any) => ({ id: 'req-1', ...data }),
+    },
+  } as unknown as Parameters<typeof processEnrollmentMessage>[0]['db']
+
+  const allData = await processEnrollmentMessage({
+    db: fakeDb,
+    tenantId: 'tenant-demo',
+    instanceName: 'inst-demo',
+    conversationKey: 'ck-audio',
+    phone: '593900000000',
+    draft: drafts[0] as any,
+    message: 'Hola, me llamo César Augusto Reyes Jaramillo, cédula 1103421531 con RUC 001',
+    catalog: baseCatalog,
+  })
+  assert.equal(allData.kind, 'continue')
+  assert.match(allData.reply, /Efectivo en caja/)
+  assert.equal(drafts[0].nombres, 'César Augusto')
+  assert.equal(drafts[0].apellidos, 'Reyes Jaramillo')
+  assert.equal(drafts[0].cedula, '1103421531')
+  assert.equal(drafts[0].step, 'PAGO')
+
+  drafts[0] = { ...drafts[0], step: 'CEDULA', cedula: null }
+  const rucCombined = await processEnrollmentMessage({
+    db: fakeDb,
+    tenantId: 'tenant-demo',
+    instanceName: 'inst-demo',
+    conversationKey: 'ck-audio',
+    phone: '593900000000',
+    draft: drafts[0] as any,
+    message: '1103421531\nPero RUC 001',
+    catalog: baseCatalog,
+  })
+  assert.equal(rucCombined.kind, 'continue')
+  assert.match(rucCombined.reply, /Efectivo en caja/)
+  assert.equal(drafts[0].cedula, '1103421531')
+
+  const catalogWithMap = buildOfficialCatalog(
+    plans,
+    [
+      ...branches,
+      {
+        id: 'b-otra',
+        name: 'Mapa',
+        code: 'MAPA',
+        isMain: false,
+        isActive: true,
+        address: 'Calle cualquiera',
+        mapUrl: 'https://maps.app.goo.gl/ejemploOficial',
+      },
+    ],
+    'USD'
+  )
+  assert.equal(
+    catalogWithMap.branches.find((branch) => branch.id === 'b-otra')?.mapUrl,
+    'https://maps.app.goo.gl/ejemploOficial'
+  )
 })
 
 test('WhatsApp Flow de preinscripción: JSON con campos oficiales, pareja y marcador', () => {

@@ -337,6 +337,7 @@ model Branch {
   phone                 String?       // WhatsApp de la sede si difiere
   latitude              Float?
   longitude             Float?
+  mapUrl                String?       @db.VarChar(500)
   evolutionInstanceName String?       @db.VarChar(100)
   isMain                Boolean       @default(false) // Sede Matriz
   isActive              Boolean       @default(true)

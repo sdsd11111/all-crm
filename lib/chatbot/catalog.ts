@@ -17,6 +17,8 @@ export type BranchSource = {
   phone?: string | null
   latitude?: unknown
   longitude?: unknown
+  /** Enlace oficial de Google Maps de la sede (si está configurado en Branch.mapUrl). */
+  mapUrl?: string | null
 }
 
 export type OfficialPlan = {
@@ -158,7 +160,9 @@ export function buildOfficialCatalog(
         phone: branch.phone?.trim() || null,
         latitude: Number.isFinite(latitude) ? latitude : null,
         longitude: Number.isFinite(longitude) ? longitude : null,
-        mapUrl: buildBranchMapUrl(branch.name, branch.address?.trim() || null),
+        mapUrl:
+          branch.mapUrl?.trim() ||
+          buildBranchMapUrl(branch.name, branch.address?.trim() || null),
         plans: branchPlans,
       }
     }),

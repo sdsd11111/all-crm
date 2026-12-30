@@ -337,9 +337,10 @@ async function main() {
     'prisma/sql/20261216_chatbot_integration.sql',
     'prisma/sql/20261218_roles_audit.sql',
     'prisma/sql/20261224_branch_coordinates.sql',
+    'prisma/sql/20261230_branch_map_url.sql',
   ])
   await verifyTables(process.env.DATABASE_URL || '', 'DATABASE_URL', {
-    Branch: ['latitude', 'longitude'],
+    Branch: ['latitude', 'longitude', 'mapUrl'],
     Customer: ['cedula', 'isLead', 'leadSource'],
     Payment: ['partnerCustomerId'],
     Staff: ['username', 'loginEnabled'],
