@@ -22,6 +22,7 @@ import { MAX_CORRECTIONS_PER_TENANT, adminPhoneSkipsPrivacyGate } from './admin-
 import {
   ENROLLMENT_HISTORY_LABEL,
   describeEnrollmentDraft,
+  isAhoritaBankName,
   isEnrollmentCancel,
   isEnrollmentStartPhrase,
   processEnrollmentFlowResponse,
@@ -538,8 +539,10 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
       enrollmentHistoryLabel = processed.historyLabel
       if (processed.kind === 'continue') {
         manualResult = { reply: processed.reply, handoff: false, serverAuthored: true }
-        // Transferencia desde el formulario: datos bancarios + botón nativo de pago Ahorita.
-        interactiveOverride = buildEnrollmentPaymentCta(processed.reply)
+        // Transferencia desde el formulario: botón nativo de pago Ahorita solo si el banco es Banco de Loja.
+        if (isAhoritaBankName(processed.bankName)) {
+          interactiveOverride = buildEnrollmentPaymentCta(processed.reply)
+        }
       } else if (processed.kind === 'invalid') {
         manualResult = { reply: processed.reply, handoff: false, serverAuthored: true }
       } else if (processed.kind === 'registered') {
@@ -619,13 +622,15 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
                   conversationKey: batch.conversationKey,
                 },
               },
-              select: { step: true, branchId: true },
+              select: { step: true, branchId: true, bankName: true },
             })
             .catch(() => null)
           if (nextDraft) {
             interactiveOverride =
               nextDraft.step === 'CAPTURA'
-                ? buildEnrollmentPaymentCta(processed.reply)
+                ? isAhoritaBankName(nextDraft.bankName)
+                  ? buildEnrollmentPaymentCta(processed.reply)
+                  : null
                 : buildEnrollmentStepInteractive({
                     step: nextDraft.step,
                     catalog,

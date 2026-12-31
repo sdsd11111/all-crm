@@ -123,7 +123,7 @@ export const BOT_TOOL_DEFINITIONS: BotToolDefinition[] = [
       parameters: {
         type: 'object',
         properties: {
-          sede: { type: ['string', 'null'], description: 'Nombre, código, id o apodo de la sede. Opcional para listar todas. "La técnica", "Marista" o "Jaguares" = sede UTPL; "la Nacional" o "la Nasa" = sede Sur.' },
+          sede: { type: ['string', 'null'], description: 'Nombre, código, id o apodo de la sede a consultar. Omitir solo si el cliente aún no dijo cuál: la herramienta le preguntará primero en qué sede quiere consultar. "La técnica", "Marista" o "Jaguares" = sede UTPL; "la Nacional" o "la Nasa" = sede Sur.' },
         },
         additionalProperties: false,
       },
@@ -768,6 +768,24 @@ function consultarHorarios(context: BotToolContext, args: Record<string, unknown
 
 function consultarSedes(context: BotToolContext, args: Record<string, unknown>): ToolExecutionResult {
   const sede = readOptionalString(args, 'sede')
+  // Varias sedes sin indicar cuál: primero preguntar la sede (con botones en el worker),
+  // nunca enviar todas las direcciones y mapas de golpe.
+  if (!sede && context.catalog.branches.length > 1) {
+    const names = context.catalog.branches.map((branch) => branch.name)
+    const question = `¿En qué sede quieres consultar? ${names.join(', ')}.`
+    return {
+      ok: true,
+      directReply: question,
+      modelResult: {
+        ok: true,
+        requiereSede: true,
+        sedes: names,
+        mensaje:
+          'Primero pregunta al cliente en qué sede quiere consultar. No envíes direcciones ni mapas de todas las sedes hasta que elija una.',
+      },
+      publicSummary: question,
+    }
+  }
   let branches: OfficialBranchCatalog[]
   if (sede) {
     const resolved = resolveBranch(context.catalog, sede)

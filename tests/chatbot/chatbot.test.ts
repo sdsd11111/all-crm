@@ -36,6 +36,7 @@ import {
 import {
   ENROLLMENT_AHORITA_PAYMENT_URL,
   ENROLLMENT_CAPTURE_MARKER,
+  isAhoritaBankName,
   buildEnrollmentBankDataMessage,
   buildEnrollmentHandoffSummary,
   buildEnrollmentStart,
@@ -571,9 +572,19 @@ test('pre-inscripción: flujo guiado, cédula ecuatoriana y planes UNL/UTPL solo
     assert.match(buildEnrollmentBankDataMessage(bankBanks[0]), /LINE FIT/)
     assert.match(buildEnrollmentBankDataMessage(bankBanks[0]), /1191797407001/)
   }
-  // El mensaje de transferencia incluye el link fijo de Ahorita como respaldo de texto.
+  // Solo Banco de Loja lleva el link fijo de Ahorita; Pichincha solo datos de su cuenta.
   assert.ok(buildEnrollmentBankDataMessage(centroBanks[0]).includes(ENROLLMENT_AHORITA_PAYMENT_URL))
-  assert.ok(buildEnrollmentBankDataMessage(centroBanks[1]).includes(ENROLLMENT_AHORITA_PAYMENT_URL))
+  assert.equal(buildEnrollmentBankDataMessage(centroBanks[1]).includes(ENROLLMENT_AHORITA_PAYMENT_URL), false)
+  assert.match(buildEnrollmentBankDataMessage(centroBanks[1]), /Datos para transferir al Banco de Pichincha/)
+  assert.match(buildEnrollmentBankDataMessage(centroBanks[1]), /2100320792/)
+  assert.equal(isAhoritaBankName('Banco de Loja'), true)
+  assert.equal(isAhoritaBankName('Banco de Pichincha'), false)
+  assert.equal(isAhoritaBankName(null), false)
+  // Pichincha en Sur/UTPL usa la cuenta de LINE FIT, sin link de Ahorita.
+  const surBanks = getEnrollmentBanks('Sur')
+  assert.match(buildEnrollmentBankDataMessage(surBanks[1]), /LINE FIT/)
+  assert.match(buildEnrollmentBankDataMessage(surBanks[1]), /2100321037/)
+  assert.equal(buildEnrollmentBankDataMessage(surBanks[1]).includes(ENROLLMENT_AHORITA_PAYMENT_URL), false)
 
   const startWithSede = executeBotTool('iniciar_inscripcion', { sede: 'Centro' }, toolContext)
   assert.equal(startWithSede.ok, true)
@@ -1867,10 +1878,18 @@ test('consultar_sedes: dirección oficial por sede, sin teléfono, precios ni ho
   const jag = executeBotTool('consultar_sedes', { sede: 'Jaguares' }, toolContext)
   assert.match(jag.publicSummary ?? '', /Sin dirección publicada/)
 
+  // Sin sede: primero pregunta en qué sede quiere consultar (el worker adjunta los botones de sede),
+  // sin enviar direcciones ni mapas de todas las sedes.
   const all = executeBotTool('consultar_sedes', {}, toolContext)
-  assert.equal((all.modelResult as { sedes: unknown[] }).sedes.length, 3)
-  assert.doesNotMatch(all.publicSummary ?? '', /Teléfono:|593/)
-  assert.equal((all.publicSummary ?? '').match(/https:\/\/www\.google\.com\/maps/g)?.length, 3)
+  assert.equal(all.ok, true)
+  assert.match(all.directReply ?? '', /¿En qué sede quieres consultar\?/)
+  assert.match(all.directReply ?? '', /Centro, Sur, Jaguares/)
+  assert.equal((all.directReply ?? '').includes('https://'), false)
+  assert.doesNotMatch(all.publicSummary ?? '', /https:\/\//)
+  const allModel = all.modelResult as { requiereSede?: boolean; sedes?: string[] }
+  assert.equal(allModel.requiereSede, true)
+  assert.deepEqual(allModel.sedes, ['Centro', 'Sur', 'Jaguares'])
+  assert.equal(replyAsksForBranch(all.directReply ?? ''), true)
 })
 
 test('admin lenguaje natural: cambia horario semanal, excepciones y promociones con validación', async () => {

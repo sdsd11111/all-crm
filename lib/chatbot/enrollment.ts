@@ -99,6 +99,11 @@ export const ENROLLMENT_CAPTURE_MARKER = '[comprobante]'
 export const ENROLLMENT_AHORITA_PAYMENT_URL =
   'https://ahorita.bancodeloja.fin.ec/pay?48CAC6543C3A4256A3C6DC79BBC7003CD36F0451'
 
+/** Solo las transferencias al Banco de Loja llevan el botón/link de Ahorita. */
+export function isAhoritaBankName(bankName?: string | null): boolean {
+  return normalizeEnrollmentText(bankName ?? '') === 'banco de loja'
+}
+
 export type EnrollmentDraftState = {
   step: string
   branchId: string | null
@@ -135,7 +140,7 @@ export type EnrollmentStartResult =
   | { kind: 'no_plans'; reply: string }
 
 export type ProcessEnrollmentResult =
-  | { kind: 'continue'; reply: string; historyLabel: string }
+  | { kind: 'continue'; reply: string; historyLabel: string; bankName?: string | null }
   | {
       kind: 'help'
       step: EnrollmentStep
@@ -432,7 +437,7 @@ export function buildEnrollmentBankPrompt(): string {
 }
 
 export function buildEnrollmentBankDataMessage(bank: EnrollmentBank): string {
-  return [
+  const lines = [
     `Datos para transferir al ${bank.name}:`,
     `• Titular: ${bank.holder}`,
     `• RUC: ${bank.taxId}`,
@@ -440,10 +445,11 @@ export function buildEnrollmentBankDataMessage(bank: EnrollmentBank): string {
     `• Correo: ${bank.email}`,
     '',
     'Cuando hagas la transferencia, envíame por aquí la captura o comprobante.',
-    '',
-    '💳 O paga con Ahorita (Banco de Loja):',
-    ENROLLMENT_AHORITA_PAYMENT_URL,
-  ].join('\n')
+  ]
+  if (isAhoritaBankName(bank.name)) {
+    lines.push('', '💳 O paga con Ahorita (Banco de Loja):', ENROLLMENT_AHORITA_PAYMENT_URL)
+  }
+  return lines.join('\n')
 }
 
 export function buildEnrollmentCapturePrompt(): string {
@@ -1594,6 +1600,7 @@ export async function processEnrollmentFlowResponse(input: {
       kind: 'continue',
       reply: buildEnrollmentBankDataMessage(bank!),
       historyLabel,
+      bankName: bank?.name ?? null,
     }
   }
 

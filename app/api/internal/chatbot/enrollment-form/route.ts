@@ -10,6 +10,7 @@ import { chatbotErrorResponse, chatbotJson } from '@/lib/chatbot/http'
 import {
   ENROLLMENT_HISTORY_LABEL,
   enrollmentPaymentLabel,
+  isAhoritaBankName,
   matchEnrollmentBank,
   parseEnrollmentFlowPayment,
   processEnrollmentFlowResponse,
@@ -190,11 +191,13 @@ async function applyFormOutcome(input: {
   }
 
   // Envía al chat el mensaje que sigue (datos bancarios si es transferencia o confirmación).
-  // En transferencia adjunta el botón nativo de pago con el link fijo de Ahorita.
+  // En transferencia con Banco de Loja adjunta el botón nativo de pago con el link fijo de Ahorita.
   await sendEnrollmentFormFollowup({
     link,
     text: reply,
-    ...(processed.kind === 'continue' ? { interactive: buildEnrollmentPaymentCta(reply) } : {}),
+    ...(processed.kind === 'continue' && isAhoritaBankName(processed.bankName)
+      ? { interactive: buildEnrollmentPaymentCta(reply) }
+      : {}),
   }).catch((error) => {
     console.error('No se pudo enviar la continuación de la pre-inscripción:', (error as Error).message)
   })
