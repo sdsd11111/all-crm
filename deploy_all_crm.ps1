@@ -35,7 +35,7 @@ $zernioAccountId = Get-RequiredLocalEnvValue -Name 'ZERNIO_ACCOUNT_ID'
 $zernioProfileId = Get-RequiredLocalEnvValue -Name 'ZERNIO_PROFILE_ID'
 $zernioWebhookSecret = Get-RequiredLocalEnvValue -Name 'ZERNIO_WEBHOOK_SECRET'
 $zernioWhatsAppPhone = Get-RequiredLocalEnvValue -Name 'ZERNIO_WHATSAPP_PHONE'
-$zernioAllowedPhones = '593983776219,593986962872'
+$zernioAllowedPhones = '593983776219,593986962872,593992498018,593991594966,593985234389'
 
 Write-Host "==========================================" -ForegroundColor Cyan
 Write-Host "       Desplegando ALL-CRM al VPS         " -ForegroundColor Cyan

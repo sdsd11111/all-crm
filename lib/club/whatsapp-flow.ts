@@ -61,11 +61,25 @@ async function deliverInteractiveOrText(
   await messenger.sendText(fallbackText)
 }
 
+const BRANCH_BOT_IMAGES: Array<{ match: RegExp; file: string }> = [
+  { match: /\b(jaguares|utpl)\b/, file: 'Jaguares bot.webp' },
+  { match: /\bsur\b/, file: 'Sur bot.webp' },
+  { match: /\bcentro\b/, file: 'Centro bot.webp' },
+]
+
+function resolveBranchBotImageUrl(branch: { name: string; code?: string | null }): string | null {
+  const label = `${branch.name} ${branch.code || ''}`.toLowerCase()
+  const found = BRANCH_BOT_IMAGES.find((item) => item.match.test(label))
+  if (!found) return null
+  const baseAppUrl = (process.env.NEXT_PUBLIC_APP_URL || 'https://app.titanusfitness.com').replace(/\/$/, '')
+  return `${baseAppUrl}/${encodeURIComponent(found.file)}`
+}
+
 async function promptBranchSelection(
   tenantId: string,
   phone: string,
   customerName: string,
-  branches: Array<{ id: string; name: string; isMain: boolean }>,
+  branches: Array<{ id: string; name: string; code?: string | null; isMain: boolean }>,
   actionType: string,
   messenger: ClubMessenger,
   includeGreeting: boolean
@@ -82,41 +96,55 @@ async function promptBranchSelection(
   })
   branchMenu += `\n_Responde solo con el número (ej: *1* o *2*)._`
 
+  let fallbackInteractive: ZernioInteractivePayload | null = null
   if (branches.length <= 3) {
-    await deliverInteractiveOrText(
-      messenger,
-      {
-        type: 'button',
-        headerText: '📍 Selecciona tu sede',
-        bodyText: includeGreeting
-          ? `Hola ${customerName}, ¿en qué sede te encuentras hoy?`
-          : '¿En qué sede te encuentras hoy?',
-        buttons: branches.map((b, idx) => ({
-          id: `club_choice:${idx + 1}`,
-          title: `Sede ${b.name}`,
-        })),
-      },
-      branchMenu
-    )
+    fallbackInteractive = {
+      type: 'button',
+      headerText: '📍 Selecciona tu sede',
+      bodyText: includeGreeting
+        ? `Hola ${customerName}, ¿en qué sede te encuentras hoy?`
+        : '¿En qué sede te encuentras hoy?',
+      buttons: branches.map((b, idx) => ({
+        id: `club_choice:${idx + 1}`,
+        title: `Sede ${b.name}`,
+      })),
+    }
   } else if (branches.length <= 10) {
-    await deliverInteractiveOrText(
-      messenger,
-      {
-        type: 'list',
-        headerText: '📍 Selecciona tu sede',
-        bodyText: includeGreeting
-          ? `Hola ${customerName}, elige la sede donde te encuentras hoy:`
-          : 'Elige la sede donde te encuentras hoy:',
-        buttonLabel: 'Elegir sede',
-        sectionTitle: 'Sedes disponibles',
-        rows: branches.map((b, idx) => ({
-          id: `club_choice:${idx + 1}`,
-          title: `Sede ${b.name}`,
-          description: b.isMain ? 'Sede Matriz' : 'Sucursal',
-        })),
-      },
-      branchMenu
-    )
+    fallbackInteractive = {
+      type: 'list',
+      headerText: '📍 Selecciona tu sede',
+      bodyText: includeGreeting
+        ? `Hola ${customerName}, elige la sede donde te encuentras hoy:`
+        : 'Elige la sede donde te encuentras hoy:',
+      buttonLabel: 'Elegir sede',
+      sectionTitle: 'Sedes disponibles',
+      rows: branches.map((b, idx) => ({
+        id: `club_choice:${idx + 1}`,
+        title: `Sede ${b.name}`,
+        description: b.isMain ? 'Sede Matriz' : 'Sucursal',
+      })),
+    }
+  }
+
+  const branchImages = branches.map((b) => resolveBranchBotImageUrl(b))
+  const allHaveImages = branchImages.every((url): url is string => Boolean(url))
+
+  if (messenger.sendCarousel && branches.length >= 2 && branches.length <= 10 && allHaveImages) {
+    await messenger.sendCarousel({
+      bodyText: includeGreeting
+        ? `👋 Hola *${customerName}*! Desliza las tarjetas para elegir tu *sede* y toca *Elegir sede*:`
+        : `📍 Desliza las tarjetas para elegir tu *sede* y toca *Elegir sede*:`,
+      cards: branches.map((b, idx) => ({
+        imageUrl: branchImages[idx] as string,
+        bodyText: `📍 *Sede ${b.name}*${b.isMain ? '\n👑 Sede Matriz' : ''}`,
+        buttonId: `club_choice:${idx + 1}`,
+        buttonTitle: 'Elegir sede',
+      })),
+      fallbackInteractive: fallbackInteractive ?? undefined,
+      fallbackText: branchMenu,
+    })
+  } else if (fallbackInteractive) {
+    await deliverInteractiveOrText(messenger, fallbackInteractive, branchMenu)
   } else {
     await messenger.sendText(branchMenu)
   }
