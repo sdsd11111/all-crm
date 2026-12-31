@@ -931,9 +931,9 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
     }
   }
 
-  // Después de /reset se muestra el menú principal con botones nativos.
+  // Después de /reset se muestra el menú principal con botones nativos, confirmando el reinicio en el texto visible.
   if (resetRequested && !manualResult && !interactiveOverride && !result.handoff) {
-    interactiveOverride = buildMainMenuInteractive()
+    interactiveOverride = withInteractiveBody(buildMainMenuInteractive(), result.reply)
   }
 
   // Promociones: en vez de enviarlas de golpe, se ofrece conocerlas una sola vez por conversación.
