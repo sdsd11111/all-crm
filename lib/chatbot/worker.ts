@@ -48,10 +48,13 @@ import { sendTextViaEvolution, type EvolutionSendResult } from './evolution-send
 import {
   extractPhoneFromRemoteJid,
   parseZernioRemoteJid,
+  sendCarouselViaZernio,
   sendInteractiveViaZernio,
+  type ZernioCarouselCard,
   type ZernioInteractivePayload,
 } from './zernio'
 import {
+  buildBranchCarousel,
   buildBranchQuickChoice,
   buildEnrollmentFormCta,
   buildEnrollmentPaymentCta,
@@ -87,7 +90,7 @@ import {
   type HandoffSummaryInput,
 } from './summary'
 
-const RESET_REPLY = 'Listo, reiniciamos la conversación. ¿En qué puedo ayudarte?'
+const RESET_REPLY = '🔄 Listo, tu historial de conversación fue reiniciado. ¿En qué puedo ayudarte?'
 const TECHNICAL_AI_RETRY_REPLY =
   'Perdón, tuve un problema técnico para responderte. ¿Me escribes tu mensaje de nuevo, por favor?'
 const TECHNICAL_AUDIO_RETRY_REPLY =
@@ -367,6 +370,7 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
   let manualIncidentReason: string | null = null
   let acceptedResetToBot = false
   let interactiveOverride: ZernioInteractivePayload | null = null
+  let branchCarouselOverride: { bodyText: string; cards: ZernioCarouselCard[] } | null = null
   let enrollmentFlowOverride: { body: string; cta: string } | null = null
   /** Fallo técnico (IA/audio): no se deriva a HUMAN ni se bloquea el chat; se revierte el turno. */
   let technicalFailureKind: 'AI_ERROR' | 'AUDIO_ERROR' | null = null
@@ -985,7 +989,10 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
     replyAsksForBranch(result.reply)
   ) {
     const quick = buildBranchQuickChoice(catalog.branches)
-    if (quick) interactiveOverride = withInteractiveBody(quick, result.reply)
+    if (quick) {
+      interactiveOverride = withInteractiveBody(quick, result.reply)
+      branchCarouselOverride = buildBranchCarousel(catalog.branches, result.reply)
+    }
   }
 
   const messageParts = interactiveOverride || enrollmentFlowOverride
@@ -993,6 +1000,7 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
     : splitBotReplyIntoMessages(result.reply)
   const outboxRows: Array<{ id: string; text: string; status: string }> = []
   const interactiveByOutboxId = new Map<string, ZernioInteractivePayload>()
+  const carouselByOutboxId = new Map<string, { bodyText: string; cards: ZernioCarouselCard[] }>()
   const flowByOutboxId = new Map<string, { body: string; cta: string }>()
   for (let index = 0; index < messageParts.length; index += 1) {
     const idempotencyKey = createHash('sha256')
@@ -1025,6 +1033,9 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
       if (index === 0 && interactiveOverride) {
         interactiveByOutboxId.set(outboxRow.id, interactiveOverride)
       }
+      if (index === 0 && branchCarouselOverride) {
+        carouselByOutboxId.set(outboxRow.id, branchCarouselOverride)
+      }
       if (index === 0 && enrollmentFlowOverride) {
         flowByOutboxId.set(outboxRow.id, enrollmentFlowOverride)
       }
@@ -1041,6 +1052,7 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
     for (const row of outboxRows) {
       if (row.status !== 'PENDING') continue
       const interactivePayload = interactiveByOutboxId.get(row.id)
+      const carouselPayload = carouselByOutboxId.get(row.id)
       const flowPayload = flowByOutboxId.get(row.id)
       let sent: EvolutionSendResult
       if (flowPayload && zernioTarget && !options.send) {
@@ -1061,6 +1073,14 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
             remoteJid: batch.remoteJid,
           })
         }
+      } else if (carouselPayload && interactivePayload && zernioTarget && !options.send) {
+        sent = await sendCarouselViaZernio({
+          conversationId: zernioTarget.conversationId,
+          bodyText: carouselPayload.bodyText,
+          cards: carouselPayload.cards,
+          fallbackInteractive: interactivePayload,
+          fallbackText: row.text,
+        })
       } else if (interactivePayload && zernioTarget && !options.send) {
         sent = await sendInteractiveViaZernio({
           conversationId: zernioTarget.conversationId,
@@ -1256,15 +1276,17 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
   }
 
   const technicalRollback = technicalFailureKind !== null
-  const nextHistory = resetApplied || privacyLocked
+  const nextHistory = privacyLocked
     ? []
-    : technicalRollback
-      ? cleanHistory
-      : [
-          ...history,
-          { role: 'user' as const, content: userHistoryContent },
-          { role: 'assistant' as const, content: result.reply },
-        ].slice(-12)
+    : resetApplied
+      ? [{ role: 'assistant' as const, content: result.reply }]
+      : technicalRollback
+        ? cleanHistory
+        : [
+            ...history,
+            { role: 'user' as const, content: userHistoryContent },
+            { role: 'assistant' as const, content: result.reply },
+          ].slice(-12)
 
   // LLM2: resumen estructurado sin datos personales después de responder.
   let summaryUpdate: {

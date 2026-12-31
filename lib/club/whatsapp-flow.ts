@@ -1,6 +1,7 @@
 import { prisma } from '@/lib/prisma'
 import { isValidCedula, normalizeCedula } from '@/lib/cedula'
 import type { ZernioCarouselCard, ZernioInteractivePayload } from '@/lib/chatbot/zernio'
+import { resolveBranchBotImageUrl } from '@/lib/chatbot/interactive'
 
 export type ClubMessenger = {
   sendText: (text: string) => Promise<void>
@@ -59,20 +60,6 @@ async function deliverInteractiveOrText(
     return
   }
   await messenger.sendText(fallbackText)
-}
-
-const BRANCH_BOT_IMAGES: Array<{ match: RegExp; file: string }> = [
-  { match: /\b(jaguares|utpl)\b/, file: 'Jaguares bot.webp' },
-  { match: /\bsur\b/, file: 'Sur bot.webp' },
-  { match: /\bcentro\b/, file: 'Centro bot.webp' },
-]
-
-function resolveBranchBotImageUrl(branch: { name: string; code?: string | null }): string | null {
-  const label = `${branch.name} ${branch.code || ''}`.toLowerCase()
-  const found = BRANCH_BOT_IMAGES.find((item) => item.match.test(label))
-  if (!found) return null
-  const baseAppUrl = (process.env.NEXT_PUBLIC_APP_URL || 'https://app.titanusfitness.com').replace(/\/$/, '')
-  return `${baseAppUrl}/${encodeURIComponent(found.file)}`
 }
 
 async function promptBranchSelection(

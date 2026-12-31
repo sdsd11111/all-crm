@@ -1,6 +1,6 @@
 import type { OfficialCatalog } from './catalog'
 import { ENROLLMENT_AHORITA_PAYMENT_URL, getEnrollmentBanks } from './enrollment'
-import type { ZernioInteractivePayload } from './zernio'
+import type { ZernioCarouselCard, ZernioInteractivePayload } from './zernio'
 
 /**
  * Mensajes nativos de WhatsApp para el chatbot (botones, listas y CTA URL).
@@ -37,6 +37,41 @@ export function buildMainMenuInteractive(): ZernioInteractivePayload {
         description: '✅ Pre-inscripción',
       },
     ],
+  }
+}
+
+const BRANCH_BOT_IMAGES: Array<{ match: RegExp; file: string }> = [
+  { match: /\b(jaguares|utpl)\b/, file: 'Jaguares bot.webp' },
+  { match: /\bsur\b/, file: 'Sur bot.webp' },
+  { match: /\bcentro\b/, file: 'Centro bot.webp' },
+]
+
+/** URL pública de la foto de la sede para el carrusel del bot (archivos en dashboard/public). */
+export function resolveBranchBotImageUrl(branch: { name: string; code?: string | null }): string | null {
+  const label = `${branch.name} ${branch.code || ''}`.toLowerCase()
+  const found = BRANCH_BOT_IMAGES.find((item) => item.match.test(label))
+  if (!found) return null
+  const baseAppUrl = (process.env.NEXT_PUBLIC_APP_URL || 'https://app.titanusfitness.com').replace(/\/$/, '')
+  return `${baseAppUrl}/${encodeURIComponent(found.file)}`
+}
+
+/** Carrusel de sedes con foto (2 a 10 sedes y todas con imagen conocida). */
+export function buildBranchCarousel(
+  branches: Array<{ name: string; code?: string | null; isMain?: boolean }>,
+  bodyText: string
+): { bodyText: string; cards: ZernioCarouselCard[] } | null {
+  const usable = branches.filter((branch) => branch?.name?.trim())
+  if (usable.length < 2 || usable.length > 10) return null
+  const images = usable.map((branch) => resolveBranchBotImageUrl(branch))
+  if (!images.every((url): url is string => Boolean(url))) return null
+  return {
+    bodyText,
+    cards: usable.map((branch, idx) => ({
+      imageUrl: images[idx] as string,
+      bodyText: `📍 *Sede ${branch.name.trim()}*${branch.isMain ? '\n👑 Sede Matriz' : ''}`,
+      buttonId: branch.name.trim(),
+      buttonTitle: 'Elegir sede',
+    })),
   }
 }
 
