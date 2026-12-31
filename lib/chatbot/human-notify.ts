@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto'
 import { getChatbotDb } from './db'
 import { sendTextViaEvolution, type EvolutionSendResult } from './evolution-send'
-import { findZernioConversationIdByPhone, sendTextViaZernio } from './zernio'
 
 export type HumanNotifyMode = 'HUMAN' | 'PRIVACY_HOLD' | 'PRIVACY_DELETION' | 'ENROLLMENT'
 
@@ -85,8 +84,6 @@ export async function notifyHumanHandoff(input: {
     summary: input.summary,
   })
   const send = input.send ?? sendTextViaEvolution
-  const apiKey = (env.ZERNIO_API_KEY || '').trim()
-  const accountId = (env.ZERNIO_ACCOUNT_ID || '').trim()
 
   for (const targetPhone of input.phones) {
     const idempotencyKey = createHash('sha256')
@@ -124,28 +121,14 @@ export async function notifyHumanHandoff(input: {
     if (!outbox || outbox.status !== 'PENDING') continue
     if (env.CHATBOT_SEND_ENABLED !== 'true') continue
 
-    let sent: EvolutionSendResult | null = null
-    // En producción el canal activo puede ser Zernio (WhatsApp oficial): intenta por la conversación
-    // existente del número interno antes de caer a Evolution.
-    if (!input.send && apiKey && accountId) {
-      const conversationId = await findZernioConversationIdByPhone(targetPhone, { apiKey, accountId }).catch(() => null)
-      if (conversationId) {
-        const zernioSent = await sendTextViaZernio({ conversationId, text, apiKey, accountId })
-        if (zernioSent.ok) {
-          sent = zernioSent
-        } else {
-          console.error('[chatbot-notify] Zernio no pudo enviar el aviso interno:', zernioSent.error)
-        }
-      }
-    }
-    if (!sent) {
-      sent = await send({
-        tenantId: input.tenantId,
-        instanceName: input.instanceName,
-        phone: targetPhone,
-        text,
-      })
-    }
+    // Los avisos internos a recepción salen siempre por Evolution (instancia del gimnasio),
+    // nunca por Zernio, para no mezclarlos con la conversación del bot.
+    const sent: EvolutionSendResult = await send({
+      tenantId: input.tenantId,
+      instanceName: input.instanceName,
+      phone: targetPhone,
+      text,
+    })
     await db.chatbotOutbox.update({
       where: { id: outbox.id },
       data: sent.ok

@@ -358,7 +358,10 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
   const message = resolvedParts.join('\n').trim().slice(0, CHATBOT_POLICY.maxIncomingTextLength * 4)
   if (!message && !audioFailed) return drop('cancelled_empty_message')
   const enrollmentFlowData = decodeEnrollmentFlowMarker(message)
-  const resetRequested = !enrollmentFlowData && isResetCommand(message)
+  // /reset puede llegar junto a mensajes posteriores en el mismo lote (ej. "/reset\nHola");
+  // si cualquier parte del lote es /reset, se reinicia la conversación.
+  const resetRequested =
+    !enrollmentFlowData && (isResetCommand(message) || rawParts.some((part) => isResetCommand(part)))
 
   // Privacidad: solo los clientes existentes con cédula requieren aceptación previa.
   // Los leads (nombre + teléfono, sin cédula) se atienden normal. El número autorizado
