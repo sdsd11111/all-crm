@@ -142,10 +142,11 @@ async function applyFormOutcome(input: {
     phone: string
   }
   tenantName: string
+  branchName: string
   submittedSummary: string
   processed: FormProcessedResult
 }): Promise<void> {
-  const { db, link, tenantName, submittedSummary, processed } = input
+  const { db, link, tenantName, branchName, submittedSummary, processed } = input
   const now = new Date()
   const reply = processed.reply
   // Efectivo en caja/recepción y derivaciones pasan a atención humana con todos los datos.
@@ -246,6 +247,7 @@ async function applyFormOutcome(input: {
         customerName: customer?.name ?? null,
         customerPhone: link.phone,
         tenantName,
+        branchName,
         mode: processed.kind === 'registered' ? 'ENROLLMENT' : 'HUMAN',
         summary: fullSummary,
         phones,
@@ -412,10 +414,19 @@ export async function POST(req: Request) {
         })
       }
 
+      const formBranch =
+        catalog.branches.find((branch) => branch.id === data.sede) ??
+        catalog.branches.find((branch) => branch.isMain) ??
+        catalog.branches[0] ??
+        null
+      const branchName = formBranch
+        ? `${formBranch.name}${formBranch.isMain && !/matriz/i.test(formBranch.name) ? ' (Matriz)' : ''}`
+        : 'Centro (Matriz)'
       await applyFormOutcome({
         db,
         link,
         tenantName: tenant.name,
+        branchName,
         submittedSummary: buildFormSubmittedSummary(data, catalog),
         processed,
       })

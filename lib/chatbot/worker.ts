@@ -3,7 +3,7 @@ import { Prisma as ChatbotPrisma } from '@/lib/generated/chatbot-client'
 import { prisma } from '@/lib/prisma'
 import { getChatbotDb } from './db'
 import { CHATBOT_POLICY } from './config'
-import { buildOfficialCatalog } from './catalog'
+import { buildOfficialCatalog, detectBranchInText, formatBranchLabel } from './catalog'
 import { DEFAULT_CHATBOT_SETTINGS, validateChatbotSettings } from './settings'
 import { validateGeneralInfo } from './general-info'
 import { generateBotReply, type AiTurn, type BotAiContext, type BotAiResult } from './ai'
@@ -1256,6 +1256,18 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
           buildHandoffSummaryFallback(summaryInput)
         )
       }
+      // Sede de la conversación para dirigir el aviso a la recepción correcta; si no eligió sede, usa la matriz.
+      const recentUserTexts = [...cleanHistory]
+        .reverse()
+        .filter((turn) => turn.role === 'user')
+        .map((turn) => turn.content)
+      const branchCandidates = [message, ...recentUserTexts, storedSummary?.sede ?? '', handoffSummary ?? '']
+      const detectedBranch =
+        branchCandidates
+          .map((text) => detectBranchInText(catalog.branches, text || ''))
+          .find((branch): branch is NonNullable<typeof branch> => Boolean(branch)) ?? null
+      const defaultBranch = catalog.branches.find((branch) => branch.isMain) ?? catalog.branches[0] ?? null
+      const notifyBranchName = formatBranchLabel(detectedBranch ?? defaultBranch)
       try {
         await notifyHumanHandoff({
           tenantId: batch.tenantId,
@@ -1265,6 +1277,7 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
           customerPhone: phone,
           tenantName: tenant.name,
           mode: noticeMode,
+          branchName: notifyBranchName,
           lastMessage: message || null,
           summary: handoffSummary,
           phones: notifyPhones,

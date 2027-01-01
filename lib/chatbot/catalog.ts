@@ -103,6 +103,62 @@ export function resolveBranchByAlias(
   )
 }
 
+const GENERIC_BRANCH_TERMS = ['sede', 'sedes', 'gimnasio', 'titanus', 'club', 'plan', 'planes', 'la', 'las', 'el', 'los', 'de', 'del']
+
+/**
+ * Detecta la sede mencionada en un texto libre (nombre, código o apodo local).
+ * Si se mencionan varias, devuelve la última mencionada.
+ */
+export function detectBranchInText(
+  branches: OfficialBranchCatalog[],
+  raw: string
+): OfficialBranchCatalog | null {
+  const normalized = normalizeAliasText(raw)
+  if (!normalized) return null
+  const padded = ` ${normalized} `
+
+  const fullMatches = branches.filter((branch) => {
+    const name = normalizeAliasText(branch.name)
+    const code = normalizeAliasText(branch.code)
+    return (!!name && padded.includes(` ${name} `)) || (!!code && padded.includes(` ${code} `))
+  })
+  if (fullMatches.length === 1) return fullMatches[0]
+  if (fullMatches.length > 1) {
+    const ranked = fullMatches
+      .map((branch) => {
+        const name = normalizeAliasText(branch.name)
+        const code = normalizeAliasText(branch.code)
+        return {
+          branch,
+          pos: Math.max(
+            name ? padded.lastIndexOf(` ${name} `) : -1,
+            code ? padded.lastIndexOf(` ${code} `) : -1
+          ),
+        }
+      })
+      .sort((a, b) => b.pos - a.pos)
+    return ranked[0]?.branch ?? null
+  }
+
+  const aliasBranch = resolveBranchByAlias(branches, raw)
+  if (aliasBranch) return aliasBranch
+
+  const partialMatches = branches.filter((branch) => {
+    const terms = [normalizeAliasText(branch.name), normalizeAliasText(branch.code)]
+      .flatMap((term) => term.split(' '))
+      .filter((term) => term.length >= 4 && !GENERIC_BRANCH_TERMS.includes(term))
+    return terms.some((term) => padded.includes(` ${term} `))
+  })
+  return partialMatches.length === 1 ? partialMatches[0] : null
+}
+
+/** Nombre visible de la sede para avisos internos (con distinción de matriz). */
+export function formatBranchLabel(branch: { name: string; isMain?: boolean } | null | undefined): string {
+  if (!branch?.name?.trim()) return 'Centro (Matriz)'
+  const name = branch.name.trim()
+  return branch.isMain && !/matriz/i.test(name) ? `${name} (Matriz)` : name
+}
+
 export function formatOfficialPrice(value: unknown): string {
   const numeric = Number(String(value))
   if (!Number.isFinite(numeric) || numeric < 0) {

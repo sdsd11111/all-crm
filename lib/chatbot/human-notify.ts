@@ -9,6 +9,7 @@ export function buildHumanHandoffNotification(input: {
   mode: HumanNotifyMode
   customerName?: string | null
   customerPhone: string
+  branchName?: string | null
   lastMessage?: string | null
   summary?: string | null
 }): string {
@@ -26,6 +27,7 @@ export function buildHumanHandoffNotification(input: {
     `🏋️ ${input.tenantName}`,
     `👤 Cliente: ${input.customerName || 'Cliente'}`,
     `📱 Número: +${input.customerPhone}`,
+    `📍 Sede: ${input.branchName?.trim() || 'Centro (Matriz)'}`,
   ]
   if (input.mode === 'PRIVACY_DELETION') {
     lines.push(
@@ -65,6 +67,7 @@ export async function notifyHumanHandoff(input: {
   customerPhone: string
   tenantName: string
   mode: HumanNotifyMode
+  branchName?: string | null
   lastMessage?: string | null
   summary?: string | null
   phones: string[]
@@ -80,6 +83,7 @@ export async function notifyHumanHandoff(input: {
     mode: input.mode,
     customerName: input.customerName,
     customerPhone: input.customerPhone,
+    branchName: input.branchName,
     lastMessage: input.lastMessage,
     summary: input.summary,
   })
