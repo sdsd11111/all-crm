@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from 'react'
 import axios from 'axios'
+import ClubNotificacionesPanel from '@/components/ClubNotificacionesPanel'
 import {
   Bell,
   CalendarDays,
@@ -876,91 +877,23 @@ export default function ClubConfiguracionBotPage() {
                   )}
 
                   {tab === 'notifications' && (
-                    <div>
-                      <p className="text-xs text-white/60 mb-3">
-                        Números de WhatsApp internos que reciben el aviso cuando el bot deriva a atención humana o privacidad.
-                      </p>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <input
-                          type="tel"
-                          inputMode="numeric"
-                          id="new-human-notify-phone"
-                          className={inputClass + ' compact-input grow-input font-mono'}
-                          value={notifyDraft}
-                          onChange={(event) => {
-                            setNotifyDraft(event.target.value.replace(/\D/g, ''))
-                            setNotifyError('')
-                          }}
-                          onKeyDown={(event) => {
-                            if (event.key === 'Enter') {
-                              event.preventDefault()
-                              addNotifyNumber()
-                            }
-                          }}
-                          maxLength={15}
-                          placeholder="Ej. 593963410409"
-                        />
-                        <button
-                          type="button"
-                          className="compact-btn accent"
-                          disabled={notifyNumbers.length >= 20}
-                          onClick={addNotifyNumber}
-                        >
-                          <Plus size={15} /> Agregar
-                        </button>
-                      </div>
-                      {notifyError && (
-                        <p role="alert" className="mt-1 text-xs text-red-300">
-                          {notifyError}
-                        </p>
-                      )}
-
-                      {notifyNumbers.length === 0 ? (
-                        <p className="mt-3 text-xs text-white/45">Aún no hay números de aviso.</p>
-                      ) : (
-                        <div className="mt-3 space-y-2">
-                          {notifyNumbers.map((number, index) => (
-                            <div key={index} className="flex items-center gap-2">
-                              <input
-                                type="tel"
-                                inputMode="numeric"
-                                className={inputClass + ' compact-input grow-input font-mono'}
-                                maxLength={15}
-                                aria-label={`Número de aviso ${index + 1}`}
-                                value={number}
-                                onChange={(event) => updateNotifyNumber(index, event.target.value)}
-                              />
-                              <button
-                                type="button"
-                                className="compact-icon text-red-300 hover:text-red-200"
-                                aria-label={`Quitar número ${index + 1}`}
-                                title="Quitar número"
-                                onClick={() => removeNotifyNumber(index)}
-                              >
-                                <Trash2 size={16} />
-                              </button>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                      <p className="mt-2 text-xs text-white/50">
-                        Código de país, solo dígitos (ej. 593963410409). Máximo 20 números.
-                      </p>
-                    </div>
+                    <ClubNotificacionesPanel embedded onSaved={() => void load()} />
                   )}
 
-                  <div className="mt-5 border-t border-white/20 pt-4 flex flex-wrap items-center gap-3">
-                    <button type="submit" className="accent" disabled={!dirty || saving}>
-                      <Save size={16} /> {saving ? 'Guardando…' : 'Guardar cambios'}
-                    </button>
-                    <button type="button" className={smallButton} onClick={() => void load()} disabled={saving}>
-                      <RefreshCw size={16} /> Recargar
-                    </button>
-                    <span className="text-xs text-white/60">
-                      v{version}
-                      {dirty ? ' · Sin guardar' : ' · Al día'}
-                    </span>
-                  </div>
+                  {tab !== 'notifications' && (
+                    <div className="mt-5 border-t border-white/20 pt-4 flex flex-wrap items-center gap-3">
+                      <button type="submit" className="accent" disabled={!dirty || saving}>
+                        <Save size={16} /> {saving ? 'Guardando…' : 'Guardar cambios'}
+                      </button>
+                      <button type="button" className={smallButton} onClick={() => void load()} disabled={saving}>
+                        <RefreshCw size={16} /> Recargar
+                      </button>
+                      <span className="text-xs text-white/60">
+                        v{version}
+                        {dirty ? ' · Sin guardar' : ' · Al día'}
+                      </span>
+                    </div>
+                  )}
                 </fieldset>
               </form>
             )}
