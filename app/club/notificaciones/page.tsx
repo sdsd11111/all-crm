@@ -4,12 +4,44 @@ import React, { useEffect, useState } from 'react'
 import axios from 'axios'
 import { Bell, RefreshCw, Save } from 'lucide-react'
 
+type BranchNotifyRow = {
+  id: string
+  name: string
+  code: string
+  isMain: boolean
+  notifyPhones: string[]
+}
+
+function parsePhones(value: string): string[] {
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const part of value.split(/[\n,;]+/)) {
+    const digits = part.replace(/\D/g, '')
+    if (!digits || seen.has(digits)) continue
+    seen.add(digits)
+    result.push(digits)
+  }
+  return result
+}
+
 export default function ClubNotificacionesPage() {
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [version, setVersion] = useState(0)
   const [numbersText, setNumbersText] = useState('')
+  const [branches, setBranches] = useState<BranchNotifyRow[]>([])
+  const [branchTexts, setBranchTexts] = useState<Record<string, string>>({})
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
+
+  function applyResponse(data: any, fallbackVersion: number) {
+    setVersion(Number(data.version) || fallbackVersion)
+    setNumbersText((data.humanNotifyPhones || []).join('\n'))
+    const rows: BranchNotifyRow[] = Array.isArray(data.branches) ? data.branches : []
+    setBranches(rows)
+    const texts: Record<string, string> = {}
+    for (const row of rows) texts[row.id] = (row.notifyPhones || []).join('\n')
+    setBranchTexts(texts)
+  }
 
   async function load() {
     setLoading(true)
@@ -17,8 +49,7 @@ export default function ClubNotificacionesPage() {
     try {
       const res = await axios.get('/api/club/chatbot-notifications')
       if (!res.data?.success) throw new Error(res.data?.error || 'No se pudo cargar la configuración')
-      setVersion(Number(res.data.version) || 0)
-      setNumbersText((res.data.humanNotifyPhones || []).join('\n'))
+      applyResponse(res.data, 0)
     } catch (error: any) {
       setMessage({
         type: 'error',
@@ -38,20 +69,21 @@ export default function ClubNotificacionesPage() {
     setSaving(true)
     setMessage(null)
     try {
-      const phones = numbersText
-        .split(/[\n,;]+/)
-        .map((value) => value.replace(/\D/g, ''))
-        .filter(Boolean)
+      const phones = parsePhones(numbersText)
+      const branchNotifyPhones: Record<string, string[]> = {}
+      for (const branch of branches) {
+        branchNotifyPhones[branch.id] = parsePhones(branchTexts[branch.id] || '')
+      }
       const res = await axios.put('/api/club/chatbot-notifications', {
         version,
         humanNotifyPhones: phones,
+        branchNotifyPhones,
       })
       if (!res.data?.success) throw new Error(res.data?.error || 'No se pudo guardar')
-      setVersion(Number(res.data.version) || version + 1)
-      setNumbersText((res.data.humanNotifyPhones || []).join('\n'))
+      applyResponse(res.data, version + 1)
       setMessage({
         type: 'success',
-        text: 'Números de aviso guardados. Se notificará a estos números cuando una conversación pase a humano o privacidad.',
+        text: 'Números de aviso guardados. Cada sede notificará solo a sus números configurados.',
       })
     } catch (error: any) {
       setMessage({
@@ -72,7 +104,7 @@ export default function ClubNotificacionesPage() {
             Avisos a humanos
           </h1>
           <p className="text-sm text-zinc-400 mt-1">
-            Números de WhatsApp internos que recibirán un aviso cuando el bot derive una conversación a atención humana o privacidad.
+            Configura a qué números de WhatsApp llega el aviso cuando el bot deriva una conversación a recepción, según la sede del cliente.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -108,21 +140,64 @@ export default function ClubNotificacionesPage() {
         </div>
       )}
 
+      <div className="rounded-2xl border border-white/10 bg-[var(--bg-card,#05101C)] p-5 space-y-2">
+        <h2 className="text-xs font-bold uppercase tracking-widest text-zinc-300">
+          Números por sede
+        </h2>
+        <p className="text-xs text-zinc-500">
+          Si un cliente consulta o elige una sede y se deriva, el aviso llega solo a los números de esa sede. Si nunca eligió sede, se usa la sede matriz (Centro). Si una sede queda vacía, se usan los números por defecto de abajo.
+        </p>
+      </div>
+
+      {branches.map((branch) => (
+        <div
+          key={branch.id}
+          className="rounded-2xl border border-white/10 bg-[var(--bg-card,#05101C)] p-5 space-y-3"
+        >
+          <label
+            htmlFor={`notify-branch-${branch.id}`}
+            className="block text-xs font-bold uppercase tracking-widest text-zinc-300"
+          >
+            Sede {branch.name}
+            {branch.isMain ? ' (Matriz)' : ''}
+            {branch.isMain ? (
+              <span className="ml-2 normal-case tracking-normal font-normal text-zinc-500">
+                · sede por defecto si no eligen sede
+              </span>
+            ) : null}
+          </label>
+          <textarea
+            id={`notify-branch-${branch.id}`}
+            value={branchTexts[branch.id] || ''}
+            onChange={(event) =>
+              setBranchTexts((current) => ({ ...current, [branch.id]: event.target.value }))
+            }
+            rows={2}
+            disabled={loading || saving}
+            placeholder={'Ej.\n593967491847'}
+            className="w-full bg-zinc-900 border border-white/10 rounded-xl px-4 py-3 text-sm text-white font-mono focus:outline-none focus:border-[var(--color-primary,#00F5D4)]"
+          />
+          <p className="text-xs text-zinc-500">
+            Números que reciben los avisos de esta sede (uno por línea o separados por coma).
+          </p>
+        </div>
+      ))}
+
       <div className="rounded-2xl border border-white/10 bg-[var(--bg-card,#05101C)] p-5 space-y-3">
         <label htmlFor="human-notify-phones" className="block text-xs font-bold uppercase tracking-widest text-zinc-400">
-          Números de aviso (uno por línea o separados por coma)
+          Números por defecto (si una sede no tiene números propios)
         </label>
         <textarea
           id="human-notify-phones"
           value={numbersText}
           onChange={(event) => setNumbersText(event.target.value)}
-          rows={5}
+          rows={4}
           disabled={loading || saving}
           placeholder={'Ej.\n593963410409'}
           className="w-full bg-zinc-900 border border-white/10 rounded-xl px-4 py-3 text-sm text-white font-mono focus:outline-none focus:border-[var(--color-primary,#00F5D4)]"
         />
         <p className="text-xs text-zinc-500">
-          Usa número completo con código de país, solo dígitos (ej. 593963410409). El aviso se envía desde la instancia de WhatsApp del gimnasio a estos números.
+          Usa número completo con código de país, solo dígitos (ej. 593963410409). El aviso se envía por Evolution (instancia del gimnasio).
         </p>
       </div>
     </div>

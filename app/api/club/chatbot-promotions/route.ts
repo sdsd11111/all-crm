@@ -6,6 +6,7 @@ import {
   DEFAULT_CHATBOT_SETTINGS,
   defaultBranchSettings,
   parseChatbotSettingsUpdate,
+  preserveBranchNotifyPhones,
   validateChatbotSettings,
   type BranchSettings,
   type ChatbotSettings,
@@ -131,7 +132,8 @@ export async function PUT(req: Request) {
       bodyRecord && !('humanNotifyPhones' in bodyRecord) && existing?.humanNotifyPhones != null
         ? { ...bodyRecord, humanNotifyPhones: existing.humanNotifyPhones }
         : body
-    const parsed = parseChatbotSettingsUpdate(bodyForParse, branches.map((branch) => branch.id))
+    const preservedBody = preserveBranchNotifyPhones(bodyForParse, existing?.branches)
+    const parsed = parseChatbotSettingsUpdate(preservedBody, branches.map((branch) => branch.id))
     if (!parsed.ok) {
       return NextResponse.json(
         { success: false, error: parsed.errors[0] || 'Configuración inválida', details: parsed.errors },

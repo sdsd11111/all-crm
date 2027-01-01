@@ -63,6 +63,14 @@ export async function GET(req: Request) {
       success: true,
       version,
       humanNotifyPhones: settings.humanNotifyPhones,
+      branches: branches.map((branch) => ({
+        id: branch.id,
+        name: branch.name,
+        code: branch.code,
+        isMain: branch.isMain,
+        notifyPhones:
+          settings.branches.find((item) => item.branchId === branch.id)?.notifyPhones ?? [],
+      })),
     })
   } catch (error: any) {
     return NextResponse.json(
@@ -98,10 +106,32 @@ export async function PUT(req: Request) {
       current = mergeWithActiveBranches(branches, DEFAULT_CHATBOT_SETTINGS)
     }
 
+    const branchPhonesInput =
+      input.branchNotifyPhones &&
+      typeof input.branchNotifyPhones === 'object' &&
+      !Array.isArray(input.branchNotifyPhones)
+        ? (input.branchNotifyPhones as Record<string, unknown>)
+        : null
+    const activeBranchIds = new Set(branches.map((branch) => branch.id))
+    if (branchPhonesInput) {
+      for (const branchId of Object.keys(branchPhonesInput)) {
+        if (!activeBranchIds.has(branchId)) {
+          return NextResponse.json(
+            { success: false, error: 'La sede indicada no pertenece a la empresa o está inactiva' },
+            { status: 400 }
+          )
+        }
+      }
+    }
+    const nextBranches = current.branches.map((branch) => {
+      const rawPhones = branchPhonesInput?.[branch.branchId]
+      return rawPhones === undefined ? branch : { ...branch, notifyPhones: rawPhones }
+    })
+
     const parsed = parseChatbotSettingsUpdate(
       {
         version: input.version,
-        branches: current.branches,
+        branches: nextBranches,
         humanNotifyPhones: input.humanNotifyPhones ?? [],
       },
       branches.map((branch) => branch.id)
@@ -170,7 +200,18 @@ export async function PUT(req: Request) {
       version = existing.version + 1
     }
 
-    if (JSON.stringify(current.humanNotifyPhones) !== JSON.stringify(nextPhones)) {
+    const nextBranchNotify = parsed.value.settings.branches.map((branch) => ({
+      branchId: branch.branchId,
+      notifyPhones: branch.notifyPhones,
+    }))
+    const beforeBranchNotify = current.branches.map((branch) => ({
+      branchId: branch.branchId,
+      notifyPhones: branch.notifyPhones,
+    }))
+    if (
+      JSON.stringify(current.humanNotifyPhones) !== JSON.stringify(nextPhones) ||
+      JSON.stringify(beforeBranchNotify) !== JSON.stringify(nextBranchNotify)
+    ) {
       const actorType = normalizeGymRole(ctx.role) ?? 'OWNER'
       await recordAudit({
         tenantId: ctx.tenantId,
@@ -183,11 +224,25 @@ export async function PUT(req: Request) {
           beforeCount: current.humanNotifyPhones.length,
           afterCount: nextPhones.length,
           phones: nextPhones,
+          branchNotifyPhones: nextBranchNotify,
         },
       })
     }
 
-    return NextResponse.json({ success: true, version, humanNotifyPhones: nextPhones })
+    return NextResponse.json({
+      success: true,
+      version,
+      humanNotifyPhones: nextPhones,
+      branches: branches.map((branch) => ({
+        id: branch.id,
+        name: branch.name,
+        code: branch.code,
+        isMain: branch.isMain,
+        notifyPhones:
+          parsed.value.settings.branches.find((item) => item.branchId === branch.id)?.notifyPhones ??
+          [],
+      })),
+    })
   } catch (error: any) {
     return NextResponse.json(
       { success: false, error: error?.message || 'No se pudo guardar la configuración' },

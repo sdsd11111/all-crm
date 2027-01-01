@@ -7,6 +7,7 @@ import { recordAudit } from '@/lib/audit'
 import {
   DEFAULT_CHATBOT_SETTINGS,
   parseChatbotSettingsUpdate,
+  preserveBranchNotifyPhones,
   validateChatbotSettings,
 } from '@/lib/chatbot/settings'
 
@@ -76,7 +77,8 @@ export async function PUT(req: Request) {
       bodyRecord && !('humanNotifyPhones' in bodyRecord) && existing?.humanNotifyPhones != null
         ? { ...bodyRecord, humanNotifyPhones: existing.humanNotifyPhones }
         : body
-    const parsed = parseChatbotSettingsUpdate(bodyForParse, branches.map((branch) => branch.id))
+    const preservedBody = preserveBranchNotifyPhones(bodyForParse, existing?.branches)
+    const parsed = parseChatbotSettingsUpdate(preservedBody, branches.map((branch) => branch.id))
     if (!parsed.ok) {
       throw new ChatbotHttpError(400, 'Configuración inválida', parsed.errors)
     }

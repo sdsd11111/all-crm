@@ -38,6 +38,8 @@ export type BranchSettings = {
   exceptions: ScheduleException[]
   promotions: BranchPromotion[]
   classes: ClassSchedule[]
+  /** Números internos que reciben los avisos de esta sede (si está vacío se usan los generales). */
+  notifyPhones: string[]
 }
 
 /**
@@ -71,6 +73,7 @@ export function defaultBranchSettings(branchId: string): BranchSettings {
     exceptions: [],
     promotions: [],
     classes: [],
+    notifyPhones: [],
   }
 }
 
@@ -125,7 +128,10 @@ function validateBranchSettings(
   errors: string[]
 ): BranchSettings {
   const branchId = isPlainObject(input) && typeof input.branchId === 'string' ? input.branchId.trim() : ''
-  if (!isPlainObject(input) || !hasOnlyKeys(input, ['branchId', 'hours', 'exceptions', 'promotions', 'classes'])) {
+  if (
+    !isPlainObject(input) ||
+    !hasOnlyKeys(input, ['branchId', 'hours', 'exceptions', 'promotions', 'classes', 'notifyPhones'])
+  ) {
     errors.push('Sede: la configuración contiene campos no permitidos')
   }
   if (!branchId || branchId.length > 100) {
@@ -251,25 +257,35 @@ function validateBranchSettings(
     }
   }
 
-  return { branchId, hours, exceptions, promotions, classes }
+  const notifyPhones = validateNotifyPhoneList(
+    record.notifyPhones,
+    `Números de aviso de la sede`,
+    errors
+  )
+
+  return { branchId, hours, exceptions, promotions, classes, notifyPhones }
 }
 
-function validateHumanNotifyPhones(value: unknown, errors: string[]): string[] {
+function validateNotifyPhoneList(
+  value: unknown,
+  label: string,
+  errors: string[]
+): string[] {
   if (value === undefined || value === null) return []
   if (!Array.isArray(value) || value.length > 20) {
-    errors.push('Números de aviso: máximo 20 números por empresa')
+    errors.push(`${label}: máximo 20 números`)
     return []
   }
   const result: string[] = []
   const seen = new Set<string>()
   for (const item of value) {
     if (typeof item !== 'string' && typeof item !== 'number') {
-      errors.push('Números de aviso: cada número debe ser texto')
+      errors.push(`${label}: cada número debe ser texto`)
       continue
     }
     const digits = String(item).replace(/\D/g, '')
     if (!/^\d{7,15}$/.test(digits)) {
-      errors.push(`Números de aviso: "${String(item).slice(0, 30)}" no es un número válido (7 a 15 dígitos)`)
+      errors.push(`${label}: "${String(item).slice(0, 30)}" no es un número válido (7 a 15 dígitos)`)
       continue
     }
     if (seen.has(digits)) continue
@@ -277,6 +293,22 @@ function validateHumanNotifyPhones(value: unknown, errors: string[]): string[] {
     result.push(digits)
   }
   return result
+}
+
+function validateHumanNotifyPhones(value: unknown, errors: string[]): string[] {
+  return validateNotifyPhoneList(value, 'Números de aviso', errors)
+}
+
+/** Números que reciben el aviso de una sede; si la sede no tiene propios, usa los generales. */
+export function resolveNotifyPhonesForBranch(
+  settings: ChatbotSettings,
+  branchId?: string | null
+): string[] {
+  if (branchId) {
+    const branch = settings.branches.find((item) => item.branchId === branchId)
+    if (branch && branch.notifyPhones.length > 0) return branch.notifyPhones
+  }
+  return settings.humanNotifyPhones
 }
 
 export function validateChatbotSettings(
@@ -305,6 +337,28 @@ export function validateChatbotSettings(
 
   if (errors.length > 0) return { ok: false, errors }
   return { ok: true, value: { branches, humanNotifyPhones } }
+}
+
+/**
+ * Si el cliente que guarda configuración (ej. landing) no envía `notifyPhones` por sede,
+ * conserva los números de aviso ya guardados para no borrarlos.
+ */
+export function preserveBranchNotifyPhones(input: unknown, existingBranches: unknown): unknown {
+  if (!isPlainObject(input) || !Array.isArray(input.branches)) return input
+  const existingParsed = validateChatbotSettings({ branches: existingBranches })
+  if (!existingParsed.ok) return input
+  const existingByBranch = new Map(
+    existingParsed.value.branches.map((branch) => [branch.branchId, branch.notifyPhones])
+  )
+  return {
+    ...input,
+    branches: input.branches.map((item) => {
+      if (!isPlainObject(item) || 'notifyPhones' in item) return item
+      const branchId = typeof item.branchId === 'string' ? item.branchId : ''
+      const phones = existingByBranch.get(branchId)
+      return phones && phones.length > 0 ? { ...item, notifyPhones: phones } : item
+    }),
+  }
 }
 
 export function parseChatbotSettingsUpdate(

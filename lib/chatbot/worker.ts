@@ -4,7 +4,7 @@ import { prisma } from '@/lib/prisma'
 import { getChatbotDb } from './db'
 import { CHATBOT_POLICY } from './config'
 import { buildOfficialCatalog, detectBranchInText, formatBranchLabel } from './catalog'
-import { DEFAULT_CHATBOT_SETTINGS, validateChatbotSettings } from './settings'
+import { DEFAULT_CHATBOT_SETTINGS, resolveNotifyPhonesForBranch, validateChatbotSettings } from './settings'
 import { validateGeneralInfo } from './general-info'
 import { generateBotReply, type AiTurn, type BotAiContext, type BotAiResult } from './ai'
 import { isResetCommand } from './classifier'
@@ -1227,47 +1227,48 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
   // Aviso a los números internos configurados cuando la conversación pasa a atención humana/privacidad
   // o cuando se registra una pre-inscripción (en ese caso el bot sigue activo).
   if (staffNoticeSummary || handoffMode === 'HUMAN' || handoffMode === 'PRIVACY_HOLD') {
-    const notifyPhones = settings.humanNotifyPhones ?? []
-    if (notifyPhones.length > 0) {
-      const recentUserMessages = [
-        ...cleanHistory
-          .filter((turn) => turn.role === 'user')
-          .map((turn) => turn.content),
-        ...(message ? [message] : []),
-      ]
-      const lastAssistantReply =
-        [...cleanHistory].reverse().find((turn) => turn.role === 'assistant')?.content ?? null
-      const noticeMode = staffNoticeSummary
-        ? ('ENROLLMENT' as const)
-        : handoffMode === 'PRIVACY_HOLD' && manualIncidentReason === 'baja_privacidad_confirmada'
-          ? ('PRIVACY_DELETION' as const)
-          : (handoffMode as 'HUMAN' | 'PRIVACY_HOLD')
-      let handoffSummary: string | null = staffNoticeSummary ?? result.handoffSummary ?? null
-      if (!staffNoticeSummary && noticeMode === 'HUMAN' && !handoffSummary) {
-        const summaryInput: HandoffSummaryInput = {
-          tenantName: tenant.name,
-          messages: recentUserMessages,
-          lastMessage: message || null,
-          lastAssistantReply,
-          previousSummary: storedSummary,
-        }
-        const summarizeHandoff = options.summarizeHandoff ?? generateHandoffSummary
-        handoffSummary = await summarizeHandoff(summaryInput).catch(() =>
-          buildHandoffSummaryFallback(summaryInput)
-        )
-      }
-      // Sede de la conversación para dirigir el aviso a la recepción correcta; si no eligió sede, usa la matriz.
-      const recentUserTexts = [...cleanHistory]
-        .reverse()
+    const recentUserMessages = [
+      ...cleanHistory
         .filter((turn) => turn.role === 'user')
-        .map((turn) => turn.content)
-      const branchCandidates = [message, ...recentUserTexts, storedSummary?.sede ?? '', handoffSummary ?? '']
-      const detectedBranch =
-        branchCandidates
-          .map((text) => detectBranchInText(catalog.branches, text || ''))
-          .find((branch): branch is NonNullable<typeof branch> => Boolean(branch)) ?? null
-      const defaultBranch = catalog.branches.find((branch) => branch.isMain) ?? catalog.branches[0] ?? null
-      const notifyBranchName = formatBranchLabel(detectedBranch ?? defaultBranch)
+        .map((turn) => turn.content),
+      ...(message ? [message] : []),
+    ]
+    const lastAssistantReply =
+      [...cleanHistory].reverse().find((turn) => turn.role === 'assistant')?.content ?? null
+    const noticeMode = staffNoticeSummary
+      ? ('ENROLLMENT' as const)
+      : handoffMode === 'PRIVACY_HOLD' && manualIncidentReason === 'baja_privacidad_confirmada'
+        ? ('PRIVACY_DELETION' as const)
+        : (handoffMode as 'HUMAN' | 'PRIVACY_HOLD')
+    let handoffSummary: string | null = staffNoticeSummary ?? result.handoffSummary ?? null
+    if (!staffNoticeSummary && noticeMode === 'HUMAN' && !handoffSummary) {
+      const summaryInput: HandoffSummaryInput = {
+        tenantName: tenant.name,
+        messages: recentUserMessages,
+        lastMessage: message || null,
+        lastAssistantReply,
+        previousSummary: storedSummary,
+      }
+      const summarizeHandoff = options.summarizeHandoff ?? generateHandoffSummary
+      handoffSummary = await summarizeHandoff(summaryInput).catch(() =>
+        buildHandoffSummaryFallback(summaryInput)
+      )
+    }
+    // Sede de la conversación para dirigir el aviso a la recepción correcta; si no eligió sede, usa la matriz.
+    const recentUserTexts = [...cleanHistory]
+      .reverse()
+      .filter((turn) => turn.role === 'user')
+      .map((turn) => turn.content)
+    const branchCandidates = [message, ...recentUserTexts, storedSummary?.sede ?? '', handoffSummary ?? '']
+    const detectedBranch =
+      branchCandidates
+        .map((text) => detectBranchInText(catalog.branches, text || ''))
+        .find((branch): branch is NonNullable<typeof branch> => Boolean(branch)) ?? null
+    const defaultBranch = catalog.branches.find((branch) => branch.isMain) ?? catalog.branches[0] ?? null
+    const branchForNotice = detectedBranch ?? defaultBranch
+    const notifyBranchName = formatBranchLabel(branchForNotice)
+    const notifyPhones = resolveNotifyPhonesForBranch(settings, branchForNotice?.id ?? null)
+    if (notifyPhones.length > 0) {
       try {
         await notifyHumanHandoff({
           tenantId: batch.tenantId,

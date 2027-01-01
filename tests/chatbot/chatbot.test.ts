@@ -1,10 +1,16 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { CHATBOT_POLICY } from '../../lib/chatbot/config'
-import { buildOfficialCatalog, planAppliesToBranch, formatOfficialPrice } from '../../lib/chatbot/catalog'
+import {
+  buildOfficialCatalog,
+  detectBranchInText,
+  planAppliesToBranch,
+  formatOfficialPrice,
+} from '../../lib/chatbot/catalog'
 import {
   DEFAULT_CHATBOT_SETTINGS,
   parseChatbotSettingsUpdate,
+  resolveNotifyPhonesForBranch,
   validateChatbotSettings,
   type ChatbotSettings,
 } from '../../lib/chatbot/settings'
@@ -189,6 +195,7 @@ const settings: ChatbotSettings = {
         { title: 'Semana demo', description: 'Promoción informativa de prueba', startDate: '2026-12-01', endDate: '2026-12-07', active: true },
       ],
       classes: [],
+      notifyPhones: [],
     },
     {
       branchId: 'b-sur',
@@ -196,6 +203,7 @@ const settings: ChatbotSettings = {
       exceptions: [],
       promotions: [],
       classes: [],
+      notifyPhones: [],
     },
     {
       branchId: 'b-jag',
@@ -203,6 +211,7 @@ const settings: ChatbotSettings = {
       exceptions: [],
       promotions: [],
       classes: [],
+      notifyPhones: [],
     },
   ],
   humanNotifyPhones: [],
@@ -399,6 +408,21 @@ test('configuración del bot: solo horarios por sede; rechaza cualquier otro cam
     humanNotifyPhones: ['abc'],
   })
   assert.equal(notifyBad.ok, false)
+
+  // Números de aviso por sede: si la sede tiene propios, se usan solo esos; si no, los generales.
+  const branchNotify = validateChatbotSettings({
+    branches: [{ ...settings.branches[0], notifyPhones: ['593967491847'] }, ...settings.branches.slice(1)],
+    humanNotifyPhones: ['593963410409'],
+  })
+  assert.equal(branchNotify.ok, true)
+  if (branchNotify.ok) {
+    assert.deepEqual(branchNotify.value.branches[0].notifyPhones, ['593967491847'])
+    assert.deepEqual(resolveNotifyPhonesForBranch(branchNotify.value, 'b-centro'), ['593967491847'])
+    assert.deepEqual(resolveNotifyPhonesForBranch(branchNotify.value, 'b-sur'), ['593963410409'])
+  }
+  assert.equal(detectBranchInText(baseCatalog.branches, 'Sede Sur')?.name, 'Sur')
+  assert.equal(detectBranchInText(baseCatalog.branches, 'la técnica')?.name, 'Jaguares')
+  assert.equal(detectBranchInText(baseCatalog.branches, 'quiero info')?.name, undefined)
 })
 
 test('número autorizado: whitelist, comandos /corregir /correcciones /borrar y límites', async () => {

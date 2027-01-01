@@ -27,7 +27,7 @@ import { buildEnrollmentPaymentCta } from '@/lib/chatbot/interactive'
 import { isCedulaTakenByOther, syncEnrollmentCustomer } from '@/lib/chatbot/enrollment-sync'
 import { notifyHumanHandoff } from '@/lib/chatbot/human-notify'
 import { logChatbotIncident } from '@/lib/chatbot/incidents'
-import { validateChatbotSettings } from '@/lib/chatbot/settings'
+import { resolveNotifyPhonesForBranch, validateChatbotSettings } from '@/lib/chatbot/settings'
 
 export const dynamic = 'force-dynamic'
 
@@ -80,7 +80,11 @@ async function loadCatalog(tenantId: string, currency: string) {
   return buildOfficialCatalog(plans, branches, currency || 'USD')
 }
 
-async function loadNotifyPhones(db: ChatbotDb, tenantId: string): Promise<string[]> {
+async function loadNotifyPhones(
+  db: ChatbotDb,
+  tenantId: string,
+  branchId?: string | null
+): Promise<string[]> {
   const row = await db.chatbotSettings
     .findUnique({
       where: { tenantId },
@@ -92,7 +96,7 @@ async function loadNotifyPhones(db: ChatbotDb, tenantId: string): Promise<string
     branches: row.branches,
     humanNotifyPhones: row.humanNotifyPhones ?? undefined,
   })
-  return parsed.ok ? parsed.value.humanNotifyPhones : []
+  return parsed.ok ? resolveNotifyPhonesForBranch(parsed.value, branchId) : []
 }
 
 function buildFormSubmittedSummary(
@@ -142,11 +146,12 @@ async function applyFormOutcome(input: {
     phone: string
   }
   tenantName: string
+  branchId: string | null
   branchName: string
   submittedSummary: string
   processed: FormProcessedResult
 }): Promise<void> {
-  const { db, link, tenantName, branchName, submittedSummary, processed } = input
+  const { db, link, tenantName, branchId, branchName, submittedSummary, processed } = input
   const now = new Date()
   const reply = processed.reply
   // Efectivo en caja/recepción y derivaciones pasan a atención humana con todos los datos.
@@ -226,7 +231,7 @@ async function applyFormOutcome(input: {
   }
 
   if (processed.kind === 'registered' || processed.kind === 'handoff') {
-    const phones = await loadNotifyPhones(db, link.tenantId)
+    const phones = await loadNotifyPhones(db, link.tenantId, branchId)
     if (phones.length > 0) {
       const customer = await prisma.customer
         .findFirst({
@@ -426,6 +431,7 @@ export async function POST(req: Request) {
         db,
         link,
         tenantName: tenant.name,
+        branchId: formBranch?.id ?? null,
         branchName,
         submittedSummary: buildFormSubmittedSummary(data, catalog),
         processed,
