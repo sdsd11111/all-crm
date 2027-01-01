@@ -3,6 +3,9 @@ import { prisma } from '@/lib/prisma'
 import { registerOutgoingHumanMessage, routeIncomingMessageToChatbot } from '@/lib/chatbot/ingress'
 import { encodeEnrollmentFlowMarker } from '@/lib/chatbot/enrollment-flow'
 import { handleClubIncomingMessage } from '@/lib/club/whatsapp-flow'
+import { getChatbotDb } from '@/lib/chatbot/db'
+import { recordStaffNoticeReply } from '@/lib/chatbot/human-notify'
+import { isNotifyRecipientPhone, validateChatbotSettings } from '@/lib/chatbot/settings'
 import {
   buildSharedLocationText,
   buildZernioRemoteJid,
@@ -148,6 +151,30 @@ export async function POST(req: Request) {
   const phone = rawPhone ? normalizePhoneDigits(rawPhone) : ''
   if (!conversationId || !phone) {
     return NextResponse.json({ status: 'ignored_missing_target' })
+  }
+
+  // Si un número de recepción responde a un aviso interno pendiente, se registra la respuesta
+  // y cuánto tardó; ese mensaje no pasa al bot ni al flujo Club.
+  if (!isOutbound && phone) {
+    try {
+      const settingsRow = await getChatbotDb().chatbotSettings.findUnique({
+        where: { tenantId: tenant.id },
+      })
+      if (settingsRow) {
+        const parsedSettings = validateChatbotSettings({
+          branches: settingsRow.branches,
+          humanNotifyPhones: settingsRow.humanNotifyPhones ?? undefined,
+        })
+        if (parsedSettings.ok && isNotifyRecipientPhone(parsedSettings.value, phone)) {
+          const replyResult = await recordStaffNoticeReply({ tenantId: tenant.id, phone })
+          if (replyResult.recorded) {
+            return NextResponse.json({ status: 'staff_reply_recorded' })
+          }
+        }
+      }
+    } catch (error) {
+      console.error('[ZernioWebhook] Error registrando respuesta de recepción:', error)
+    }
   }
 
   if (!isZernioPhoneAllowed(phone)) {

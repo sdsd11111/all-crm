@@ -243,3 +243,25 @@ model ChatbotIncidentLog {
   @@index([conversationKey, createdAt])
   @@index([kind])
 }
+
+// Avisos de derivación enviados a recepción (por persona/sede) y respuesta registrada.
+model ChatbotStaffNotice {
+  id              String    @id @default(uuid())
+  tenantId        String    @db.VarChar(191)
+  branchId        String?   @db.VarChar(191)
+  branchName      String    @db.VarChar(120)
+  staffName       String?   @db.VarChar(120)
+  staffPhone      String    @db.VarChar(20)
+  customerName    String?   @db.VarChar(160)
+  customerPhone   String    @db.VarChar(20)
+  mode            String    @db.VarChar(30)
+  status          String    @db.VarChar(20)
+  error           String?   @db.Text
+  sentAt          DateTime  @default(now())
+  answeredAt      DateTime?
+  responseSeconds Int?
+  createdAt       DateTime  @default(now())
+
+  @@index([tenantId, sentAt])
+  @@index([staffPhone, answeredAt])
+}

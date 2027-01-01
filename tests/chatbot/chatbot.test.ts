@@ -11,6 +11,7 @@ import {
   DEFAULT_CHATBOT_SETTINGS,
   parseChatbotSettingsUpdate,
   resolveNotifyPhonesForBranch,
+  resolveNotifyRecipients,
   validateChatbotSettings,
   type ChatbotSettings,
 } from '../../lib/chatbot/settings'
@@ -196,6 +197,7 @@ const settings: ChatbotSettings = {
       ],
       classes: [],
       notifyPhones: [],
+      notifyStaff: [],
     },
     {
       branchId: 'b-sur',
@@ -204,6 +206,7 @@ const settings: ChatbotSettings = {
       promotions: [],
       classes: [],
       notifyPhones: [],
+      notifyStaff: [],
     },
     {
       branchId: 'b-jag',
@@ -212,6 +215,7 @@ const settings: ChatbotSettings = {
       promotions: [],
       classes: [],
       notifyPhones: [],
+      notifyStaff: [],
     },
   ],
   humanNotifyPhones: [],
@@ -423,6 +427,35 @@ test('configuración del bot: solo horarios por sede; rechaza cualquier otro cam
   assert.equal(detectBranchInText(baseCatalog.branches, 'Sede Sur')?.name, 'Sur')
   assert.equal(detectBranchInText(baseCatalog.branches, 'la técnica')?.name, 'Jaguares')
   assert.equal(detectBranchInText(baseCatalog.branches, 'quiero info')?.name, undefined)
+
+  // Recepcionistas con turno (hora Ecuador): solo recibe quien está de turno ahora.
+  const withStaff = validateChatbotSettings({
+    branches: [
+      {
+        ...settings.branches[0],
+        notifyStaff: [
+          { id: 's1', name: 'Juan', phone: '593967491847', days: [0, 1, 2, 3, 4], start: '05:00', end: '13:00', active: true },
+          { id: 's2', name: 'Ana', phone: '593963410409', days: [0, 1, 2, 3, 4], start: '13:00', end: '22:00', active: true },
+        ],
+      },
+      ...settings.branches.slice(1),
+    ],
+    humanNotifyPhones: ['593985234389'],
+  })
+  assert.equal(withStaff.ok, true)
+  if (withStaff.ok) {
+    // Lunes 10:00 y 15:00 hora Ecuador (UTC-5)
+    assert.deepEqual(resolveNotifyRecipients(withStaff.value, 'b-centro', new Date('2027-01-04T15:00:00Z')), [
+      { phone: '593967491847', name: 'Juan' },
+    ])
+    assert.deepEqual(resolveNotifyRecipients(withStaff.value, 'b-centro', new Date('2027-01-04T20:00:00Z')), [
+      { phone: '593963410409', name: 'Ana' },
+    ])
+    // Fuera de turno y sin números propios de sede: usa los generales.
+    assert.deepEqual(resolveNotifyRecipients(withStaff.value, 'b-centro', new Date('2027-01-05T04:00:00Z')), [
+      { phone: '593985234389', name: null },
+    ])
+  }
 })
 
 test('número autorizado: whitelist, comandos /corregir /correcciones /borrar y límites', async () => {

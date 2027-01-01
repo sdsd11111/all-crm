@@ -67,10 +67,13 @@ export async function notifyHumanHandoff(input: {
   customerPhone: string
   tenantName: string
   mode: HumanNotifyMode
+  branchId?: string | null
   branchName?: string | null
   lastMessage?: string | null
   summary?: string | null
   phones: string[]
+  /** Nombre de la persona de recepción por número (si corresponde a una persona registrada). */
+  recipientNames?: Record<string, string | null>
   idempotencySeed: string
   send?: (input: { tenantId: string; instanceName: string; phone: string; text: string }) => Promise<EvolutionSendResult>
   env?: Record<string, string | undefined>
@@ -148,5 +151,57 @@ export async function notifyHumanHandoff(input: {
             lastError: sent.error ?? null,
           },
     })
+    try {
+      await db.chatbotStaffNotice.create({
+        data: {
+          tenantId: input.tenantId,
+          branchId: input.branchId ?? null,
+          branchName: input.branchName?.trim() || 'Centro (Matriz)',
+          staffName: input.recipientNames?.[targetPhone] ?? null,
+          staffPhone: targetPhone,
+          customerName: input.customerName ?? null,
+          customerPhone: input.customerPhone,
+          mode: input.mode,
+          status: sent.ok ? 'SENT' : sent.uncertain ? 'UNCERTAIN' : 'FAILED',
+          error: sent.ok ? null : sent.error ?? null,
+          sentAt: new Date(),
+        },
+      })
+    } catch (noticeError) {
+      console.error('[chatbot-notify] No se pudo guardar el historial del aviso:', (noticeError as Error).message)
+    }
   }
+}
+
+/**
+ * Registra la respuesta de una persona de recepción a un aviso reciente (últimas 24 h)
+ * y calcula cuánto tardó en contestar. Devuelve si se encontró un aviso pendiente.
+ */
+export async function recordStaffNoticeReply(input: {
+  tenantId: string
+  phone: string
+  now?: Date
+}): Promise<{ recorded: boolean }> {
+  const digits = input.phone.replace(/\D/g, '')
+  if (!digits) return { recorded: false }
+  const db = getChatbotDb()
+  const now = input.now ?? new Date()
+  const since = new Date(now.getTime() - 24 * 60 * 60 * 1000)
+  const notice = await db.chatbotStaffNotice.findFirst({
+    where: {
+      tenantId: input.tenantId,
+      staffPhone: digits,
+      answeredAt: null,
+      sentAt: { gte: since },
+    },
+    orderBy: { sentAt: 'desc' },
+    select: { id: true, sentAt: true },
+  })
+  if (!notice) return { recorded: false }
+  const responseSeconds = Math.max(0, Math.round((now.getTime() - notice.sentAt.getTime()) / 1000))
+  await db.chatbotStaffNotice.update({
+    where: { id: notice.id },
+    data: { answeredAt: now, responseSeconds },
+  })
+  return { recorded: true }
 }

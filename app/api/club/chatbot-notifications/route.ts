@@ -59,17 +59,41 @@ export async function GET(req: Request) {
       settings = parsed.value
     }
     settings = mergeWithActiveBranches(branches, settings)
+    const notices = await db.chatbotStaffNotice
+      .findMany({
+        where: { tenantId: ctx.tenantId },
+        orderBy: { sentAt: 'desc' },
+        take: 50,
+      })
+      .catch(() => [])
     return NextResponse.json({
       success: true,
       version,
       humanNotifyPhones: settings.humanNotifyPhones,
-      branches: branches.map((branch) => ({
-        id: branch.id,
-        name: branch.name,
-        code: branch.code,
-        isMain: branch.isMain,
-        notifyPhones:
-          settings.branches.find((item) => item.branchId === branch.id)?.notifyPhones ?? [],
+      branches: branches.map((branch) => {
+        const branchSettings = settings.branches.find((item) => item.branchId === branch.id)
+        return {
+          id: branch.id,
+          name: branch.name,
+          code: branch.code,
+          isMain: branch.isMain,
+          notifyPhones: branchSettings?.notifyPhones ?? [],
+          notifyStaff: branchSettings?.notifyStaff ?? [],
+        }
+      }),
+      notices: notices.map((notice) => ({
+        id: notice.id,
+        branchName: notice.branchName,
+        staffName: notice.staffName,
+        staffPhone: notice.staffPhone,
+        customerName: notice.customerName,
+        customerPhone: notice.customerPhone,
+        mode: notice.mode,
+        status: notice.status,
+        error: notice.error,
+        sentAt: notice.sentAt,
+        answeredAt: notice.answeredAt,
+        responseSeconds: notice.responseSeconds,
       })),
     })
   } catch (error: any) {
@@ -123,9 +147,29 @@ export async function PUT(req: Request) {
         }
       }
     }
+    const branchStaffInput =
+      input.branchNotifyStaff &&
+      typeof input.branchNotifyStaff === 'object' &&
+      !Array.isArray(input.branchNotifyStaff)
+        ? (input.branchNotifyStaff as Record<string, unknown>)
+        : null
+    if (branchStaffInput) {
+      for (const branchId of Object.keys(branchStaffInput)) {
+        if (!activeBranchIds.has(branchId)) {
+          return NextResponse.json(
+            { success: false, error: 'La sede indicada no pertenece a la empresa o está inactiva' },
+            { status: 400 }
+          )
+        }
+      }
+    }
     const nextBranches = current.branches.map((branch) => {
+      let next = branch
       const rawPhones = branchPhonesInput?.[branch.branchId]
-      return rawPhones === undefined ? branch : { ...branch, notifyPhones: rawPhones }
+      if (rawPhones !== undefined) next = { ...next, notifyPhones: rawPhones as string[] }
+      const rawStaff = branchStaffInput?.[branch.branchId]
+      if (rawStaff !== undefined) next = { ...next, notifyStaff: rawStaff as typeof branch.notifyStaff }
+      return next
     })
 
     const parsed = parseChatbotSettingsUpdate(
@@ -203,10 +247,12 @@ export async function PUT(req: Request) {
     const nextBranchNotify = parsed.value.settings.branches.map((branch) => ({
       branchId: branch.branchId,
       notifyPhones: branch.notifyPhones,
+      notifyStaff: branch.notifyStaff,
     }))
     const beforeBranchNotify = current.branches.map((branch) => ({
       branchId: branch.branchId,
       notifyPhones: branch.notifyPhones,
+      notifyStaff: branch.notifyStaff,
     }))
     if (
       JSON.stringify(current.humanNotifyPhones) !== JSON.stringify(nextPhones) ||
@@ -233,15 +279,19 @@ export async function PUT(req: Request) {
       success: true,
       version,
       humanNotifyPhones: nextPhones,
-      branches: branches.map((branch) => ({
-        id: branch.id,
-        name: branch.name,
-        code: branch.code,
-        isMain: branch.isMain,
-        notifyPhones:
-          parsed.value.settings.branches.find((item) => item.branchId === branch.id)?.notifyPhones ??
-          [],
-      })),
+      branches: branches.map((branch) => {
+        const branchSettings = parsed.value.settings.branches.find(
+          (item) => item.branchId === branch.id
+        )
+        return {
+          id: branch.id,
+          name: branch.name,
+          code: branch.code,
+          isMain: branch.isMain,
+          notifyPhones: branchSettings?.notifyPhones ?? [],
+          notifyStaff: branchSettings?.notifyStaff ?? [],
+        }
+      }),
     })
   } catch (error: any) {
     return NextResponse.json(

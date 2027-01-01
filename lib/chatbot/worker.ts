@@ -4,7 +4,7 @@ import { prisma } from '@/lib/prisma'
 import { getChatbotDb } from './db'
 import { CHATBOT_POLICY } from './config'
 import { buildOfficialCatalog, detectBranchInText, formatBranchLabel } from './catalog'
-import { DEFAULT_CHATBOT_SETTINGS, resolveNotifyPhonesForBranch, validateChatbotSettings } from './settings'
+import { DEFAULT_CHATBOT_SETTINGS, resolveNotifyRecipients, validateChatbotSettings } from './settings'
 import { validateGeneralInfo } from './general-info'
 import { generateBotReply, type AiTurn, type BotAiContext, type BotAiResult } from './ai'
 import { isResetCommand } from './classifier'
@@ -1267,7 +1267,10 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
     const defaultBranch = catalog.branches.find((branch) => branch.isMain) ?? catalog.branches[0] ?? null
     const branchForNotice = detectedBranch ?? defaultBranch
     const notifyBranchName = formatBranchLabel(branchForNotice)
-    const notifyPhones = resolveNotifyPhonesForBranch(settings, branchForNotice?.id ?? null)
+    const resolvedRecipients = resolveNotifyRecipients(settings, branchForNotice?.id ?? null, now)
+    const notifyPhones = resolvedRecipients.map((recipient) => recipient.phone)
+    const recipientNames: Record<string, string | null> = {}
+    for (const recipient of resolvedRecipients) recipientNames[recipient.phone] = recipient.name
     if (notifyPhones.length > 0) {
       try {
         await notifyHumanHandoff({
@@ -1278,10 +1281,12 @@ export async function processNextDueBatch(options: WorkerOptions = {}): Promise<
           customerPhone: phone,
           tenantName: tenant.name,
           mode: noticeMode,
+          branchId: branchForNotice?.id ?? null,
           branchName: notifyBranchName,
           lastMessage: message || null,
           summary: handoffSummary,
           phones: notifyPhones,
+          recipientNames,
           idempotencySeed: `chatbot-human-notify:${batch.id}`,
           send: options.send,
           env: process.env,

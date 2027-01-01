@@ -32,6 +32,20 @@ export type ClassSchedule = {
   note: string
 }
 
+export type NotifyStaffMember = {
+  id: string
+  name: string
+  /** WhatsApp solo dígitos, ej. 593967491847. */
+  phone: string
+  /** Días de turno: 0=Lunes ... 6=Domingo (hora de Ecuador). */
+  days: number[]
+  /** Inicio de turno HH:MM (hora de Ecuador). */
+  start: string
+  /** Fin de turno HH:MM (hora de Ecuador). */
+  end: string
+  active: boolean
+}
+
 export type BranchSettings = {
   branchId: string
   hours: string[]
@@ -40,6 +54,8 @@ export type BranchSettings = {
   classes: ClassSchedule[]
   /** Números internos que reciben los avisos de esta sede (si está vacío se usan los generales). */
   notifyPhones: string[]
+  /** Personas de recepción con horario de turno; reciben el aviso solo cuando están de turno. */
+  notifyStaff: NotifyStaffMember[]
 }
 
 /**
@@ -74,6 +90,7 @@ export function defaultBranchSettings(branchId: string): BranchSettings {
     promotions: [],
     classes: [],
     notifyPhones: [],
+    notifyStaff: [],
   }
 }
 
@@ -130,7 +147,7 @@ function validateBranchSettings(
   const branchId = isPlainObject(input) && typeof input.branchId === 'string' ? input.branchId.trim() : ''
   if (
     !isPlainObject(input) ||
-    !hasOnlyKeys(input, ['branchId', 'hours', 'exceptions', 'promotions', 'classes', 'notifyPhones'])
+    !hasOnlyKeys(input, ['branchId', 'hours', 'exceptions', 'promotions', 'classes', 'notifyPhones', 'notifyStaff'])
   ) {
     errors.push('Sede: la configuración contiene campos no permitidos')
   }
@@ -262,8 +279,76 @@ function validateBranchSettings(
     `Números de aviso de la sede`,
     errors
   )
+  const notifyStaff = validateNotifyStaff(record.notifyStaff, errors)
 
-  return { branchId, hours, exceptions, promotions, classes, notifyPhones }
+  return { branchId, hours, exceptions, promotions, classes, notifyPhones, notifyStaff }
+}
+
+const STAFF_TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/
+
+function validateNotifyStaff(value: unknown, errors: string[]): NotifyStaffMember[] {
+  if (value === undefined || value === null) return []
+  if (!Array.isArray(value) || value.length > 30) {
+    errors.push('Recepcionistas: máximo 30 personas por sede')
+    return []
+  }
+  const result: NotifyStaffMember[] = []
+  const seenIds = new Set<string>()
+  for (const item of value) {
+    if (!isPlainObject(item) || !hasOnlyKeys(item, ['id', 'name', 'phone', 'days', 'start', 'end', 'active'])) {
+      errors.push('Recepcionistas: cada persona solo admite nombre, número, días, inicio, fin y activo')
+      continue
+    }
+    const name = typeof item.name === 'string' ? item.name.trim() : ''
+    if (!name || name.length > 80) {
+      errors.push('Recepcionistas: el nombre debe tener de 1 a 80 caracteres')
+      continue
+    }
+    const phone = typeof item.phone === 'string' || typeof item.phone === 'number'
+      ? String(item.phone).replace(/\D/g, '')
+      : ''
+    if (!/^\d{7,15}$/.test(phone)) {
+      errors.push(`Recepcionistas: el número de ${name} no es válido (7 a 15 dígitos)`)
+      continue
+    }
+    const rawDays = Array.isArray(item.days) ? item.days : []
+    if (
+      rawDays.length === 0 ||
+      rawDays.some((day) => !Number.isInteger(day) || (day as number) < 0 || (day as number) > 6)
+    ) {
+      errors.push(`Recepcionistas: ${name} debe tener al menos un día válido (0 a 6)`)
+      continue
+    }
+    const start = typeof item.start === 'string' ? item.start.trim() : ''
+    const end = typeof item.end === 'string' ? item.end.trim() : ''
+    if (!STAFF_TIME_PATTERN.test(start) || !STAFF_TIME_PATTERN.test(end)) {
+      errors.push(`Recepcionistas: el horario de ${name} debe ser HH:MM`)
+      continue
+    }
+    if (start >= end) {
+      errors.push(`Recepcionistas: en ${name} la hora de inicio debe ser menor que la hora de fin`)
+      continue
+    }
+    if (item.active !== undefined && typeof item.active !== 'boolean') {
+      errors.push(`Recepcionistas: el estado de ${name} debe ser activo o inactivo`)
+      continue
+    }
+    const rawId = typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 64) : `staff-${phone}`
+    let id = rawId
+    let suffix = 1
+    while (seenIds.has(id)) id = `${rawId}-${suffix++}`
+    seenIds.add(id)
+    result.push({
+      id,
+      name,
+      phone,
+      days: Array.from(new Set(rawDays as number[])).sort((a, b) => a - b),
+      start,
+      end,
+      active: item.active !== false,
+    })
+  }
+  return result
 }
 
 function validateNotifyPhoneList(
@@ -299,6 +384,79 @@ function validateHumanNotifyPhones(value: unknown, errors: string[]): string[] {
   return validateNotifyPhoneList(value, 'Números de aviso', errors)
 }
 
+export type NotifyRecipient = { phone: string; name: string | null }
+
+const WEEKDAY_SHORT_INDEX: Record<string, number> = {
+  Mon: 0,
+  Tue: 1,
+  Wed: 2,
+  Thu: 3,
+  Fri: 4,
+  Sat: 5,
+  Sun: 6,
+}
+
+function guayaquilDayAndMinutes(now: Date): { day: number; minutes: number } {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Guayaquil',
+    weekday: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(now)
+  const weekday = parts.find((part) => part.type === 'weekday')?.value ?? 'Mon'
+  const hour = Number(parts.find((part) => part.type === 'hour')?.value ?? '0')
+  const minute = Number(parts.find((part) => part.type === 'minute')?.value ?? '0')
+  return { day: WEEKDAY_SHORT_INDEX[weekday] ?? 0, minutes: hour * 60 + minute }
+}
+
+function clockToMinutes(value: string): number {
+  const [hours, minutes] = value.split(':').map(Number)
+  return hours * 60 + minutes
+}
+
+export function isStaffOnShift(staff: NotifyStaffMember, now: Date): boolean {
+  if (!staff.active) return false
+  const { day, minutes } = guayaquilDayAndMinutes(now)
+  if (!staff.days.includes(day)) return false
+  return minutes >= clockToMinutes(staff.start) && minutes < clockToMinutes(staff.end)
+}
+
+/**
+ * Destinatarios del aviso para una sede en un momento dado:
+ * 1) recepcionistas de la sede con turno activo ahora (hora de Ecuador);
+ * 2) si nadie está de turno, números de aviso de la sede;
+ * 3) si la sede no tiene números, números generales.
+ */
+export function resolveNotifyRecipients(
+  settings: ChatbotSettings,
+  branchId: string | null | undefined,
+  now: Date = new Date()
+): NotifyRecipient[] {
+  const dedupe = (list: NotifyRecipient[]): NotifyRecipient[] => {
+    const seen = new Set<string>()
+    const result: NotifyRecipient[] = []
+    for (const item of list) {
+      const phone = item.phone.replace(/\D/g, '')
+      if (!phone || seen.has(phone)) continue
+      seen.add(phone)
+      result.push({ phone, name: item.name })
+    }
+    return result
+  }
+  const branch = branchId ? settings.branches.find((item) => item.branchId === branchId) : undefined
+  if (branch) {
+    const onShift = branch.notifyStaff
+      .filter((staff) => isStaffOnShift(staff, now))
+      .map((staff) => ({ phone: staff.phone, name: staff.name }))
+    if (onShift.length > 0) return dedupe(onShift)
+    if (branch.notifyPhones.length > 0) {
+      return dedupe(branch.notifyPhones.map((phone) => ({ phone, name: null })))
+    }
+  }
+  return dedupe(settings.humanNotifyPhones.map((phone) => ({ phone, name: null })))
+}
+
 /** Números que reciben el aviso de una sede; si la sede no tiene propios, usa los generales. */
 export function resolveNotifyPhonesForBranch(
   settings: ChatbotSettings,
@@ -309,6 +467,18 @@ export function resolveNotifyPhonesForBranch(
     if (branch && branch.notifyPhones.length > 0) return branch.notifyPhones
   }
   return settings.humanNotifyPhones
+}
+
+/** True si el número pertenece a una persona de recepción o a un número de aviso configurado. */
+export function isNotifyRecipientPhone(settings: ChatbotSettings, phone: string): boolean {
+  const digits = phone.replace(/\D/g, '')
+  if (!digits) return false
+  if (settings.humanNotifyPhones.includes(digits)) return true
+  return settings.branches.some(
+    (branch) =>
+      branch.notifyPhones.includes(digits) ||
+      branch.notifyStaff.some((staff) => staff.phone === digits)
+  )
 }
 
 export function validateChatbotSettings(
@@ -348,15 +518,26 @@ export function preserveBranchNotifyPhones(input: unknown, existingBranches: unk
   const existingParsed = validateChatbotSettings({ branches: existingBranches })
   if (!existingParsed.ok) return input
   const existingByBranch = new Map(
-    existingParsed.value.branches.map((branch) => [branch.branchId, branch.notifyPhones])
+    existingParsed.value.branches.map((branch) => [
+      branch.branchId,
+      { notifyPhones: branch.notifyPhones, notifyStaff: branch.notifyStaff },
+    ])
   )
   return {
     ...input,
     branches: input.branches.map((item) => {
-      if (!isPlainObject(item) || 'notifyPhones' in item) return item
+      if (!isPlainObject(item)) return item
       const branchId = typeof item.branchId === 'string' ? item.branchId : ''
-      const phones = existingByBranch.get(branchId)
-      return phones && phones.length > 0 ? { ...item, notifyPhones: phones } : item
+      const existing = existingByBranch.get(branchId)
+      if (!existing) return item
+      let next = item
+      if (!('notifyPhones' in item) && existing.notifyPhones.length > 0) {
+        next = { ...next, notifyPhones: existing.notifyPhones }
+      }
+      if (!('notifyStaff' in item) && existing.notifyStaff.length > 0) {
+        next = { ...next, notifyStaff: existing.notifyStaff }
+      }
+      return next
     }),
   }
 }

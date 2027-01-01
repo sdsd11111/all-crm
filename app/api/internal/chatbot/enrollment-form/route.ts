@@ -27,7 +27,11 @@ import { buildEnrollmentPaymentCta } from '@/lib/chatbot/interactive'
 import { isCedulaTakenByOther, syncEnrollmentCustomer } from '@/lib/chatbot/enrollment-sync'
 import { notifyHumanHandoff } from '@/lib/chatbot/human-notify'
 import { logChatbotIncident } from '@/lib/chatbot/incidents'
-import { resolveNotifyPhonesForBranch, validateChatbotSettings } from '@/lib/chatbot/settings'
+import {
+  resolveNotifyRecipients,
+  validateChatbotSettings,
+  type NotifyRecipient,
+} from '@/lib/chatbot/settings'
 
 export const dynamic = 'force-dynamic'
 
@@ -80,11 +84,11 @@ async function loadCatalog(tenantId: string, currency: string) {
   return buildOfficialCatalog(plans, branches, currency || 'USD')
 }
 
-async function loadNotifyPhones(
+async function loadNotifyRecipients(
   db: ChatbotDb,
   tenantId: string,
   branchId?: string | null
-): Promise<string[]> {
+): Promise<NotifyRecipient[]> {
   const row = await db.chatbotSettings
     .findUnique({
       where: { tenantId },
@@ -96,7 +100,7 @@ async function loadNotifyPhones(
     branches: row.branches,
     humanNotifyPhones: row.humanNotifyPhones ?? undefined,
   })
-  return parsed.ok ? resolveNotifyPhonesForBranch(parsed.value, branchId) : []
+  return parsed.ok ? resolveNotifyRecipients(parsed.value, branchId) : []
 }
 
 function buildFormSubmittedSummary(
@@ -231,7 +235,10 @@ async function applyFormOutcome(input: {
   }
 
   if (processed.kind === 'registered' || processed.kind === 'handoff') {
-    const phones = await loadNotifyPhones(db, link.tenantId, branchId)
+    const recipients = await loadNotifyRecipients(db, link.tenantId, branchId)
+    const phones = recipients.map((recipient) => recipient.phone)
+    const recipientNames: Record<string, string | null> = {}
+    for (const recipient of recipients) recipientNames[recipient.phone] = recipient.name
     if (phones.length > 0) {
       const customer = await prisma.customer
         .findFirst({
@@ -252,10 +259,12 @@ async function applyFormOutcome(input: {
         customerName: customer?.name ?? null,
         customerPhone: link.phone,
         tenantName,
+        branchId,
         branchName,
         mode: processed.kind === 'registered' ? 'ENROLLMENT' : 'HUMAN',
         summary: fullSummary,
         phones,
+        recipientNames,
         idempotencySeed: `chatbot-enrollment-form:${link.id}`,
         env: process.env,
       }).catch((error) => {
